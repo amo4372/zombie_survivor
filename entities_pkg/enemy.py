@@ -446,7 +446,7 @@ class Enemy:
             try:
                 from entities_pkg.templates import archetype_of, cooldown_for
                 self.melee_attack_cooldown = float(cooldown_for(
-                    archetype_of(getattr(getattr(self, "enemy_type", None), "name", ""))))
+                    archetype_of(getattr(getattr(self, "enemy_type", None), "name", ""))) * 0.62)
             except Exception:
                 self.melee_attack_cooldown = 1.2
         _mst = getattr(self, "melee_state", "idle")

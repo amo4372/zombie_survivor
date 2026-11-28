@@ -1382,8 +1382,120 @@ class PlayMixin:
 
         # Mod 钩子：自定义HUD渲染
         try:
+            # v2.9.31 小地图（右下角）
+            try:
+                self._draw_minimap(self.game.player, self.game.scale)
+            except Exception:
+                pass
+            # v2.9.31 战术扫描情报：扫描窗口内把敌情贴在敌人头顶
+            try:
+                _lvl = int(getattr(self.game, "scan_level", 0) or 0)
+                _cam = self.game.camera
+                _gs = self.game.scale
+                for _e, _d in list(getattr(self.game, "scan_targets", []) or []):
+                    if not getattr(_e, "alive", False):
+                        continue
+                    _sx = int((_e.x - _cam.x) * _gs)
+                    _sy = int((_e.y - _cam.y) * _gs) - int(34 * _gs)
+                    _txt = ""
+                    if _lvl >= 4:
+                        _pct = int(100 * float(getattr(_e, "hp", 0)) /
+                                   max(1.0, float(getattr(_e, "max_hp", 1))))
+                        _txt = f"Lv{getattr(_e, 'level', '?')} {_pct}%"
+                    elif _lvl >= 3:
+                        _txt = f"Lv{getattr(_e, 'level', '?')} {int(float(getattr(_e, 'hp', 0)))}"
+                    elif _lvl >= 2:
+                        _txt = f"Lv{getattr(_e, 'level', '?')}"
+                    else:
+                        _txt = "●"
+                    _t = self.game.font_small.render(_txt, True, (120, 230, 255))
+                    self.screen.blit(_t, _t.get_rect(center=(_sx, _sy)))
+            except Exception:
+                pass
             import mod_loader
             mod_loader.trigger_hook("on_render_hud", self.screen, self.game)
+        except Exception:
+            pass
+
+    def _draw_minimap(self, player, scale):
+        """v2.9.31 小地图：右下角缩略战场，含毒圈、队友、敌人红点。
+        敌人只在「扫描揭示半径」内显示（与扫描技能配合），不做全图透视。"""
+        try:
+            g = self.game
+            sw = g.scaled_width
+            sh = g.scaled_height
+            size = int(190 * scale)
+            pad = int(12 * scale)
+            ox = sw - size - pad
+            oy = sh - size - pad - int(96 * scale)
+            if size < 90 or ox < 0 or oy < 0:
+                return
+            world = getattr(g, "world", None)
+            _bounds = getattr(world, "bounds", None)
+            if _bounds:
+                _lo, _hi = _bounds[0], _bounds[1]
+                bx0 = by0 = float(_lo)
+                bx1 = by1 = float(_hi)
+            else:
+                _win = 2600.0
+                bx0, by0 = player.x - _win, player.y - _win
+                bx1, by1 = player.x + _win, player.y + _win
+            span = max(1.0, max(bx1 - bx0, by1 - by0))
+
+            def m2s(wx, wy):
+                return (ox + int((wx - bx0) / span * size),
+                        oy + int((wy - by0) / span * size))
+
+            surf = pygame.Surface((size, size), pygame.SRCALPHA)
+            surf.fill((10, 12, 18, 200))
+            # 毒圈
+            z = getattr(g, "pvp_zone", None)
+            if z:
+                _zx, _zy = m2s(z.get("cx", 0), z.get("cy", 0))
+                _zr = int(float(z.get("r", 0)) / span * size)
+                if _zr > 1:
+                    pygame.draw.circle(surf, (210, 60, 100, 110), (_zx, _zy),
+                                       _zr, max(1, int(2 * scale)))
+            # 队友（绿点）
+            _mates = []
+            for _idx in (1, 2, 3, 4):
+                try:
+                    _p = g._dev_player_entity(_idx)
+                except Exception:
+                    _p = None
+                if _p is not None:
+                    _mates.append(_p)
+            for _p in _mates:
+                if _p is player:
+                    continue
+                _px, _py = m2s(_p.x, _p.y)
+                if 0 <= _px < size and 0 <= _py < size:
+                    pygame.draw.circle(surf, (90, 230, 130, 230), (_px, _py), max(2, int(2 * scale)))
+            # 敌人（仅扫描范围内）
+            _scan_r = float(getattr(g, "scan_reveal_radius", 900.0) or 0.0)
+            for e in list(getattr(g, "enemies", []) or []):
+                try:
+                    if not getattr(e, "alive", False):
+                        continue
+                    if _scan_r > 0 and math.hypot(e.x - player.x, e.y - player.y) > _scan_r:
+                        continue
+                    _ex, _ey = m2s(e.x, e.y)
+                    if 0 <= _ex < size and 0 <= _ey < size:
+                        _c = (255, 70, 210, 240) if getattr(e, "is_boss", False) else (255, 95, 80, 235)
+                        pygame.draw.circle(surf, _c, (_ex, _ey), max(2, int(2 * scale)))
+                except Exception:
+                    continue
+            # 玩家（白色朝向三角）
+            _cxp, _cyp = m2s(player.x, player.y)
+            _ang = math.radians(float(getattr(player, "facing_angle", 0.0) or 0.0))
+            _r = max(4, int(5 * scale))
+            _pts = [(_cxp + math.cos(_ang) * _r, _cyp + math.sin(_ang) * _r),
+                    (_cxp + math.cos(_ang + 2.5) * _r * 0.8, _cyp + math.sin(_ang + 2.5) * _r * 0.8),
+                    (_cxp + math.cos(_ang - 2.5) * _r * 0.8, _cyp + math.sin(_ang - 2.5) * _r * 0.8)]
+            pygame.draw.polygon(surf, (245, 245, 255, 255), _pts)
+            self.screen.blit(surf, (ox, oy))
+            pygame.draw.rect(self.screen, (150, 170, 200), (ox, oy, size, size),
+                             max(1, int(2 * scale)), border_radius=3)
         except Exception:
             pass
 
@@ -1747,6 +1859,23 @@ class PlayMixin:
         hp_label = self.game.font_small.render("生命", True, (*hp_color[:3], 220))
         # 生命标签放在HP条右侧
         self.screen.blit(hp_label, (bar_x + bar_w + int(10*scale), hp_y + 4))
+
+        # ===== v2.9.31 护甲条（有护甲时才显示，在 HP 条上方）=====
+        _alv = int(getattr(player, "armor_level", 0) or 0)
+        if _alv > 0:
+            _amax = max(1.0, float(getattr(player, "armor_max_durability", 0.0) or 0.0))
+            _acur = max(0.0, float(getattr(player, "armor_durability", 0.0) or 0.0))
+            _ar = _acur / _amax
+            armor_h = max(4, int(10 * scale * _bsc))
+            armor_y = hp_y - armor_h - int(5 * scale)
+            _hbar(self.screen, (25, 30, 45), (bar_x, armor_y, bar_w, armor_h), border_radius=4)
+            _acol = (120, 200, 255) if _alv < 6 else (255, 210, 90)
+            _hbar(self.screen, _acol, (bar_x, armor_y, int(bar_w * _ar), armor_h), border_radius=4)
+            pygame.draw.rect(self.screen, (*WHITE[:3], 180), (bar_x, armor_y, bar_w, armor_h),
+                             max(1, int(scale * 0.7)), border_radius=4)
+            _albl = self.game.font_small.render(
+                f"护甲 Lv.{_alv}  {int(_acur)}/{int(_amax)}", True, (*_acol[:3], 230))
+            self.screen.blit(_albl, (bar_x + bar_w + int(10 * scale), armor_y - 2))
 
         # 等级和分数（状态栏左侧，不与右侧文字冲突）
         level_text = self.game.font.render(f"Lv.{player.level}", True, GOLD)

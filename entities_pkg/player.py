@@ -124,7 +124,12 @@ class Player:
         self.pickup_range = 80
         self.exp_mult = 1.0
         self.cooldown_mult = 1.0
-        self.armor = 0.0  # 新增：护甲减伤
+        self.armor = 0.0  # 护甲减伤（v2.9.31 起由装备护甲等级换算，不再来自技能）
+        # === v2.9.31 护甲体系 ===
+        self.armor_level = 0                    # 0~6，0 表示裸奔
+        self.armor_durability = 0.0             # 当前耐久
+        self.armor_max_durability = 0.0         # 满耐久（按等级）
+        self.magic_resist = 0.0                 # 魔法伤害抗性（原"护甲强化"技能）
         self.dodge_chance = 0.0  # 新增：闪避几率
         self.regen_rate = 0.0  # 新增：生命恢复
         self.fortress_active = False  # 新增：堡垒状态
@@ -563,9 +568,11 @@ class Player:
         self.cooldown_mult = max(1.0 - _bal.CAP_COOLDOWN_REDUCTION,
                                  min(1.0, 1.0 - _cd_lv * 0.1))
 
+        # v2.9.31：护甲强化改为「魔法抗性强化」——只对魔法/爆炸/元素伤害生效
         armor_skill = skill.get_skill(SkillType.ARMOR_UP)
-        self.armor = min((armor_skill.current_level if armor_skill else 0) * 0.08,
-                         _bal.CAP_ARMOR)
+        self.magic_resist = min((armor_skill.current_level if armor_skill else 0) * 0.05,
+                                _bal.CAP_ARMOR)
+        self.armor = self.get_armor_reduction()
 
         dodge_skill = skill.get_skill(SkillType.DODGE_CHANCE)
         self.dodge_chance = min((dodge_skill.current_level if dodge_skill else 0) * 0.05,
@@ -713,21 +720,18 @@ class Player:
             if fortress_skill:
                 damage *= (1 - 0.3)
 
-        # 护甲减伤
-        damage *= (1 - self.armor)
+        # v2.9.31 护甲减伤：按等级换算减伤，并消耗耐久（耐久归零即爆甲）
+        damage = self.absorb_with_armor(damage)
+        # 魔法抗性：仅对魔法/爆炸/元素类伤害生效
+        if damage_type in ("magic", "explosion", "fire", "poison", "energy", "thunder"):
+            damage *= (1.0 - self.magic_resist)
 
         # Buff系统受伤倍率（包含狂暴、护盾、燃烧等）
         damage *= self.buff_manager.get_damage_taken_mult()
 
         # v2.2.0 优化格挡判定：盾牌几何命中优先（矩形碰撞或60°方向），再交给防爆套装结算
+        # v2.9.31 格挡系统已全面删除：不再做任何盾牌几何/方向格挡判定
         blocked = False
-        if self.riot_gear.equipped and not self.riot_gear.shield_broken and attack_x is not None and attack_y is not None:
-            try:
-                blocked = self.riot_gear.check_shield_block(
-                    self.x, self.y, attack_x, attack_y,
-                    incoming_angle=incoming_angle)
-            except Exception:
-                blocked = from_front
         actual_damage = self.riot_gear.take_damage(damage, damage_type, from_front, attack_x, attack_y, blocked=blocked)
         # v2.9.23 湮灭射线锁血制：每次命中至少扣 1 点，精确收敛到下限，
         # 不受护甲 / 格挡 / buff 把小额帧伤截成 0 的影响，且永不致死。
@@ -830,6 +834,70 @@ class Player:
             return list(self.damage_log)
         except Exception:
             return []
+
+    # ==================== v2.9.31 护甲体系 ====================
+    ARMOR_REDUCTION = (0.0, 0.10, 0.17, 0.24, 0.31, 0.38, 0.46)
+    ARMOR_MAX_DUR = (0.0, 120.0, 170.0, 220.0, 280.0, 340.0, 420.0)
+
+    def get_armor_reduction(self):
+        _lv = int(getattr(self, "armor_level", 0) or 0)
+        _rune = max(0.0, float(getattr(self, "armor_rune_bonus", 0.0) or 0.0))
+        _eq = 0.0 if (_lv <= 0 or float(getattr(self, "armor_durability", 0.0) or 0.0) <= 0.0)             else self.ARMOR_REDUCTION[min(_lv, 6)]
+        return min(0.75, _eq + _rune)
+
+    def equip_armor(self, level):
+        """拾取护甲：同级只修补，更高等级则替换（耐久按满值）"""
+        _lv = max(1, min(6, int(level)))
+        if _lv <= int(getattr(self, "armor_level", 0) or 0):
+            # 同级/更低：转化为耐久修补
+            self.repair_armor(self.armor_max_durability * 0.45)
+            return False
+        self.armor_level = _lv
+        self.armor_max_durability = self.ARMOR_MAX_DUR[_lv]
+        self.armor_durability = self.armor_max_durability
+        self.armor = self.get_armor_reduction()
+        return True
+
+    def repair_armor(self, amount):
+        if int(getattr(self, "armor_level", 0) or 0) <= 0:
+            return 0.0
+        _max = float(getattr(self, "armor_max_durability", 0.0) or 0.0)
+        _before = float(getattr(self, "armor_durability", 0.0) or 0.0)
+        self.armor_durability = min(_max, _before + max(0.0, float(amount)))
+        return self.armor_durability - _before
+
+    def upgrade_armor(self):
+        """稀有升级件：护甲 +1 级（5→6 顶级），并回满耐久"""
+        _lv = int(getattr(self, "armor_level", 0) or 0)
+        if _lv <= 0:
+            self.equip_armor(1)
+            return True
+        if _lv >= 6:
+            self.repair_armor(self.armor_max_durability)
+            return False
+        self.armor_level = min(6, _lv + 1)
+        self.armor_max_durability = self.ARMOR_MAX_DUR[self.armor_level]
+        self.armor_durability = self.armor_max_durability
+        self.armor = self.get_armor_reduction()
+        return True
+
+    def absorb_with_armor(self, damage):
+        """按护甲减伤；吸收的伤害按 1.6 倍折算耐久消耗，耐久归零爆甲"""
+        _red = self.get_armor_reduction()
+        if _red <= 0 or damage <= 0:
+            return damage
+        _absorbed = damage * _red
+        _out = damage - _absorbed
+        self.armor_durability = max(0.0, self.armor_durability - _absorbed * 1.6)
+        if self.armor_durability <= 0:
+            self.armor_level = 0
+            self.armor_max_durability = 0.0
+            try:
+                self._armor_break_pending = True
+            except Exception:
+                pass
+        self.armor = self.get_armor_reduction()
+        return _out
 
     def heal(self, amount):
         _before = float(self.hp)

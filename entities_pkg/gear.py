@@ -153,6 +153,7 @@ class RiotGear:
             self.bash_anim_timer -= dt
 
         self._update_grapple(dt, player_x, player_y, player)
+        self._grapple_watchdog()
 
         if self.equipped:
             self.equip_time += dt
@@ -211,6 +212,7 @@ class RiotGear:
                         # 勾中普通目标，立即设置grappled=True防止敌人移动
                         if hasattr(self.grapple_target, 'grappled'):
                             self.grapple_target.grappled = True
+                            self._grapple_register(self.grapple_target)
                         self.grapple_head_pos = [self.grapple_target.x, self.grapple_target.y]
                         self.grapple_state = "hit"
                         self.grapple_hit_stun_timer = self.grapple_hit_stun_duration
@@ -270,6 +272,7 @@ class RiotGear:
                 self.grapple_head_pos = [self.grapple_target.x, self.grapple_target.y]
                 if hasattr(self.grapple_target, 'grappled'):
                     self.grapple_target.grappled = True
+                    self._grapple_register(self.grapple_target)
             else:
                 # 目标死亡，收回钩爪
                 self.grapple_state = "retracting"
@@ -482,7 +485,7 @@ class RiotGear:
         self._grapple_aim_prev = True
         if getattr(self, '_grapple_aim_start', None) is None:
             self._grapple_aim_start = _t.time()
-        self._grapple_aim_charge = min(1.0, (_t.time() - self._grapple_aim_start) / 0.6)
+        self._grapple_aim_charge = min(1.0, (_t.time() - self._grapple_aim_start) / 2.4)
         cur_radius = self.grapple_lock_radius * max(0.0, self._grapple_aim_charge)
         # 锁定圈中心 = 锚点（预瞄终点，随瞄准移动）
         _a = math.radians(aim_angle if aim_angle is not None else self.aim_line_angle)
@@ -733,6 +736,39 @@ class RiotGear:
         self.bash_anim_timer = self.bash_anim_duration
         return True
 
+    def _grapple_register(self, tgt):
+        """记录被本钩爪挂上 grappled 的目标，用于断勾兜底回收"""
+        if tgt is None:
+            return
+        lst = getattr(self, "_grapple_victims", None)
+        if lst is None:
+            lst = []
+            self._grapple_victims = lst
+        if not any(v is tgt for v in lst):
+            lst.append(tgt)
+
+    def _grapple_watchdog(self):
+        """v2.9.31 被勾状态兜底：钩爪收回/换目标/中断后，残留的 grappled 必须释放，
+        避免被勾人永久停留在「一直被勾」的冻结状态。"""
+        victims = getattr(self, "_grapple_victims", None)
+        if not victims:
+            return
+        keep = []
+        cur = self.grapple_target
+        rope_live = bool(self.grapple_active) and self.grapple_state in ("shooting", "hit", "pulling")
+        for v in victims:
+            if rope_live and v is cur:
+                keep.append(v)
+                continue
+            try:
+                if getattr(v, "grappled", False):
+                    v.grappled = False
+                if getattr(v, "qte_window", 0):
+                    v.qte_window = 0.0
+            except Exception:
+                pass
+        self._grapple_victims = keep
+
     def can_grapple(self):
         # 钩爪为独立技能，无需装备防爆套装
         return self.grapple_cooldown <= 0
@@ -772,6 +808,7 @@ class RiotGear:
             if getattr(target, 'qte_immune_timer', 0) > 0:
                 return False
             target.grappled = True
+            self._grapple_register(target)
             target.qte_window = 0.8  # v2.6.5: 恢复0.8s反应时间
             target.qte_break_tap = None
             target.qte_break_hint = 1.0

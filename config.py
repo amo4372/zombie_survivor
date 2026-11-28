@@ -160,6 +160,14 @@ class ItemType(Enum):
     GOLDEN_CHEST = auto() # 黄金宝箱：必出符文+大量资源
     MYSTERY_BOX = auto()  # 神秘盒：随机效果（可能好可能坏）
     RACE_TIME = auto()    # 争分夺秒加时道具（拾取 +5s 倒计时）
+    # v2.9.31 护甲体系：地面可拾取 1~5 级护甲 + 修补 / 稀有升级道具
+    ARMOR_1 = auto()
+    ARMOR_2 = auto()
+    ARMOR_3 = auto()
+    ARMOR_4 = auto()
+    ARMOR_5 = auto()
+    ARMOR_REPAIR = auto()   # 护甲修补包：恢复耐久
+    ARMOR_UPGRADE = auto()  # 稀有升级件：护甲 +1 级（5→6 顶级）
 
 class RuneType(Enum):
     FLAME = "flame"           # 火焰符文：攻击附带燃烧
@@ -757,6 +765,7 @@ class SkillType(Enum):
     RAILGUN_ANNIHILATION = auto() # 轨道炮·湮灭射线 - 超粗贯穿射线+爆炸
     KILL_CD_SLASH = auto()     # 死亡咏唱 - 每击杀一个敌人，所有冷却中技能冷却缩短（高级技能）
     VEHICLE_SUMMON = auto()    # 载具召唤（v2.2.0）- 生命强化满级解锁：重卡/99A坦克/武装直升机
+    SCAN = auto()              # v2.9.31 战术扫描 - 无前置主动技能：揭示周围敌情
 
 
 # ==================== v2.5.7 技能冷却表（P1/P2 唯一真源） ====================
@@ -790,13 +799,25 @@ SKILL_COOLDOWNS = {
     SkillType.MINIGUN_OVERDRIVE: 25.0,
     SkillType.RAILGUN_ANNIHILATION: 35.0,
     SkillType.VEHICLE_SUMMON: 60.0,
+    SkillType.SCAN: 18.0,             # v2.9.31 战术扫描
 }
 DEFAULT_SKILL_COOLDOWN = 10.0
 
 
 def get_skill_cooldown(skill_type, cooldown_mult=1.0):
-    """统一取技能冷却秒数（P1/P2 共用）。"""
-    base = SKILL_COOLDOWNS.get(skill_type, DEFAULT_SKILL_COOLDOWN)
+    """统一取技能冷却秒数（P1/P2 共用）。v2.9.31：优先读数据库 skills.extra.cooldown。
+    数据库没有该行/该列时回落到内置 SKILL_COOLDOWNS。"""
+    base = None
+    try:
+        from gamedata import db as _gdb
+        _row = _gdb.skill(skill_type, fallback=None) or {}
+        _cdv = _row.get("cooldown")
+        if _cdv is not None:
+            base = float(_cdv)
+    except Exception:
+        base = None
+    if base is None:
+        base = SKILL_COOLDOWNS.get(skill_type, DEFAULT_SKILL_COOLDOWN)
     try:
         mult = float(cooldown_mult) if cooldown_mult else 1.0
     except Exception:

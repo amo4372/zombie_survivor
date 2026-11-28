@@ -307,6 +307,11 @@ class PlayingMixin:
                     pass
                 p.rescue_progress = 0.0
                 p.last_rescue_time = _now
+                # v2.9.31：刚被救起 → 清除全部 DEBUFF + 短时「惊魂未定」守护 buff
+                try:
+                    self._apply_rescue_buff(p)
+                except Exception:
+                    pass
                 try:
                     self._reset_touch_state_for(self.tag_of(p) if hasattr(self, 'tag_of') else 'P1')
                     self._reset_weapons_reload(p)
@@ -316,6 +321,23 @@ class PlayingMixin:
 
         # 3) 只有「人类阵营全灭」才结算；友方 AI 还活着就继续（观战）
         return not self._team_has_survivor(_human_team)
+
+    def _apply_rescue_buff(self, p):
+        """刚被救起：清除全部负面状态，并给 1.5s 无敌 + 4s 再生"""
+        try:
+            p.buff_manager.clear_debuffs()
+        except Exception:
+            pass
+        try:
+            p.buff_manager.add_buff(BuffType.INVINCIBLE, duration=1.5)
+            p.buff_manager.add_buff(BuffType.REGEN, duration=4.0)
+        except Exception:
+            pass
+        try:
+            self.floating_texts.append(FloatingText(
+                p.x, p.y - 58, "惊魂未定：DEBUFF 已清除", color=(120, 220, 255), lifetime=1.8))
+        except Exception:
+            pass
 
     def _update_overdrive(self, player, dt):
         """v2.5.7 过热倾泻统一更新（P1/P2 共用）：
@@ -1219,6 +1241,23 @@ class PlayingMixin:
                     dmg, damage_type=dtype
                 ))
         self.player.buff_damage_events = []
+        # v2.9.31：战术扫描计时衰减
+        try:
+            if getattr(self, "scan_reveal_timer", 0.0) > 0:
+                self.scan_reveal_timer = max(0.0, self.scan_reveal_timer - dt)
+                if self.scan_reveal_timer <= 0.0:
+                    self.scan_reveal_radius = 0.0
+                    self.scan_targets = []
+        except Exception:
+            pass
+        # v2.9.31：护甲耐久归零 → 爆甲提示
+        try:
+            if getattr(self.player, "_armor_break_pending", False):
+                self.player._armor_break_pending = False
+                self.floating_texts.append(FloatingText(
+                    self.player.x, self.player.y - 50, "护甲破损！", color=(255, 120, 80), lifetime=1.8))
+        except Exception:
+            pass
         self.player.x, self.player.y = self.world.clamp_position(
             self.player.x, self.player.y, self.player.size)
         # 战吼计时器

@@ -258,14 +258,17 @@ def enemy_melee_defaults(etype_name, config):
         "ZOMBIE_PHANTOM": 0.78, "ZOMBIE_WRAITH": 0.82, "ZOMBIE_JUGGERNAUT": 1.55,
         "ZOMBIE_CORPSE_EATER": 1.00,
     }
+    # v2.9.31：僵尸攻击整体提速（间隔 ×0.62，最低 0.45s）——用户要求"大幅加快"
+    _ATTACK_SPEED_SCALE = 0.62
     if _n in _TYPE_CD:
-        cd = _TYPE_CD[_n]
+        cd = _TYPE_CD[_n] * _ATTACK_SPEED_SCALE
     elif _boss:
-        cd = 1.30
+        cd = 1.30 * _ATTACK_SPEED_SCALE
     elif config.get("is_ranged") or config.get("can_throw"):
-        cd = 1.15
+        cd = 1.15 * _ATTACK_SPEED_SCALE
     else:
-        cd = 1.00
+        cd = 1.00 * _ATTACK_SPEED_SCALE
+    cd = max(0.45, cd)
     # 前摇/后摇随间隔缩放，但保证"前摇 + 后摇 < 间隔"，否则会永久连击
     windup = max(0.18, min(0.55, cd * 0.34))
     recover = max(0.12, min(0.42, cd * 0.26))
@@ -365,6 +368,14 @@ def extract_skills():
                 _row["is_active"] = 1 if _lit(_kw.value) else 0
             elif _kw.arg == "level_descriptions":
                 _row["level_descriptions"] = _lit(_kw.value)
+        # v2.9.31：技能冷却等数值入库（写进 extra，可在数据库直接改）
+        try:
+            from config import SKILL_COOLDOWNS as _SCD, DEFAULT_SKILL_COOLDOWN as _DCD
+            _st_enum = _ns.get("SkillType")
+            _st = getattr(_st_enum, _key, None) if _st_enum is not None else None
+            _row["cooldown"] = float(_SCD.get(_st, _DCD))
+        except Exception:
+            pass
         _out[_key] = _row
     return _out
 

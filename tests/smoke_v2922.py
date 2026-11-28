@@ -78,7 +78,7 @@ check(g._pvp_dmg_to_player(100, types.SimpleNamespace(pvp_no_atten=True)) == 120
 check(g._pvp_dmg_to_player(999, types.SimpleNamespace(damage_vs_player=100)) == 100,
       'damage_vs_player 权威值优先')
 check('"damage_vs_player": 100' in src('weapons.py'), 'AWM 对玩家一枪 100')
-check('DATA_VERSION = 8' in src('gamedata/seed.py'), '数据版本 8（v2.9.30 平衡重排），玩家库随更新同步')
+check('DATA_VERSION = 9' in src('gamedata/seed.py'), '数据版本 9（v2.9.31 制导导弹/护甲/技能冷却入库），玩家库随更新同步')
 _sk = src('zombie_pkg/mix_skills.py')
 check("kind='gear'" in _sk and '0.45 * player.damage_mult' in _sk,
       '防爆肘击走独立倍率且基础系数上调')

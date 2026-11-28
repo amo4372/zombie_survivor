@@ -468,10 +468,17 @@ class EffectsMixin:
             })
             self.floating_texts.append(FloatingText(x, y - 30, "燃烧区域!", color=FIRE_ORANGE, lifetime=1.5))
 
-        # 伤害 + 击退
+        # 伤害 + 击退（v2.9.31：爆炸改射线判定，墙体/车辆/植被后方不吃伤害）
+        _world = getattr(self, "world", None)
         for enemy in self.enemies:
             dist = math.hypot(enemy.x - x, enemy.y - y)
             if dist < explosion_radius:
+                if _world is not None and not has_nuke:
+                    try:
+                        if not _world.has_line_of_sight(x, y, enemy.x, enemy.y):
+                            continue
+                    except Exception:
+                        pass
                 damage = base_damage * (1 - dist / explosion_radius)
                 if dist > 0:
                     push_force = 200 if has_nuke else 100
@@ -753,10 +760,17 @@ class EffectsMixin:
                 self.particles.spawn(x + math.cos(angle) * dist, y + math.sin(angle) * dist,
                     FIRE_ORANGE, 1, (8, 20), (-3, 3), (0.4, 1.5))
             
-            # 范围伤害
+            # 范围伤害（v2.9.31：爆炸射线判定，掩体后不吃伤害）
+            _world = getattr(self, "world", None)
             for enemy in self.enemies:
                 dist = math.hypot(enemy.x - x, enemy.y - y)
                 if dist < explosion_radius:
+                    if _world is not None and not has_nuke:
+                        try:
+                            if not _world.has_line_of_sight(x, y, enemy.x, enemy.y):
+                                continue
+                        except Exception:
+                            pass
                     damage = base_damage * (1 - dist / explosion_radius)
                     if dist > 0:
                         push = 180 if has_nuke else 120
@@ -780,8 +794,9 @@ class EffectsMixin:
             # v2.9.23：技能手雷此前只遍历 self.enemies → 对敌方玩家完全无效。
             # 统一走 apply_area_damage（含独立 PvP 倍率与抗性系数）。
             try:
+                # v2.9.31：对玩家倍率单独压低（旧版手雷可一颗秒满血玩家）
                 self.apply_area_damage(
-                    x, y, explosion_radius, base_damage, "explosion",
+                    x, y, explosion_radius, base_damage * 0.55, "explosion",
                     getattr(self, "player", None), players_only=True,
                     scale_by_dist=True,
                     status_kind=("burn" if has_fire else ("stun" if has_emp else None)),

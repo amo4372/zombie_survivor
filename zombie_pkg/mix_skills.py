@@ -462,6 +462,8 @@ class SkillsMixin:
         elif skill_type == SkillType.RAILGUN_ANNIHILATION:
             # v2.5.7 修复：湮灭射线按预瞄方向释放（原来忽略瞄准角，恒定朝 facing_angle）
             success = self._skill_railgun_annihilation(angle=angle)
+        elif skill_type == SkillType.SCAN:
+            success = self._skill_scan()
         elif skill_type == SkillType.SCYTHE_DANCE:
             # v2.5.7：死亡轮回为自身周围 AoE（有预瞄圈），方向不影响效果
             success = self._skill_scythe_dance()
@@ -625,51 +627,85 @@ class SkillsMixin:
         if skill_level >= 5:
             effects.append("emp")
 
-        count = 2 + skill_level                      # Lv1 3 枚 … Lv5 7 枚
-        radius = 70 + skill_level * 15               # 落点索敌半径
+        # v2.9.31：单发高伤制导导弹；Lv5 升级为核弹头（蘑菇云 + 辐射残留）
+        radius = 120 + skill_level * 25              # 落点索敌半径
         if not hasattr(self, "missiles"):
             self.missiles = []
 
-        # ---- 索敌：落点半径内按距离排序，每枚导弹认领一个 ----
-        cands = []
+        # ---- 索敌：落点半径内取最近的目标作为唯一弹头目标 ----
+        tgt = None
+        tx, ty = aim_x, aim_y
+        best = None
         try:
             for e in self.enemies:
                 if not getattr(e, "alive", False):
                     continue
                 d = math.hypot(e.x - aim_x, e.y - aim_y)
-                if d <= radius * 4:
-                    cands.append((d, e))
+                if d <= radius * 3 and (best is None or d < best):
+                    best = d
+                    tgt = e
         except Exception:
             pass
-        cands.sort(key=lambda t: t[0])
+        if tgt is not None:
+            tx, ty = tgt.x, tgt.y
 
-        for i in range(count):
-            if i < len(cands):
-                tx, ty = cands[i][1].x, cands[i][1].y
-                tgt = cands[i][1]
-            else:
-                # 目标不够就砸落点周围的空位（环形散开，避免全砸同一点）
-                ang = i * 2.4
-                tx = aim_x + math.cos(ang) * (30 + i * 12)
-                ty = aim_y + math.sin(ang) * (30 + i * 12)
-                tgt = None
-            is_last = (i == count - 1)
-            self.missiles.append({
-                "x": tx + (i * 36 - count * 18), "y": ty - 900 - i * 90,
-                "tx": tx, "ty": ty, "target": tgt,
-                "speed": 520, "delay": i * 0.22, "t": 0.0,
-                "effects": list(effects),
-                "is_nuke": bool(skill_level >= 5 and is_last),
-                "trail_t": 0.0, "done": False,
-            })
+        self.missiles.append({
+            "x": tx + 40, "y": ty - 1100,
+            "tx": tx, "ty": ty, "target": tgt,
+            "speed": 620, "delay": 0.0, "t": 0.0,
+            "effects": list(effects),
+            "is_nuke": bool(skill_level >= 5),
+            "trail_t": 0.0, "done": False,
+        })
 
-        label = "制导导弹·核弹头就绪!" if skill_level >= 5 else "制导导弹锁定!"
+        label = "核弹头已发射!" if skill_level >= 5 else "制导导弹锁定!"
         label_color = (255, 200, 0) if skill_level >= 5 else RED
         self.floating_texts.append(FloatingText(
             aim_x, aim_y - 50, label, color=label_color, lifetime=2.2))
         return True
 
     # v2.7.0：盾牌肘击技能已从技能池移除，改为防爆套装自带机制（Q / 射击键）
+    def _skill_scan(self):
+        """v2.9.31 战术扫描：无前置的主动技能，手动释放。
+        等级越高：半径越大、持续时间越长、情报越详细（数量→等级→生命值→类型）。
+        与右上小地图联动：scan_reveal_radius 内的敌人会出现在小地图上。
+        """
+        if self.player is None:
+            return False
+        skill = self.player.skill_tree.get_skill(SkillType.SCAN)
+        lv = max(1, int(skill.current_level)) if skill and skill.current_level > 0 else 1
+        radius = 520 + 180 * lv
+        duration = 6.0 + 1.0 * lv
+        if lv >= 5:
+            duration = 12.0
+        self.scan_reveal_radius = float(radius)
+        self.scan_reveal_timer = float(duration)
+        self.scan_level = lv
+        _found = []
+        for e in getattr(self, "enemies", []) or []:
+            try:
+                if not getattr(e, "alive", False):
+                    continue
+                _d = math.hypot(e.x - self.player.x, e.y - self.player.y)
+                if _d <= radius:
+                    _found.append((e, _d))
+            except Exception:
+                continue
+        self.scan_targets = _found
+        self.floating_texts.append(FloatingText(
+            self.player.x, self.player.y - 52,
+            f"战术扫描：发现 {len(_found)} 个目标", color=(90, 220, 255), lifetime=2.2))
+        # 扫描波环
+        try:
+            for i in range(8):
+                self.particles.spawn(self.player.x, self.player.y, (90, 220, 255), 1,
+                                     (radius * (i + 1) / 8.0, radius * (i + 1) / 8.0),
+                                     (0, 0), (0.5, 0.9))
+        except Exception:
+            pass
+        self.assets.play_sound("emp_pulse")
+        return True
+
     def _skill_fearless_charge(self, player=None):
         """v2.7.0 无畏冲锋：进入限时冲撞状态
         未装备防爆套装时先装备（并强行重置防爆套装技能冷却CD），装备中同样重置CD。

@@ -171,7 +171,7 @@ class Config:
                         self.hud_layout = {k: list(v) for k, v in _hl.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
                     _p1 = data.get("mp_p1_layout", {})
                     if isinstance(_p1, dict):
-                        self.mp_p1_layout = {k: list(v) for k, v in _p1.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.mp_p1_layout = {k: list(v) for k, v in _p1.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
                     _p2 = data.get("p2_hud_layout", {})
                     if isinstance(_p2, dict):
                         self.p2_hud_layout = {k: list(v) for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
@@ -1880,8 +1880,9 @@ class GameCore:
             self.pvp_zone = {
                 "cx": float(_ms) / 2.0,
                 "cy": float(_ms) / 2.0,
-                "r": float(self.PVP_ZONE_START_R),
-                "r_start": float(self.PVP_ZONE_START_R),
+                # v2.9.31：起始圈按地图尺寸自适应，避免扩大地图后角落永远在圈外
+                "r": float(min(self.PVP_ZONE_START_R, _ms * 0.52)),
+                "r_start": float(min(self.PVP_ZONE_START_R, _ms * 0.52)),
                 "phase": 0,
                 "timer": 0.0,
                 "dps": 0.0,
@@ -2162,7 +2163,7 @@ class GameCore:
         dy = target_y - self.player.y
         total_dist = math.hypot(dx, dy)
         # v2.9.23：飞行 1.1s → 0.32s（约 3.4 倍速）
-        speed = total_dist / 0.32 if total_dist > 0 else 900
+        speed = total_dist / 0.22 if total_dist > 0 else 1200
         if total_dist > 0:
             vx = dx / total_dist * speed
             vy = dy / total_dist * speed
@@ -2187,7 +2188,7 @@ class GameCore:
             "effects": g_effects,
             "x": self.player.x, "y": self.player.y,
             "vx": vx, "vy": vy,
-            "timer": 0.32,
+            "timer": 0.22,
             "target_x": target_x, "target_y": target_y,
         })
         self.assets.play_sound("grenade_throw")

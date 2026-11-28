@@ -423,10 +423,24 @@ class ReplayMixin:
                 return False
             self.replay_data = _d
             self.replay_playing = True
+            # v2.9.31 修复：从列表重播时此前没有创建 replay_cam → 更新/绘制全部 nullptr 退出，
+            # 表现为点了播放仍然黑屏/停在列表。
+            self.replay_cam = FreeCamera(0.0, 0.0, 1.0)
+            self.replay_follow = True
+            try:
+                self.replay_show_data = getattr(self, 'replay_show_data', False)
+            except Exception:
+                pass
             try:
                 _d.playing = True
                 _d.index = 0
                 _d._acc = 0.0
+            except Exception:
+                pass
+            try:
+                _f = _d.current
+                if _f and _f.players:
+                    self.replay_cam.center_on(_f.players[0][0], _f.players[0][1])
             except Exception:
                 pass
             from config import GameState

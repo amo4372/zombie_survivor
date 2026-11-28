@@ -999,7 +999,7 @@ class MultiplayerMixin:
         dx = tx - p2.x
         dy = ty - p2.y
         total_dist = math.hypot(dx, dy)
-        speed = total_dist / 1.1 if total_dist > 0 else 300
+        speed = total_dist / 0.26 if total_dist > 0 else 1100
         if total_dist > 0:
             vx = dx / total_dist * speed
             vy = dy / total_dist * speed

@@ -2960,7 +2960,7 @@ class UiMixin:
                 ("skill_caster", "技能释放", self.game.skill_caster, 52, "above"),
                 ("throwable_switch", "投掷切换", self.game.throwable_switch_btn, 42, "above"),
                 ("throwable_caster", "投掷释放", self.game.throwable_caster, 48, "above"),
-                ("block", "格挡摇杆", getattr(self.game, "block_stick", None), 52, "above"),
+                # v2.9.31 格挡摇杆已删除，HUD 不再提供该控件
             ]
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()

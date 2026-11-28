@@ -949,6 +949,20 @@ class InputMixin:
         ]
         if pvp:
             specs.append(("秒杀敌对", (190, 60, 60), "kill_hostile"))
+        # v2.9.31 开发者模式：指定升级哪个技能（循环切换目标技能 + 技能+1）
+        player = self._dev_player_entity(index)
+        try:
+            _tgts = self._dev_skill_targets()
+            _cur_sk = None
+            if player is not None and _tgts:
+                _pick_t = _tgts[int(getattr(st, "skill_pick", 0)) % len(_tgts)]
+                _cur_sk = player.skill_tree.get_skill(_pick_t)
+            if _cur_sk is not None:
+                specs.append((f"技能:{_cur_sk.name} Lv{_cur_sk.current_level}",
+                              (70, 110, 200), "skill_cycle"))
+                specs.append(("技能+1", (60, 180, 120), "skill_up"))
+        except Exception:
+            pass
         specs += [
             ("生成Boss", (180, 60, 60), "spawn_boss"),
             ("生成双子Boss", (200, 80, 160), "spawn_twin_boss"),
@@ -968,6 +982,22 @@ class InputMixin:
             btns.append(b)
         st.buttons = btns
         return btns
+
+    def _dev_skill_targets(self):
+        """开发者面板可指定升级的主动技能列表"""
+        from config import SkillType as _ST
+        _names = ("DASH", "GRENADE", "AIRSTRIKE", "TURRET", "GRAPPLE_PULL",
+                  "TIME_SLOW", "OVERLOAD", "BLINK", "BLACK_HOLE", "ICE_NOVA",
+                  "CHAIN_LIGHTNING", "BERSERK", "PHANTOM_STRIKE", "MEDIC_POD",
+                  "FEARLESS_CHARGE", "WAR_CRY", "PURIFY", "RIOT_GEAR",
+                  "SCYTHE_DANCE", "MINIGUN_OVERDRIVE", "RAILGUN_ANNIHILATION",
+                  "VEHICLE_SUMMON")
+        _out = []
+        for _n in _names:
+            _v = getattr(_ST, _n, None)
+            if _v is not None:
+                _out.append(_v)
+        return _out
 
     def _dev_panel_positions(self, index=1):
         """面板按钮的全局屏幕坐标（分屏时锁在各自视口内，超高自动双列）"""
@@ -1042,6 +1072,28 @@ class InputMixin:
         elif action == "disable_spawn":
             st.disable_zombie_spawn = not st.disable_zombie_spawn
             self._dev_notify(idx, f"{st.label} 禁刷怪:{'开' if st.disable_zombie_spawn else '关'}", (180, 140, 200))
+        elif action == "skill_cycle":
+            _tgts = self._dev_skill_targets()
+            if _tgts:
+                st.skill_pick = (int(getattr(st, "skill_pick", 0)) + 1) % len(_tgts)
+                self._rebuild_dev_buttons(idx)
+        elif action == "skill_up":
+            _tgts = self._dev_skill_targets()
+            if _tgts and player is not None:
+                _t = _tgts[int(getattr(st, "skill_pick", 0)) % len(_tgts)]
+                _sk = player.skill_tree.get_skill(_t)
+                if _sk is not None:
+                    if _sk.current_level < _sk.max_level:
+                        _sk.current_level += 1
+                        self._dev_notify(idx, f"{_sk.name} → Lv{_sk.current_level}", (120, 230, 170))
+                    else:
+                        self._dev_notify(idx, f"{_sk.name} 已满级", (230, 200, 120))
+                    try:
+                        if hasattr(player, "_update_stats"):
+                            player._update_stats()
+                    except Exception:
+                        pass
+                self._rebuild_dev_buttons(idx)
         elif action == "time_scale":
             self.dev_time_scale = {1.0: 2.0, 2.0: 4.0, 4.0: 0.5, 0.5: 1.0}.get(self.dev_time_scale, 1.0)
         elif action == "tp_target":

@@ -51,6 +51,8 @@ class BlockMixin:
 
     # ---------- 常驻格挡 CD（键控也能看见） ----------
     def draw_block_cd(self, screen, player, x, y, scale=1.0, font=None):
+        """v2.9.31 格挡冷却环已删除，不再绘制"""
+        return
         """v2.9.19：按用户要求**删除**那枚蓝色圆环 + 「格挡 / 挡」文字。
 
         格挡状态改由世界层的护盾扇形与常驻盾牌标记表达（举盾蓝色填充、
@@ -83,6 +85,8 @@ class BlockMixin:
 
     # ------------------------------------------------------------ 触控
     def on_block_touch(self, kind, pos, fid, dt=1.0 / 60.0):
+        """v2.9.31 格挡系统已全面删除：触控入口直接忽略"""
+        return
         """从统一事件流调用（down / move / up）"""
         if not self._is_playing():
             return
@@ -127,6 +131,8 @@ class BlockMixin:
 
     # ------------------------------------------------------------ 键控
     def on_block_key(self, key, down):
+        """v2.9.31 格挡系统已全面删除：键盘入口直接忽略"""
+        return
         if not self._is_playing():
             return
         mp = getattr(self, "multiplayer_mode", "")
@@ -187,6 +193,8 @@ class BlockMixin:
 
     # ------------------------------------------------------------ 渲染：摇杆
     def draw_block_stick(self, screen, font, scale=1.0, player=None):
+        """v2.9.31 格挡摇杆已删除，不再绘制"""
+        return
         """v2.9.16：格挡摇杆 = 真正的 VirtualJoystick 控件，复用其它摇杆的
         底盘/摇杆头配色与绘制；只额外叠加格挡专属的蓄力环与冷却环。
 
@@ -242,6 +250,8 @@ class BlockMixin:
     # ------------------------------------------------------------ 渲染：世界层
     def draw_block_fx(self, screen, player, cam_x, cam_y, scale,
                       viewport_x=0, font=None):
+        """v2.9.31 格挡特效已删除，不再绘制"""
+        return
         """v2.9.18 玩家身前的格挡表现（常驻标记 + 醒目护盾 + 成功反馈）。
 
         旧版只在 blk.active 的 0.36s 内画一层淡蓝多边形描边，颜色

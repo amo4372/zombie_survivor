@@ -908,6 +908,54 @@ class RecordsMixin:
             self.assets.play_sound("pickup_grenade")
             self.particles.spawn_explosion(p.x, p.y, CYAN, 15)
 
+        elif item_type in (ItemType.ARMOR_1, ItemType.ARMOR_2, ItemType.ARMOR_3,
+                           ItemType.ARMOR_4, ItemType.ARMOR_5):
+            # v2.9.31 地面护甲：1~5 级，拾取同级=修补、更高级=替换
+            _lv = getattr(item_type, "name", "").split("_")[-1]
+            try:
+                _lv = int(_lv)
+            except Exception:
+                _lv = 1
+            try:
+                _equipped = p.equip_armor(_lv)
+            except Exception:
+                _equipped = False
+            _lvl_now = int(getattr(p, "armor_level", 0) or 0)
+            if _equipped:
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, f"装备 {_lvl_now} 级护甲!", color=(180, 220, 255), lifetime=2.4))
+                self.particles.spawn_explosion(p.x, p.y, (150, 200, 255), 14)
+            else:
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, f"护甲已修补（{_lvl_now} 级）", color=(150, 220, 180), lifetime=2.0))
+            self.assets.play_sound("pickup_item")
+
+        elif item_type == ItemType.ARMOR_REPAIR:
+            _cur = int(getattr(p, "armor_level", 0) or 0)
+            if _cur <= 0:
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, "没有护甲可修补", color=GRAY, lifetime=1.6))
+            else:
+                _add = p.repair_armor(p.armor_max_durability * 0.6)
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, f"护甲修补 +{int(_add)} 耐久", color=(120, 230, 170), lifetime=2.2))
+
+        elif item_type == ItemType.ARMOR_UPGRADE:
+            _cur = int(getattr(p, "armor_level", 0) or 0)
+            if _cur <= 0:
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, "没有护甲可升级（先捡护甲）", color=GRAY, lifetime=1.8))
+            elif _cur >= 6:
+                p.repair_armor(p.armor_max_durability)
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, "顶级护甲已回满耐久", color=GOLD, lifetime=2.2))
+            else:
+                p.upgrade_armor()
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 40, f"护甲升级 → {int(getattr(p, 'armor_level', 0))} 级！", color=GOLD, lifetime=2.6))
+                self.assets.play_sound("level_up")
+                self.particles.spawn_explosion(p.x, p.y, GOLD, 20)
+
         elif item_type == ItemType.RUNE:
             # 符文：局内永久buff
             luck = self.rune_manager.get_bonus("drop_rate_mult") if hasattr(self, 'rune_manager') else 0
@@ -1052,7 +1100,9 @@ class RecordsMixin:
         # 暗影符文：暴击伤害倍率实际生效（攻击命中用crit_damage计算暴击伤害）
         self.player.crit_damage = self.player._rune_base_crit_damage + rm.get_bonus("crit_damage_mult")
         self.player.lifesteal = self.player._rune_base_lifesteal + rm.get_bonus("lifesteal")
-        self.player.armor = self.player._rune_base_armor + rm.get_bonus("armor")
+        # v2.9.31：符文护甲改为独立加成层，不再覆盖装备护甲换算值
+        self.player.armor_rune_bonus = max(0.0, self.player._rune_base_armor + rm.get_bonus("armor"))
+        self.player.armor = self.player.get_armor_reduction()
         self.player.fire_rate_mult = self.player._rune_base_fire_rate + rm.get_bonus("fire_rate_mult")
         # 再生符文：每秒回血实际生效（player.update按regen_rate回血）
         self.player.regen_rate = self.player._rune_base_regen + rm.get_bonus("regen")

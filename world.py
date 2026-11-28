@@ -38,6 +38,13 @@ class SpecialItem:
             ItemType.MYSTERY_BOX: ((90, 90, 140), (160, 160, 220)),
             ItemType.GOLDEN_CHEST: ((218, 165, 32), (255, 230, 120)),
             ItemType.RACE_TIME: ((255, 215, 60), (255, 240, 160)),  # 加时道具：金色沙漏
+            ItemType.ARMOR_1: ((140, 150, 165), (200, 210, 225)),
+            ItemType.ARMOR_2: ((110, 150, 120), (170, 225, 185)),
+            ItemType.ARMOR_3: ((90, 130, 200), (150, 195, 255)),
+            ItemType.ARMOR_4: ((160, 110, 210), (215, 170, 255)),
+            ItemType.ARMOR_5: ((235, 180, 60), (255, 225, 130)),
+            ItemType.ARMOR_REPAIR: ((90, 200, 140), (170, 255, 205)),
+            ItemType.ARMOR_UPGRADE: ((255, 90, 60), (255, 190, 120)),
         }
         # 武器箱和宝箱更大、存在更久
         if item_type in (ItemType.WEAPON_BOX, ItemType.TREASURE_CHEST, ItemType.GOLDEN_CHEST,
@@ -210,7 +217,7 @@ class TextItem:
 
 class GameWorld:
     # v2.4.0 有限大地图边界（12000² 正方形，四周厚墙；全模式不再使用无限地图）
-    LIMITED_SIZE = 12000
+    LIMITED_SIZE = 14000   # v2.9.31 进一步扩大地图（原 12000），配合小地图与毒圈
     LIMITED_WALL = 240
 
     def __init__(self, chunk_size=2000, map_type=MapType.SCHOOL, limited=False, map_size=LIMITED_SIZE):
@@ -294,8 +301,10 @@ class GameWorld:
     def _gen_scattered(self, x0, y0, x1, y1):
         """普通零散障碍物：随机散落的基础障碍物（墙壁段/路障/木箱/碎石堆/垃圾桶/树），无情景化布局"""
         W, H = x1 - x0, y1 - y0
-        types = ['wall', 'barricade', 'crate', 'debris_pile', 'trash_bin', 'tree']
-        count = random.randint(9, 15)
+        # v2.9.31：中等数量掩体——增加沙袋/栅栏等可依托的实掩体，密度适中不挡路
+        types = ['wall', 'barricade', 'crate', 'debris_pile', 'trash_bin', 'tree',
+                 'sandbag', 'fence', 'sandbag', 'barricade']
+        count = random.randint(16, 23)
         attempts = 0
         placed = 0
         while placed < count and attempts < 60:
@@ -467,6 +476,27 @@ class GameWorld:
                 if _t < _u0: return False
                 if _t < _u1: _u1 = _t
         return _u0 <= _u1
+
+    def has_line_of_sight(self, x0, y0, x1, y1, pad=0):
+        """v2.9.31 爆炸射线判定：两点之间是否无遮挡（供爆炸类技能使用）。
+        与子弹共用材质表：植被/实体/车辆挡视线，玻璃/薄板/中空可看穿。"""
+        try:
+            _cands = self.obstacle_candidates(min(x0, x1) - 64, min(y0, y1) - 64,
+                                              max(x0, x1) + 64, max(y0, y1) + 64)
+        except Exception:
+            _cands = getattr(self, 'obstacles', []) or []
+        for _o in _cands:
+            try:
+                if not self.blocks_sight(_o):
+                    continue
+                _r = _o.get('rect')
+                if _r is None:
+                    continue
+                if self.segment_hits_rect(x0, y0, x1, y1, _r, pad=pad):
+                    return False
+            except Exception:
+                continue
+        return True
 
     def _obs_color(self, otype):
         palettes = {
@@ -710,15 +740,20 @@ class GameWorld:
             x = max(_lo, min(_hi, x))
             y = max(_lo, min(_hi, y))
 
-        weights = [0.04, 0.18, 0.18, 0.12, 0.10, 0.07, 0.06, 0.04, 0.04, 0.03,
-                   0.05, 0.04, 0.03, 0.02, 0.06]
+        weights = [0.04, 0.16, 0.16, 0.11, 0.09, 0.06, 0.05, 0.035, 0.035, 0.025,
+                   0.04, 0.03, 0.025, 0.015, 0.05,
+                   # v2.9.31 护甲掉落：1~5 级依次递减；修补常见；升级件稀有
+                   0.022, 0.017, 0.013, 0.009, 0.006, 0.030, 0.004]
         types = [ItemType.VACCINE, ItemType.HEALTH_PACK, ItemType.AMMO_BOX, 
                 ItemType.SPEED_BOOST, ItemType.DAMAGE_BOOST, ItemType.SHIELD_REPAIR,
                 ItemType.WEAPON_BOX, ItemType.TREASURE_CHEST,
                 ItemType.SKILL_SLOT, ItemType.BUFF_CHARM,
                 ItemType.INCENDIARY, ItemType.SMOKE_GRENADE,
                 ItemType.CLUSTER_BOMB, ItemType.EMP_GRENADE,
-                ItemType.RACE_TIME]
+                ItemType.RACE_TIME,
+                ItemType.ARMOR_1, ItemType.ARMOR_2, ItemType.ARMOR_3,
+                ItemType.ARMOR_4, ItemType.ARMOR_5, ItemType.ARMOR_REPAIR,
+                ItemType.ARMOR_UPGRADE]
         item_type = random.choices(types, weights=weights)[0]
 
         self.items.append(SpecialItem(x, y, item_type))
