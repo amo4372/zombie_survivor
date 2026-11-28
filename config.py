@@ -874,32 +874,32 @@ CHARACTERS = {
         "crit_bonus": 0, "ability": "无特殊能力"
     },
     "医护兵": {
-        "price": 500, "desc": "受治疗时额外回复，且随时间缓慢回血",
+        "price": 500, "desc": "随时间缓慢回血（每 2 秒 1 点）",
         "hp_bonus": 20, "speed_bonus": 0, "damage_bonus": 0,
         "crit_bonus": 0, "ability": "回血: 每2秒回复1点生命",
         "regen": 0.5
     },
     "突击手": {
-        "price": 800, "desc": "枪械伤害更高，射击节奏更快",
+        "price": 800, "desc": "所有武器伤害更高，暴击更稳",
         "hp_bonus": 0, "speed_bonus": 0, "damage_bonus": 0.12,
-        "crit_bonus": 0.05, "ability": "火力: 伤害+12%，暴击+5%"
+        "crit_bonus": 0.05, "ability": "火力: 全武器伤害+12%，暴击+5%"
     },
     "疾行者": {
-        "price": 900, "desc": "移动速度更快，闪避能力出众",
+        "price": 900, "desc": "移动速度更快，便于走位拉扯",
         "hp_bonus": 0, "speed_bonus": 0.35, "damage_bonus": 0,
-        "crit_bonus": 0, "ability": "疾风: 移速+0.35"
+        "crit_bonus": 0, "ability": "疾风: 移速+10%"
     },
     "铁壁": {
         "price": 1100, "desc": "生命上限更高，受伤更少",
         "hp_bonus": 50, "speed_bonus": 0, "damage_bonus": 0,
-        "crit_bonus": 0, "ability": "铁壁: 生命上限+50",
+        "crit_bonus": 0, "ability": "铁壁: 生命上限+50，受到伤害-10%",
         "dmg_reduce": 0.1
     },
     "死神": {
         "price": 2500, "desc": "近战伤害极高，嗜血成性（需解锁死神镰刀后出现）",
         "hp_bonus": -10, "speed_bonus": 0.1, "damage_bonus": 0.25,
-        "crit_bonus": 0.1, "ability": "死神: 近战伤害+25%，暴击+10%",
-        "requires_scythe": True
+        "crit_bonus": 0.1, "ability": "死神: 仅近战伤害+25%，暴击+10%",
+        "requires_scythe": True, "melee_only_damage": True
     },
 }
 

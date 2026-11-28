@@ -286,12 +286,13 @@ class SkillCaster:
             dt_surf = pygame.font.SysFont("arial", 12).render(dist_text, True, ORANGE)
             screen.blit(dt_surf, (int(target_x) + 10, int(target_y) - 20))
         elif skill_type == SkillType.AIRSTRIKE:
+            # v2.9.30「制导导弹」：瞄准框改成导弹落点锁定环
             draw_dashed_line(screen, RED, (px, py), (target_x, target_y),
-                           dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(3 * scale)))
-            range_surf = pygame.Surface((int(400 * scale), int(400 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*RED[:3], 40), (int(200 * scale), int(200 * scale)), int(200 * scale))
-            screen.blit(range_surf, (int(target_x - 200 * scale), int(target_y - 200 * scale)))
-            pygame.draw.circle(screen, RED, (int(target_x), int(target_y)), int(200 * scale), max(1, int(3 * scale)))
+                           dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(2 * scale)))
+            range_surf = pygame.Surface((int(260 * scale), int(260 * scale)), pygame.SRCALPHA)
+            pygame.draw.circle(range_surf, (*RED[:3], 30), (int(130 * scale), int(130 * scale)), int(120 * scale))
+            screen.blit(range_surf, (int(target_x - 130 * scale), int(target_y - 130 * scale)))
+            pygame.draw.circle(screen, RED, (int(target_x), int(target_y)), int(120 * scale), max(1, int(2 * scale)))
             cs = int(15 * scale)
             pygame.draw.line(screen, RED, (int(target_x) - cs, int(target_y)), (int(target_x) + cs, int(target_y)), 2)
             pygame.draw.line(screen, RED, (int(target_x), int(target_y) - cs), (int(target_x), int(target_y) + cs), 2)

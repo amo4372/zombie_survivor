@@ -596,58 +596,77 @@ class SkillsMixin:
         return True
 
     def _skill_airstrike(self):
-        """空袭技能 - 重写为长方形区域横扫轰炸（效果强）
-        Lv1: 小矩形区域密集轰炸
-        Lv2+: 大矩形区域横扫轰炸
-        Lv3+: +燃烧区域
-        Lv4+: 双机双向横扫
-        Lv5: 超级核爆中心 + 双机横扫 + 燃烧 + EMP
+        """制导导弹打击（v2.9.30，原「空袭」）
+
+        旧实现是飞机横扫一条矩形 + 一行炸弹连锁爆炸：伤害锁死在直线上，敌人
+        稍微走位就全空，且完全看不出"我锁了谁"。现在改为自天而降的制导导弹：
+        · 先在落点附近索敌，每枚导弹独立锁定一个目标；
+        · 下落过程中持续修正航向（目标移动也跟着拐），命中判定在 24px 内；
+        · 命中后仍走 _explode_airstrike，燃烧 / EMP / 核爆效果与伤害倍率全部继承。
+
+        等级成长：Lv1 3 枚 → Lv5 7 枚；Lv3 起附燃烧、Lv5 最后一枚核弹头。
         """
         if self.config.control_mode == ControlMode.KEYBOARD:
             mouse_pos = pygame.mouse.get_pos()
-            target_x = mouse_pos[0] / self.scale + self.camera.x
-            target_y = mouse_pos[1] / self.scale + self.camera.y
-            direction = math.degrees(math.atan2(target_y - self.player.y, target_x - self.player.x))
+            aim_x = mouse_pos[0] / self.scale + self.camera.x
+            aim_y = mouse_pos[1] / self.scale + self.camera.y
         else:
-            direction = self.player.facing_angle
-            angle_rad = math.radians(direction)
-            target_x = self.player.x + math.cos(angle_rad) * 500
-            target_y = self.player.y + math.sin(angle_rad) * 500
+            angle_rad = math.radians(self.player.facing_angle)
+            aim_x = self.player.x + math.cos(angle_rad) * 500
+            aim_y = self.player.y + math.sin(angle_rad) * 500
 
-        if not hasattr(self, 'airstrikes'):
-            self.airstrikes = []
-
-        # 获取技能等级
         airstrike_skill = self.player.skill_tree.get_skill(SkillType.AIRSTRIKE)
         skill_level = airstrike_skill.current_level if airstrike_skill else 1
+        skill_level = max(1, int(skill_level))
 
-        # 累加效果列表
         effects = ["basic"]
         if skill_level >= 3:
             effects.append("fire")
         if skill_level >= 5:
             effects.append("emp")
-            effects.append("nuke")
 
-        # 长方形区域参数：随等级扩大
-        length = 360 + skill_level * 70
-        width = 180 + skill_level * 50
-        label = "超级核爆!" if skill_level >= 5 else ("燃烧空袭!" if skill_level >= 3 else "空袭来袭!")
-        label_color = (255, 200, 0) if skill_level >= 5 else (FIRE_ORANGE if skill_level >= 3 else RED)
-        self.floating_texts.append(FloatingText(
-            target_x, target_y - 50, label, color=label_color, lifetime=2.5
-        ))
-        # 主飞机沿direction横扫矩形区域
-        self._create_plane_run(target_x, target_y, effects, direction=direction, length=length, width=width)
-        # Lv4+: 第二架垂直方向横扫
-        if skill_level >= 4:
-            self._create_plane_run(target_x, target_y, effects, direction=direction + 90, length=length * 0.7, width=width * 0.8)
-        # Lv5: 中心超级核爆（延迟1.5秒后引爆）
-        if skill_level >= 5:
-            self.airstrikes.append({
-                "x": target_x, "y": target_y, "timer": 1.5, "warned": False,
-                "effects": ["nuke", "fire", "emp"], "is_nuke": True
+        count = 2 + skill_level                      # Lv1 3 枚 … Lv5 7 枚
+        radius = 70 + skill_level * 15               # 落点索敌半径
+        if not hasattr(self, "missiles"):
+            self.missiles = []
+
+        # ---- 索敌：落点半径内按距离排序，每枚导弹认领一个 ----
+        cands = []
+        try:
+            for e in self.enemies:
+                if not getattr(e, "alive", False):
+                    continue
+                d = math.hypot(e.x - aim_x, e.y - aim_y)
+                if d <= radius * 4:
+                    cands.append((d, e))
+        except Exception:
+            pass
+        cands.sort(key=lambda t: t[0])
+
+        for i in range(count):
+            if i < len(cands):
+                tx, ty = cands[i][1].x, cands[i][1].y
+                tgt = cands[i][1]
+            else:
+                # 目标不够就砸落点周围的空位（环形散开，避免全砸同一点）
+                ang = i * 2.4
+                tx = aim_x + math.cos(ang) * (30 + i * 12)
+                ty = aim_y + math.sin(ang) * (30 + i * 12)
+                tgt = None
+            is_last = (i == count - 1)
+            self.missiles.append({
+                "x": tx + (i * 36 - count * 18), "y": ty - 900 - i * 90,
+                "tx": tx, "ty": ty, "target": tgt,
+                "speed": 520, "delay": i * 0.22, "t": 0.0,
+                "effects": list(effects),
+                "is_nuke": bool(skill_level >= 5 and is_last),
+                "trail_t": 0.0, "done": False,
             })
+
+        label = "制导导弹·核弹头就绪!" if skill_level >= 5 else "制导导弹锁定!"
+        label_color = (255, 200, 0) if skill_level >= 5 else RED
+        self.floating_texts.append(FloatingText(
+            aim_x, aim_y - 50, label, color=label_color, lifetime=2.2))
         return True
 
     # v2.7.0：盾牌肘击技能已从技能池移除，改为防爆套装自带机制（Q / 射击键）

@@ -1054,6 +1054,7 @@ class PlayMixin:
 
         # 绘制空袭飞机
         self._draw_airstrike_planes(cam_x, cam_y, scale)
+        self._draw_guided_missiles(cam_x, cam_y, scale)
 
         # 绘制自动炮塔
         self._draw_turrets(cam_x, cam_y, scale)
@@ -2491,6 +2492,38 @@ class PlayMixin:
                     bx = int((bomb["x"] - cam_x) * scale)
                     by = int((bomb["y"] - cam_y) * scale)
                     pygame.draw.circle(self.screen, (255, 50, 50, 150), (bx, by), int(15 * scale), max(1, int(2 * scale)))
+
+    def _draw_guided_missiles(self, cam_x, cam_y, scale):
+        """绘制制导导弹：落点预警圈 + 弹体 + 尾焰 + 制导射线（v2.9.30）"""
+        if not hasattr(self.game, "missiles") or not self.game.missiles:
+            return
+        for m in self.game.missiles:
+            tx = int((m["tx"] - cam_x) * scale)
+            ty = int((m["ty"] - cam_y) * scale)
+            dist = math.hypot(m["tx"] - m["x"], m["ty"] - m["y"])
+            r = int(min(70, max(20, dist * 0.07)) * scale)
+            pygame.draw.circle(self.screen, (255, 60, 60), (tx, ty), r,
+                              max(1, int(2 * scale)))
+            pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
+                              max(2, int(4 * scale)))
+            if m.get("delay", 0) > 0:
+                continue
+            px = int((m["x"] - cam_x) * scale)
+            py = int((m["y"] - cam_y) * scale)
+            ang = math.atan2(m["ty"] - m["y"], m["tx"] - m["x"])
+            L = int(20 * scale)
+            p1 = (px + math.cos(ang) * L, py + math.sin(ang) * L)
+            p2 = (px + math.cos(ang + 2.2) * L * 0.45, py + math.sin(ang + 2.2) * L * 0.45)
+            p3 = (px + math.cos(ang - 2.2) * L * 0.45, py + math.sin(ang - 2.2) * L * 0.45)
+            pygame.draw.polygon(self.screen, (205, 214, 228), [p1, p2, p3])
+            pygame.draw.polygon(self.screen, (90, 96, 110), [p1, p2, p3],
+                               max(1, int(2 * scale)))
+            fx = px - math.cos(ang) * L * 0.9
+            fy = py - math.sin(ang) * L * 0.9
+            pygame.draw.circle(self.screen, (255, 170, 60),
+                              (int(fx), int(fy)), max(2, int(5 * scale)))
+            pygame.draw.line(self.screen, (255, 90, 90), (px, py), (tx, ty),
+                             max(1, int(scale)))
 
     def _draw_turrets(self, cam_x, cam_y, scale):
         """绘制自动炮塔 - 炫酷科幻风格"""

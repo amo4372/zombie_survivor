@@ -282,7 +282,7 @@ class CombatMixin:
     def _call_airstrike_at(self, target_x, target_y):
         """在指定位置呼叫空袭"""
         self.floating_texts.append(FloatingText(
-            target_x, target_y - 50, "空袭来袭!", color=CRIMSON, lifetime=2.0
+            target_x, target_y - 50, "导弹来袭!", color=CRIMSON, lifetime=2.0
         ))
         if not hasattr(self, 'airstrikes'):
             self.airstrikes = []
@@ -493,7 +493,10 @@ class CombatMixin:
                 if angle_diff > attack_arc / 2:
                     continue
                 damage = self.melee_attack_damage
-                
+
+                # v2.9.30：角色词条「死神」的仅近战加成
+                damage *= (1.0 + float(getattr(self.player, 'char_melee_dmg', 0.0) or 0.0))
+
                 # 应用近战伤害技能
                 melee_dmg_skill = self.player.skill_tree.get_skill(SkillType.MELEE_DAMAGE)
                 if melee_dmg_skill and melee_dmg_skill.current_level > 0:
@@ -568,7 +571,7 @@ class CombatMixin:
                     # 此前直接用固定 melee_attack_damage，不吃任何技能乘区、
                     # 不暴击、也不触发吸血斩 —— 表现为"打敌人玩家不回血、
                     # 伤害明显偏低"。
-                    _pd = float(self.melee_attack_damage)
+                    _pd = float(self.melee_attack_damage) * (1.0 + float(getattr(self.player, 'char_melee_dmg', 0.0) or 0.0))
                     try:
                         _st = getattr(self.player, 'skill_tree', None)
                         if _st is not None:

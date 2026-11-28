@@ -78,6 +78,14 @@ class Player:
         self.crit_bonus_add = 0.0       # 额外暴击率
         self.health_regen = 0.0         # 每2秒回血
         self.dmg_reduce = 0.0           # 受伤减免
+        # v2.9.30：角色词条的持久层。此前角色加成就写在上面这些字段里，
+        # 而 _update_stats() 每帧都会把它们整段重算 —— 血量/暴击加成当场被抹掉。
+        # 现在角色只写 char_*，_update_stats 再统一合成，二者不再互相覆盖。
+        self.char_hp_bonus = 0.0        # 生命上限（绝对值）
+        self.char_crit_bonus = 0.0      # 暴击率加成
+        self.char_speed_ratio = 0.0     # 移速比例加成（0.1 = +10%）
+        self.char_melee_dmg = 0.0       # 仅近战伤害加成（0.25 = +25%）
+        self.char_regen = 0.0           # 每 2 秒回复量
 
         self.riot_gear = RiotGear()
         self.riot_gear_cooldown = 0
@@ -485,68 +493,92 @@ class Player:
             self.x, self.y = world.find_safe_position(self.x, self.y, self.size)
 
     def _update_stats(self):
+        """v2.9.30：技能数值统一走 balance.py 的上限表
+
+        以前这里是纯线性叠加，被动技能 max_level=99 时护甲能堆到 240%、
+        闪避 150%、冷却缩减 -300%，等于无敌 + 技能无 CD。现在每项都 clamp。
+        角色词条走 char_* 持久字段（不再在这里被重置）。
+        """
+        import balance as _bal
         skill = self.skill_tree
 
+        _char_hp = float(getattr(self, "char_hp_bonus", 0.0) or 0.0)
+        _char_crit = float(getattr(self, "char_crit_bonus", 0.0) or 0.0)
+        _char_speed = float(getattr(self, "char_speed_ratio", 0.0) or 0.0)
+
         health_skill = skill.get_skill(SkillType.HEALTH_UP)
-        if health_skill:
-            self.max_hp = 100 * (1 + health_skill.current_level * 0.2)
+        _hp_lv = health_skill.current_level if health_skill else 0
+        _hp_mult = min(1.0 + _hp_lv * 0.2, _bal.CAP_MAX_HP_MULT)
+        self.max_hp = (100.0 + _char_hp) * _hp_mult
+        if self.hp > self.max_hp:
+            self.hp = self.max_hp
 
         speed_skill = skill.get_skill(SkillType.SPEED_UP)
-        if speed_skill:
-            self.speed_mult = 1.0 + speed_skill.current_level * 0.1
+        _spd_lv = speed_skill.current_level if speed_skill else 0
+        self.speed_mult = min(1.0 + _spd_lv * 0.1 + _char_speed,
+                              _bal.CAP_SPEED_MULT)
 
         damage_skill = skill.get_skill(SkillType.DAMAGE_UP)
         if damage_skill:
-            self.damage_mult = 1.0 + damage_skill.current_level * 0.15
+            self.damage_mult = min(1.0 + damage_skill.current_level * 0.15,
+                                   _bal.CAP_DAMAGE_MULT)
 
         fire_rate_skill = skill.get_skill(SkillType.FIRE_RATE_UP)
         if fire_rate_skill:
-            self.fire_rate_mult = 1.0 + fire_rate_skill.current_level * 0.1
+            self.fire_rate_mult = min(1.0 + fire_rate_skill.current_level * 0.1,
+                                      _bal.CAP_FIRE_RATE_MULT)
 
         reload_skill = skill.get_skill(SkillType.RELOAD_SPEED)
         if reload_skill:
-            self.reload_speed_mult = 1.0 + reload_skill.current_level * 0.15
+            self.reload_speed_mult = min(1.0 + reload_skill.current_level * 0.15,
+                                         _bal.CAP_RELOAD_MULT)
 
         crit_skill = skill.get_skill(SkillType.CRIT_CHANCE)
-        if crit_skill:
-            self.crit_chance = 0.05 + crit_skill.current_level * 0.05
+        _crit_lv = crit_skill.current_level if crit_skill else 0
+        self.crit_chance = min(0.05 + _crit_lv * 0.05 + _char_crit,
+                               _bal.CAP_CRIT_CHANCE)
 
         crit_dmg_skill = skill.get_skill(SkillType.CRIT_DAMAGE)
         if crit_dmg_skill:
-            self.crit_damage = 1.5 + crit_dmg_skill.current_level * 0.25
+            self.crit_damage = min(1.5 + crit_dmg_skill.current_level * 0.25,
+                                   _bal.CAP_CRIT_DAMAGE)
 
         ls_skill = skill.get_skill(SkillType.LIFE_STEAL)
         if ls_skill:
-            self.life_steal = ls_skill.current_level * 0.03
+            self.life_steal = min(ls_skill.current_level * 0.03,
+                                  _bal.CAP_LIFE_STEAL)
 
         pickup_skill = skill.get_skill(SkillType.PICKUP_RANGE)
         if pickup_skill:
-            self.pickup_range = 80 + pickup_skill.current_level * 25  # v2.5.0 与词条 +25/级 对齐
+            self.pickup_range = min(80 + pickup_skill.current_level * 25,
+                                    _bal.CAP_PICKUP_RANGE)
 
         exp_skill = skill.get_skill(SkillType.EXP_BOOST)
         if exp_skill:
-            self.exp_mult = 1.0 + exp_skill.current_level * 0.15
+            self.exp_mult = min(1.0 + exp_skill.current_level * 0.15,
+                                _bal.CAP_EXP_MULT)
 
         cd_skill = skill.get_skill(SkillType.COOLDOWN_REDUCTION)
-        if cd_skill:
-            self.cooldown_mult = 1.0 - cd_skill.current_level * 0.1
+        _cd_lv = cd_skill.current_level if cd_skill else 0
+        self.cooldown_mult = max(1.0 - _bal.CAP_COOLDOWN_REDUCTION,
+                                 min(1.0, 1.0 - _cd_lv * 0.1))
 
         armor_skill = skill.get_skill(SkillType.ARMOR_UP)
-        if armor_skill:
-            self.armor = armor_skill.current_level * 0.08
+        self.armor = min((armor_skill.current_level if armor_skill else 0) * 0.08,
+                         _bal.CAP_ARMOR)
 
         dodge_skill = skill.get_skill(SkillType.DODGE_CHANCE)
-        if dodge_skill:
-            self.dodge_chance = dodge_skill.current_level * 0.05
+        self.dodge_chance = min((dodge_skill.current_level if dodge_skill else 0) * 0.05,
+                                _bal.CAP_DODGE)
 
-        # v2.2.0：肾上腺素等级同步（体力加成在 update 动态应用）
+        # 肾上腺素等级同步（体力加成在 update 动态应用）
         ad_skill = skill.get_skill(SkillType.ADRENALINE)
         if ad_skill and getattr(self, 'riot_gear', None) is not None:
             self.riot_gear.adrenaline_level = ad_skill.current_level
 
         regen_skill = skill.get_skill(SkillType.REGENERATION)
-        if regen_skill:
-            self.regen_rate = regen_skill.current_level * 0.01 * self.max_hp
+        _regen_lv = regen_skill.current_level if regen_skill else 0
+        self.regen_rate = min(_regen_lv * 0.01, _bal.CAP_REGEN_RATE) * self.max_hp
 
     def gain_exp(self, amount):
         self.exp += int(amount * self.exp_mult)
@@ -622,6 +654,12 @@ class Player:
         # 角色受伤减免（如铁壁）
         dmg_reduce = getattr(self, 'dmg_reduce', 0.0)
         if dmg_reduce > 0:
+            # v2.9.30：直减免伤封顶 60%，否则多来源叠加会让伤害归零
+            try:
+                import balance as _bal
+                dmg_reduce = _bal.clamp(dmg_reduce, _bal.CAP_DMG_REDUCE)
+            except Exception:
+                dmg_reduce = min(dmg_reduce, 0.6)
             damage = max(0, damage * (1.0 - dmg_reduce))
         # v2.7.0 无畏冲锋：冲锋期间任意伤害减伤 50%
         if getattr(self, 'fearless_charge_active', False):

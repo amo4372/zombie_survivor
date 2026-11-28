@@ -348,8 +348,46 @@ class EffectsMixin:
                 if strike["timer"] <= 0:
                     self.airstrikes.remove(strike)
 
+    def _update_missiles(self, dt):
+        """制导导弹更新（v2.9.30）：延迟点火 → 索敌修正 → 命中爆炸"""
+        if not hasattr(self, "missiles") or not self.missiles:
+            return
+        for m in self.missiles[:]:
+            if m.get("delay", 0) > 0:
+                m["delay"] -= dt
+                continue
+
+            # 目标还活着就持续修正落点（这就是"制导"）
+            tgt = m.get("target")
+            if tgt is not None and getattr(tgt, "alive", False):
+                m["tx"], m["ty"] = tgt.x, tgt.y
+
+            dx, dy = m["tx"] - m["x"], m["ty"] - m["y"]
+            dist = math.hypot(dx, dy) or 1.0
+            if dist <= 24 or m["y"] >= m["ty"]:
+                self._explode_airstrike(m["tx"], m["ty"],
+                                        m.get("effects", ["basic"]),
+                                        m.get("is_nuke", False))
+                self.missiles.remove(m)
+                continue
+
+            step = m["speed"] * dt
+            m["x"] += dx / dist * step
+            # 纵向始终保留 55% 的下落速度，横向追踪不会变成"平飞"
+            m["y"] += max(dy / dist * step, step * 0.55)
+
+            m["trail_t"] = m.get("trail_t", 0.0) + dt
+            if m["trail_t"] >= 0.045:
+                m["trail_t"] = 0.0
+                self.particles.spawn(m["x"], m["y"], FIRE_ORANGE, 2,
+                                    size_range=(2, 4), velocity_range=(-30, 30),
+                                    lifetime_range=(0.15, 0.35))
+                self.particles.spawn(m["x"], m["y"] - 12, (120, 120, 130), 1,
+                                    size_range=(4, 7), velocity_range=(-15, 15),
+                                    lifetime_range=(0.4, 0.8))
+
     def _explode_airstrike(self, x, y, effects=None, is_nuke=False):
-        """空袭爆炸效果 - 支持累加附魔效果
+        """导弹/爆炸伤害结算 - 支持累加附魔效果（原空袭爆炸，v2.9.30 复用于制导导弹）
         effects: ["basic", "fire", "emp", "nuke"]
         is_nuke: 是否为超级核爆（范围/伤害大幅提升）
         """

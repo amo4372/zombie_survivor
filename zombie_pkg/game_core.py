@@ -879,28 +879,13 @@ class GameCore:
             _sc = getattr(self, _sel, None)
             if not _pp:
                 continue
-            cfg = CHARACTERS.get(_sc)
-            if not cfg:
-                continue
-            try:
-                lvl = self.records.get_character_level(_sc)
-                scale_lvl = 1 + (lvl - 1) * 0.2
-                hb = int(cfg.get("hp_bonus", 0) * scale_lvl)
-                if hb:
-                    _pp.max_hp += hb
-                    _pp.hp = min(_pp.hp + hb, _pp.max_hp)
-                _pp.base_speed += cfg.get("speed_bonus", 0) * scale_lvl
-                _pp.speed = _pp.base_speed
-                _pp.damage_multiplier *= (1 + cfg.get("damage_bonus", 0))
-                _pp.crit_bonus_add += cfg.get("crit_bonus", 0)
-                _pp.crit_chance += _pp.crit_bonus_add
-                _pp.health_regen += cfg.get("regen", 0) * scale_lvl
-                _pp.dmg_reduce += cfg.get("dmg_reduce", 0)
-                # v2.8.8：标记已应用，便于 UI 显示"角色效果已生效"
-                _pp._character_applied = _sc
-                _pp.char_name = _sc
-            except Exception:
-                continue
+            if _sc:
+                try:
+                    from gamedata.models import apply_character
+                    apply_character(_pp, _sc, self.records.get_character_level(_sc))
+                    _pp.char_name = _sc
+                except Exception:
+                    pass
 
     def is_multiplayer_active(self):
         """是否处于同屏多人游玩中"""
@@ -2330,6 +2315,7 @@ class GameCore:
         # 更新炮塔、空袭、黑洞、医疗舱
         self._update_turrets(dt)
         self._update_airstrikes(dt)
+        self._update_missiles(dt)
         self._update_melee_attack(dt)
         self._update_grenades(dt)
         self._update_player_vel_cache(dt)

@@ -349,7 +349,8 @@ class CharacterData(GameData):
     FIELDS = [("name", "未命名"), ("price", 0), ("desc", ""),
               ("hp_bonus", 0), ("speed_bonus", 0.0), ("damage_bonus", 0.0),
               ("crit_bonus", 0.0), ("dmg_reduce", 0.0), ("regen", 0.0),
-              ("ability", ""), ("requires_scythe", False), ("story", "")]
+              ("ability", ""), ("requires_scythe", False), ("story", ""),
+              ("melee_only_damage", False)]
 
     def perks(self):
         """角色词条列表（供角色选择页展示）"""
@@ -359,7 +360,9 @@ class CharacterData(GameData):
         if self.speed_bonus:
             _out.append({"name": "疾行", "desc": f"移速 +{self.speed_bonus:g}"})
         if self.damage_bonus:
-            _out.append({"name": "火力", "desc": f"伤害 +{float(self.damage_bonus) * 100:g}%"})
+            _scope = "近战" if self.melee_only_damage else ""
+            _out.append({"name": "火力",
+                         "desc": f"{_scope}伤害 +{float(self.damage_bonus) * 100:g}%"})
         if self.crit_bonus:
             _out.append({"name": "精准", "desc": f"暴击 +{float(self.crit_bonus) * 100:g}%"})
         if self.dmg_reduce:
@@ -376,16 +379,23 @@ class CharacterData(GameData):
         """
         _s = 1.0 + (max(1, int(level)) - 1) * 0.2
         try:
-            _hb = int(float(self.hp_bonus) * _s)
+            # v2.9.30：只写 char_* 持久字段，由 player._update_stats 合成最终属性。
+            # 旧实现直接改 max_hp / crit_chance，而 _update_stats 每帧整段重算，
+            # 角色加成在开局第一帧就被抹掉（铁壁 50 血、突击手 5% 暴击全是假的）。
+            _hb = float(self.hp_bonus) * _s
             if _hb:
-                player.max_hp += _hb
-                player.hp = min(getattr(player, "hp", 0) + _hb, player.max_hp)
-            player.base_speed += float(self.speed_bonus) * _s
-            player.speed = player.base_speed
-            player.damage_multiplier *= (1 + float(self.damage_bonus))
+                player.char_hp_bonus = getattr(player, "char_hp_bonus", 0.0) + _hb
+            player.char_speed_ratio = (getattr(player, "char_speed_ratio", 0.0)
+                                       + float(self.speed_bonus) / 3.5 * _s)
             _cb = float(self.crit_bonus)
-            player.crit_bonus_add = getattr(player, "crit_bonus_add", 0.0) + _cb
-            player.crit_chance = getattr(player, "crit_chance", 0.0) + _cb
+            player.char_crit_bonus = getattr(player, "char_crit_bonus", 0.0) + _cb
+            _db = float(self.damage_bonus)
+            if _db:
+                if getattr(self, "melee_only_damage", False):
+                    player.char_melee_dmg = getattr(player, "char_melee_dmg", 0.0) + _db
+                else:
+                    player.damage_multiplier *= (1 + _db)
+            player.char_regen = getattr(player, "char_regen", 0.0) + float(self.regen) * _s
             player.health_regen = getattr(player, "health_regen", 0.0) + float(self.regen) * _s
             player.dmg_reduce = getattr(player, "dmg_reduce", 0.0) + float(self.dmg_reduce)
             player._character_applied = self.key
@@ -395,6 +405,28 @@ class CharacterData(GameData):
 
     def describe(self):
         return f"{self.name}｜{self.price:g} 金币｜{self.ability or self.desc}"
+
+
+def apply_character(player, key, level=1):
+    """v2.9.30：角色词条唯一应用入口（P1/P2/P3/P4 共用）
+
+    以前 game_core / mix_shop 各写了一份 if/elif，且都做
+    "crit_bonus_add += x; crit_chance += crit_bonus_add" 的双重叠加，
+    突击手的 +5% 暴击实际变成了 +10%。统一走这里。
+    """
+    if not key:
+        return player
+    from config import CHARACTERS as _CH
+    cfg = (_CH or {}).get(key)
+    if not cfg:
+        return player
+    _d = dict(cfg)
+    _d.setdefault("name", key)
+    try:
+        CharacterData(key, **_d).apply_to(player, level)
+    except Exception:
+        pass
+    return player
 
 
 class DifficultyData(GameData):

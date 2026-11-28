@@ -308,80 +308,200 @@ class Weapon:
         self._setup_weapon()
 
     def _setup_weapon(self):
+        # v2.9.30 平衡重排：已删除 45 段重复配置（AWP 曾被误写成轨道炮），
+        # 数值按「同类武器 DPS 差 ≤25%」重排，锚点见 BALANCE_v2.9.30.md。
         configs = {
+        # ---------- 手枪 ----------
             WeaponType.PISTOL: {
-                "name": "手枪", "damage": 17, "fire_rate": 0.38, 
+                "name": "手枪", "damage": 30, "fire_rate": 0.38, 
                 "range": 400, "speed": 12, "spread": 0.05, "pierce": 1,
                 "color": YELLOW, "projectile_size": 4, "shake": 2,
                 "desc": "基础武器，可靠但威力一般",
                 "ammo": "∞", "reload": 0
             },
+            WeaponType.REVOLVER: {
+                "name": "左轮手枪", "damage": 70, "fire_rate": 0.7,
+                "range": 450, "speed": 14, "spread": 0.02, "pierce": 2,
+                "color": GOLD, "projectile_size": 5, "shake": 5,
+                "desc": "高伤害低射速，穿透力强",
+                "ammo": 6, "reload": 2.0
+            },
+            WeaponType.DESERT_EAGLE: {
+                "name": "沙漠之鹰", "damage": 85, "fire_rate": 0.8,
+                "range": 500, "speed": 16, "spread": 0.03, "pierce": 3,
+                "color": (200, 200, 200), "projectile_size": 6, "shake": 7,
+                "desc": "超高伤害手枪，后坐力大",
+                "ammo": 7, "reload": 2.5
+            },
+        # ---------- 冲锋枪 ----------
+            WeaponType.SMG: {
+                "name": "冲锋枪", "damage": 16, "fire_rate": 0.08,
+                "range": 350, "speed": 13, "spread": 0.07, "pierce": 1,
+                "color": DARK_GRAY, "projectile_size": 3, "shake": 2,
+                "desc": "高射速基础冲锋枪",
+                "ammo": 30, "reload": 1.8
+            },
+            WeaponType.UMP45: {
+                "name": "UMP45", "damage": 20, "fire_rate": 0.12,
+                "range": 400, "speed": 13, "spread": 0.05, "pierce": 1,
+                "color": BLACK, "projectile_size": 4, "shake": 3,
+                "desc": "高伤害冲锋枪，精度较好",
+                "ammo": 25, "reload": 2.0
+            },
+            WeaponType.P90: {
+                "name": "P90", "damage": 14, "fire_rate": 0.06,
+                "range": 380, "speed": 14, "spread": 0.06, "pierce": 1,
+                "color": (180, 160, 120), "projectile_size": 3, "shake": 2,
+                "desc": "极高射速，大容量弹匣",
+                "ammo": 50, "reload": 2.2
+            },
+        # ---------- 步枪 ----------
             WeaponType.RIFLE: {
-                "name": "突击步枪", "damage": 25, "fire_rate": 0.15,
+                "name": "突击步枪", "damage": 26, "fire_rate": 0.15,
                 "range": 500, "speed": 15, "spread": 0.03, "pierce": 2,
                 "color": ORANGE, "projectile_size": 5, "shake": 3,
                 "desc": "均衡的自动武器，适合中距离",
                 "ammo": 30, "reload": 2.0
             },
-            WeaponType.SHOTGUN: {
-                "name": "霰弹枪", "damage": 12, "fire_rate": 0.8,
-                "range": 250, "speed": 10, "spread": 0.15, "pierce": 1,
-                "pellets": 5, "color": RED, "projectile_size": 3, "shake": 5,
-                "desc": "近距离毁灭者，散射多发弹丸",
-                "ammo": 8, "reload": 2.5
+            WeaponType.AK47: {
+                "name": "AK47", "damage": 30, "fire_rate": 0.12,
+                "range": 500, "speed": 15, "spread": 0.06, "pierce": 2,
+                "color": (139, 90, 43), "projectile_size": 5, "shake": 4,
+                "desc": "高伤害步枪，后坐力较大",
+                "ammo": 30, "reload": 2.2
             },
-            WeaponType.SNIPER: {
-                "name": "狙击枪", "damage": 80, "fire_rate": 1.5,
-                "range": 1100, "speed": 20, "spread": 0, "pierce": 5,
-                "color": GREEN, "projectile_size": 6, "shake": 8,
-                "desc": "超远距离精准打击，穿透多个敌人（v2.5.0 换弹大减+射程加长）",
-                "ammo": 5, "reload": 1.4
+            WeaponType.M4A1: {
+                "name": "M4A1", "damage": 24, "fire_rate": 0.1,
+                "range": 520, "speed": 16, "spread": 0.03, "pierce": 2,
+                "color": BLACK, "projectile_size": 4, "shake": 3,
+                "desc": "均衡可靠的突击步枪",
+                "ammo": 30, "reload": 2.0
             },
+            WeaponType.SCAR: {
+                "name": "SCAR", "damage": 26, "fire_rate": 0.11,
+                "range": 550, "speed": 15, "spread": 0.02, "pierce": 2,
+                "color": (180, 160, 120), "projectile_size": 5, "shake": 3,
+                "desc": "高精度突击步枪",
+                "ammo": 30, "reload": 2.1
+            },
+        # ---------- 机枪 ----------
             WeaponType.MACHINE_GUN: {
-                "name": "机枪", "damage": 18, "fire_rate": 0.08,
+                "name": "机枪", "damage": 16, "fire_rate": 0.08,
                 "range": 450, "speed": 14, "spread": 0.08, "pierce": 2,
                 "color": ORANGE, "projectile_size": 4, "shake": 4,
                 "desc": "高射速压制武器，适合对付尸潮",
                 "ammo": 100, "reload": 4.0
             },
+            WeaponType.LMG: {
+                "name": "轻机枪", "damage": 18, "fire_rate": 0.1,
+                "range": 500, "speed": 14, "spread": 0.07, "pierce": 2,
+                "color": DARK_GRAY, "projectile_size": 5, "shake": 3,
+                "desc": "大容量弹匣，持续火力压制",
+                "ammo": 100, "reload": 4.0
+            },
+            WeaponType.MINIGUN: {
+                "name": "加特林", "damage": 5, "fire_rate": 0.018,
+                "range": 500, "speed": 22, "spread": 0.12, "pierce": 4,
+                "color": BLOOD_RED, "projectile_size": 5, "shake": 8,
+                "desc": "极致射速，弹幕压制，移动时精度下降",
+                "ammo": 400, "reload": 3.0,
+                "suppression": True, "tracer": True
+            },
+        # ---------- 霰弹枪 ----------
+            WeaponType.SHOTGUN: {
+                "name": "霰弹枪", "damage": 17, "fire_rate": 0.8,
+                "range": 250, "speed": 10, "spread": 0.15, "pierce": 1,
+                "pellets": 5, "color": RED, "projectile_size": 3, "shake": 5,
+                "desc": "近距离毁灭者，散射多发弹丸",
+                "ammo": 8, "reload": 2.5
+            },
+            WeaponType.DOUBLE_BARREL: {
+                "name": "双管霰弹", "damage": 13, "fire_rate": 1.0,
+                "range": 180, "speed": 12, "spread": 0.2, "pierce": 1,
+                "pellets": 8, "color": RUST, "projectile_size": 4, "shake": 8,
+                "desc": "双发齐射，近距离毁灭性伤害",
+                "ammo": 2, "reload": 2.0
+            },
+            WeaponType.AA12: {
+                "name": "AA12", "damage": 6, "fire_rate": 0.2,
+                "range": 360, "speed": 11, "spread": 0.12, "pierce": 1,
+                "pellets": 6, "color": BLACK, "projectile_size": 3, "shake": 4,
+                "desc": "全自动霰弹枪，近距离压制（v2.5.0 换弹大减+射程加长）",
+                "ammo": 20, "reload": 1.5
+            },
+        # ---------- 狙击/穿刺 ----------
+            WeaponType.SNIPER: {
+                "name": "狙击枪", "damage": 120, "fire_rate": 1.5,
+                "range": 1100, "speed": 20, "spread": 0, "pierce": 5,
+                "color": GREEN, "projectile_size": 6, "shake": 8,
+                "desc": "超远距离精准打击，穿透多个敌人（v2.5.0 换弹大减+射程加长）",
+                "ammo": 5, "reload": 1.4
+            },
+            WeaponType.SEMI_AUTO_SNIPER: {
+                # v2.9.30：此前这个类型**根本没有配置块**，configs.get() 一律回落到
+                # 手枪配置 —— 武器池里抽到的"连狙"其实是无限弹药的手枪。
+                "name": "半自动狙击", "damage": 55, "fire_rate": 0.45,
+                "range": 900, "speed": 18, "spread": 0.02, "pierce": 3,
+                "color": GREEN, "projectile_size": 6, "shake": 6,
+                "desc": "半自动连狙：射速快于栓动，精度高，中远距离稳定输出",
+                "ammo": 10, "reload": 2.2
+            },
+            WeaponType.AWP: {
+                # v2.8.8：AWM 基础伤害 420 → 对僵尸 200 / 对玩家 100
+                # （原值过高且对玩家与僵尸同伤，PvP 里一枪秒人）
+                "name": "AWM", "damage": 220, "fire_rate": 1.5,
+                "damage_vs_player": 100,  # v2.9.23：AWM 对玩家一枪固定 100
+                # v2.9.14：散布是真的（之前 spread=0、蓄力上限仅 0.06≈±3°，
+                # 肉眼看不出任何偏移）。平射 ±0.20rad(≈11°)，长按起始
+                # ±0.45rad(≈26°) 的大扇形，蓄满收敛到 ±0.02rad。
+                "charge_spread_max": 0.45,
+                "charge_spread_min": 0.02, "charge_full_time": 1.4,
+                "range": 2600, "speed": 34, "spread": 0.20, "pierce": 30,
+                "color": GREEN, "projectile_size": 8, "shake": 12,
+                "desc": "传奇狙击枪：射速更快/弹夹10发/射程与穿透大幅提升/按住拖动显示弹道预瞄线，松开开火（v2.5.6 修复蓄力开火）",
+                "ammo": 5, "reload": 2.2,
+                "pvp_no_atten": True, "hold_charge": True
+            },
+            WeaponType.CROSSBOW: {
+                "name": "十字弩", "damage": 75, "fire_rate": 1.0,
+                "range": 500, "speed": 18, "spread": 0.01, "pierce": 3,
+                "color": BLOOD_RED, "projectile_size": 5, "shake": 3,
+                "desc": "高穿透弩箭，可回收弹药",
+                "ammo": 12, "reload": 2.0
+            },
+        # ---------- 爆炸物 ----------
             WeaponType.ROCKET_LAUNCHER: {
-                "name": "火箭筒", "damage": 100, "fire_rate": 2.0,
+                "name": "火箭筒", "damage": 150, "fire_rate": 2.0,
                 "range": 600, "speed": 8, "spread": 0.02, "pierce": 1,
                 "explosive": True, "explosion_radius": 100,
                 "color": RED, "projectile_size": 10, "shake": 12,
                 "desc": "发射高爆火箭弹，造成范围伤害",
                 "ammo": 4, "reload": 3.5
             },
-            WeaponType.FLAMETHROWER: {
-                "name": "火焰喷射器", "damage": 10, "fire_rate": 0.03,
-                "range": 260, "speed": 9, "spread": 0.15, "pierce": 20,
-                "color": ORANGE, "projectile_size": 12, "is_flame": True, "shake": 3,
-                "desc": "持续火焰伤害，无视护甲，附带燃烧效果",
-                "ammo": 300, "reload": 2.0,
-                "burn_damage": 5, "burn_duration": 4.0
-            },
-            WeaponType.CROSSBOW: {
-                "name": "十字弩", "damage": 55, "fire_rate": 1.0,
-                "range": 500, "speed": 18, "spread": 0.01, "pierce": 3,
-                "color": BLOOD_RED, "projectile_size": 5, "shake": 3,
-                "desc": "高穿透弩箭，可回收弹药",
-                "ammo": 12, "reload": 2.0
-            },
             WeaponType.GRENADE_LAUNCHER: {
-                "name": "榴弹发射器", "damage": 70, "fire_rate": 1.2,
+                "name": "榴弹发射器", "damage": 95, "fire_rate": 1.2,
                 "range": 400, "speed": 10, "spread": 0.05, "pierce": 1,
                 "explosive": True, "explosion_radius": 80, "gravity": 0.15,
                 "color": RUST, "projectile_size": 8, "shake": 6,
                 "desc": "抛物线榴弹，可越过障碍物",
                 "ammo": 6, "reload": 3.0
             },
+        # ---------- 特殊 ----------
             WeaponType.PLASMA_RIFLE: {
-                "name": "等离子步枪", "damage": 60, "fire_rate": 0.14,
+                "name": "等离子步枪", "damage": 22, "fire_rate": 0.14,
                 "range": 600, "speed": 16, "spread": 0.02, "pierce": 3,
                 "is_plasma": True, "color": CYAN, "projectile_size": 9, "shake": 6,
                 "desc": "发射高能等离子弹，穿透并持续灼烧",
                 "ammo": 60, "reload": 1.8,
                 "dot_damage": 12, "dot_duration": 3.0
+            },
+            WeaponType.FLAMETHROWER: {
+                "name": "火焰喷射器", "damage": 4, "fire_rate": 0.03,
+                "range": 260, "speed": 9, "spread": 0.15, "pierce": 20,
+                "color": ORANGE, "projectile_size": 12, "is_flame": True, "shake": 3,
+                "desc": "持续火焰伤害，无视护甲，附带燃烧效果",
+                "ammo": 300, "reload": 2.0,
+                "burn_damage": 5, "burn_duration": 4.0
             },
             WeaponType.RAILGUN: {
                 # v2.8.8：轨道炮改为**每帧 30 点基础伤害**（帧伤武器，
@@ -393,7 +513,7 @@ class Weapon:
                 # 僵尸 / Boss / 玩家仍走同一条帧伤链路。
                 "damage_per_frame": True,
                 "damage_vs_player": 1,
-                "beam_dps": 80, "beam_total": 240,
+                "beam_dps": 140, "beam_total": 420,
                 "range": 1800, "speed": 0, "spread": 0.14, "pierce": 99,
                 "charge_spread_max": 0.38, "charge_spread_min": 0.015,
                 "charge_full_time": 1.4,
@@ -406,528 +526,37 @@ class Weapon:
                 "pvp_no_atten": True,
                 "hold_charge": True
             },
-            WeaponType.MINIGUN: {
-                "name": "加特林", "damage": 12, "fire_rate": 0.018,
-                "range": 500, "speed": 22, "spread": 0.12, "pierce": 4,
-                "color": BLOOD_RED, "projectile_size": 5, "shake": 8,
-                "desc": "极致射速，弹幕压制，移动时精度下降",
-                "ammo": 400, "reload": 3.0,
-                "suppression": True, "tracer": True
-            },
-            WeaponType.DOUBLE_BARREL: {
-                "name": "双管霰弹", "damage": 25, "fire_rate": 1.0,
-                "range": 180, "speed": 12, "spread": 0.2, "pierce": 1,
-                "pellets": 8, "color": RUST, "projectile_size": 4, "shake": 8,
-                "desc": "双发齐射，近距离毁灭性伤害",
-                "ammo": 2, "reload": 2.0
-            },
-            # ========== 近战武器 ==========
+        # ---------- 近战 ----------
             WeaponType.KNIFE: {
-                "name": "匕首", "damage": 28, "fire_rate": 0.25,
+                "name": "匕首", "damage": 22, "fire_rate": 0.25,
                 "range": 60, "speed": 0, "spread": 0, "pierce": 1,
                 "color": (192, 192, 192), "projectile_size": 0, "shake": 2,
                 "desc": "快速近战，高暴击率",
                 "ammo": "∞", "reload": 0, "is_melee": True, "crit_chance": 0.3
             },
             WeaponType.BAT: {
-                "name": "棒球棍", "damage": 40, "fire_rate": 0.6,
+                "name": "棒球棍", "damage": 45, "fire_rate": 0.6,
                 "range": 70, "speed": 0, "spread": 0, "pierce": 1,
                 "color": BROWN, "projectile_size": 0, "shake": 4,
                 "desc": "中速近战，有击退效果",
                 "ammo": "∞", "reload": 0, "is_melee": True, "knockback": 15
             },
             WeaponType.CHAINSAW: {
-                "name": "电锯", "damage": 22, "fire_rate": 0.08,
+                "name": "电锯", "damage": 10, "fire_rate": 0.08,
                 "range": 55, "speed": 0, "spread": 0, "pierce": 1,
                 "color": ORANGE, "projectile_size": 0, "shake": 3,
                 "desc": "持续高DPS，移动减速",
                 "ammo": "∞", "reload": 0, "is_melee": True, "move_slow": 0.5
             },
             WeaponType.SCYTHE: {
-                "name": "死神镰刀", "damage": 42, "fire_rate": 0.34,
+                "name": "死神镰刀", "damage": 55, "fire_rate": 0.34,
                 "range": 480, "speed": 11, "spread": 0, "pierce": 4,
                 "color": (180, 60, 220), "projectile_size": 16, "shake": 4,
                 "desc": "死神之镰：连续挥砍8道大剑气；挥尽后换弹期间释放圆形横扫",
                 "ammo": 8, "reload": 1.15, "is_melee": False, "is_scythe": True,
-                "sweep_radius": 210, "sweep_damage": 85
+                "sweep_radius": 210, "sweep_damage": 100
             },
-            # ========== 手枪扩展 ==========
-            WeaponType.REVOLVER: {
-                "name": "左轮手枪", "damage": 45, "fire_rate": 0.7,
-                "range": 450, "speed": 14, "spread": 0.02, "pierce": 2,
-                "color": GOLD, "projectile_size": 5, "shake": 5,
-                "desc": "高伤害低射速，穿透力强",
-                "ammo": 6, "reload": 2.0
-            },
-            WeaponType.DESERT_EAGLE: {
-                "name": "沙漠之鹰", "damage": 60, "fire_rate": 0.8,
-                "range": 500, "speed": 16, "spread": 0.03, "pierce": 3,
-                "color": (200, 200, 200), "projectile_size": 6, "shake": 7,
-                "desc": "超高伤害手枪，后坐力大",
-                "ammo": 7, "reload": 2.5
-            },
-            # ========== 冲锋枪扩展 ==========
-            WeaponType.SMG: {
-                "name": "冲锋枪", "damage": 14, "fire_rate": 0.08,
-                "range": 350, "speed": 13, "spread": 0.07, "pierce": 1,
-                "color": DARK_GRAY, "projectile_size": 3, "shake": 2,
-                "desc": "高射速基础冲锋枪",
-                "ammo": 30, "reload": 1.8
-            },
-            WeaponType.UMP45: {
-                "name": "UMP45", "damage": 18, "fire_rate": 0.12,
-                "range": 400, "speed": 13, "spread": 0.05, "pierce": 1,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "高伤害冲锋枪，精度较好",
-                "ammo": 25, "reload": 2.0
-            },
-            WeaponType.P90: {
-                "name": "P90", "damage": 13, "fire_rate": 0.06,
-                "range": 380, "speed": 14, "spread": 0.06, "pierce": 1,
-                "color": (180, 160, 120), "projectile_size": 3, "shake": 2,
-                "desc": "极高射速，大容量弹匣",
-                "ammo": 50, "reload": 2.2
-            },
-            # ========== 步枪扩展 ==========
-            WeaponType.AK47: {
-                "name": "AK47", "damage": 32, "fire_rate": 0.12,
-                "range": 500, "speed": 15, "spread": 0.06, "pierce": 2,
-                "color": (139, 90, 43), "projectile_size": 5, "shake": 4,
-                "desc": "高伤害步枪，后坐力较大",
-                "ammo": 30, "reload": 2.2
-            },
-            WeaponType.M4A1: {
-                "name": "M4A1", "damage": 26, "fire_rate": 0.1,
-                "range": 520, "speed": 16, "spread": 0.03, "pierce": 2,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "均衡可靠的突击步枪",
-                "ammo": 30, "reload": 2.0
-            },
-            WeaponType.SCAR: {
-                "name": "SCAR", "damage": 28, "fire_rate": 0.11,
-                "range": 550, "speed": 15, "spread": 0.02, "pierce": 2,
-                "color": (180, 160, 120), "projectile_size": 5, "shake": 3,
-                "desc": "高精度突击步枪",
-                "ammo": 30, "reload": 2.1
-            },
-            # ========== 狙击枪扩展 ==========
-            WeaponType.AWP: {
-                # v2.8.8：AWM 基础伤害 420 → 对僵尸 200 / 对玩家 100
-                # （原值过高且对玩家与僵尸同伤，PvP 里一枪秒人）
-                "name": "轨道炮", "damage": 1, "fire_rate": 1.6,
-                # v2.9.14：持续时间 8.5s → 3s，吃满 500 → 240。
-                # 帧伤改为按 dt 累计（beam_dps=80/s），与帧率无关：
-                # 60fps 下约 1.33/帧，低帧率设备也不会少打伤害。
-                # 僵尸 / Boss / 玩家仍走同一条帧伤链路。
-                "damage_per_frame": True,
-                "damage_vs_player": 1,
-                "beam_dps": 80, "beam_total": 240,
-                "range": 1800, "speed": 0, "spread": 0.14, "pierce": 99,
-                "charge_spread_max": 0.38, "charge_spread_min": 0.015,
-                "charge_full_time": 1.4,
-                "is_laser": True, "laser_width": 25, "laser_duration": 3.0,
-                "color": PURPLE, "projectile_size": 15, "shake": 25,
-                "desc": "充能武器：射速大增/弹夹5发/换弹稍长，粗激光穿透一切（v2.5.5 加强）；"
-                        "v2.5.6 起与 AWM 一样按住显示预瞄线、松开开火",
-                "ammo": 5, "reload": 5.5,
-                "charge_time": 1.0,
-                "pvp_no_atten": True,
-                "hold_charge": True
-            },
-            WeaponType.MINIGUN: {
-                "name": "加特林", "damage": 12, "fire_rate": 0.018,
-                "range": 500, "speed": 22, "spread": 0.12, "pierce": 4,
-                "color": BLOOD_RED, "projectile_size": 5, "shake": 8,
-                "desc": "极致射速，弹幕压制，移动时精度下降",
-                "ammo": 400, "reload": 3.0,
-                "suppression": True, "tracer": True
-            },
-            WeaponType.DOUBLE_BARREL: {
-                "name": "双管霰弹", "damage": 25, "fire_rate": 1.0,
-                "range": 180, "speed": 12, "spread": 0.2, "pierce": 1,
-                "pellets": 8, "color": RUST, "projectile_size": 4, "shake": 8,
-                "desc": "双发齐射，近距离毁灭性伤害",
-                "ammo": 2, "reload": 2.0
-            },
-            # ========== 近战武器 ==========
-            WeaponType.KNIFE: {
-                "name": "匕首", "damage": 28, "fire_rate": 0.25,
-                "range": 60, "speed": 0, "spread": 0, "pierce": 1,
-                "color": (192, 192, 192), "projectile_size": 0, "shake": 2,
-                "desc": "快速近战，高暴击率",
-                "ammo": "∞", "reload": 0, "is_melee": True, "crit_chance": 0.3
-            },
-            WeaponType.BAT: {
-                "name": "棒球棍", "damage": 40, "fire_rate": 0.6,
-                "range": 70, "speed": 0, "spread": 0, "pierce": 1,
-                "color": BROWN, "projectile_size": 0, "shake": 4,
-                "desc": "中速近战，有击退效果",
-                "ammo": "∞", "reload": 0, "is_melee": True, "knockback": 15
-            },
-            WeaponType.CHAINSAW: {
-                "name": "电锯", "damage": 22, "fire_rate": 0.08,
-                "range": 55, "speed": 0, "spread": 0, "pierce": 1,
-                "color": ORANGE, "projectile_size": 0, "shake": 3,
-                "desc": "持续高DPS，移动减速",
-                "ammo": "∞", "reload": 0, "is_melee": True, "move_slow": 0.5
-            },
-            WeaponType.SCYTHE: {
-                "name": "死神镰刀", "damage": 42, "fire_rate": 0.34,
-                "range": 480, "speed": 11, "spread": 0, "pierce": 4,
-                "color": (180, 60, 220), "projectile_size": 16, "shake": 4,
-                "desc": "死神之镰：连续挥砍8道大剑气；挥尽后换弹期间释放圆形横扫",
-                "ammo": 8, "reload": 1.15, "is_melee": False, "is_scythe": True,
-                "sweep_radius": 210, "sweep_damage": 85
-            },
-            # ========== 手枪扩展 ==========
-            WeaponType.REVOLVER: {
-                "name": "左轮手枪", "damage": 45, "fire_rate": 0.7,
-                "range": 450, "speed": 14, "spread": 0.02, "pierce": 2,
-                "color": GOLD, "projectile_size": 5, "shake": 5,
-                "desc": "高伤害低射速，穿透力强",
-                "ammo": 6, "reload": 2.0
-            },
-            WeaponType.DESERT_EAGLE: {
-                "name": "沙漠之鹰", "damage": 60, "fire_rate": 0.8,
-                "range": 500, "speed": 16, "spread": 0.03, "pierce": 3,
-                "color": (200, 200, 200), "projectile_size": 6, "shake": 7,
-                "desc": "超高伤害手枪，后坐力大",
-                "ammo": 7, "reload": 2.5
-            },
-            # ========== 冲锋枪扩展 ==========
-            WeaponType.SMG: {
-                "name": "冲锋枪", "damage": 14, "fire_rate": 0.08,
-                "range": 350, "speed": 13, "spread": 0.07, "pierce": 1,
-                "color": DARK_GRAY, "projectile_size": 3, "shake": 2,
-                "desc": "高射速基础冲锋枪",
-                "ammo": 30, "reload": 1.8
-            },
-            WeaponType.UMP45: {
-                "name": "UMP45", "damage": 18, "fire_rate": 0.12,
-                "range": 400, "speed": 13, "spread": 0.05, "pierce": 1,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "高伤害冲锋枪，精度较好",
-                "ammo": 25, "reload": 2.0
-            },
-            WeaponType.P90: {
-                "name": "P90", "damage": 13, "fire_rate": 0.06,
-                "range": 380, "speed": 14, "spread": 0.06, "pierce": 1,
-                "color": (180, 160, 120), "projectile_size": 3, "shake": 2,
-                "desc": "极高射速，大容量弹匣",
-                "ammo": 50, "reload": 2.2
-            },
-            # ========== 步枪扩展 ==========
-            WeaponType.AK47: {
-                "name": "AK47", "damage": 32, "fire_rate": 0.12,
-                "range": 500, "speed": 15, "spread": 0.06, "pierce": 2,
-                "color": (139, 90, 43), "projectile_size": 5, "shake": 4,
-                "desc": "高伤害步枪，后坐力较大",
-                "ammo": 30, "reload": 2.2
-            },
-            WeaponType.M4A1: {
-                "name": "M4A1", "damage": 26, "fire_rate": 0.1,
-                "range": 520, "speed": 16, "spread": 0.03, "pierce": 2,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "均衡可靠的突击步枪",
-                "ammo": 30, "reload": 2.0
-            },
-            WeaponType.SCAR: {
-                "name": "SCAR", "damage": 28, "fire_rate": 0.11,
-                "range": 550, "speed": 15, "spread": 0.02, "pierce": 2,
-                "color": (180, 160, 120), "projectile_size": 5, "shake": 3,
-                "desc": "高精度突击步枪",
-                "ammo": 30, "reload": 2.1
-            },
-            # ========== 狙击枪扩展 ==========
-            WeaponType.AWP: {
-                # v2.8.8：AWM 基础伤害 420 → 对僵尸 200 / 对玩家 100
-                # （原值过高且对玩家与僵尸同伤，PvP 里一枪秒人）
-                "name": "轨道炮", "damage": 1, "fire_rate": 1.6,
-                # v2.9.14：持续时间 8.5s → 3s，吃满 500 → 240。
-                # 帧伤改为按 dt 累计（beam_dps=80/s），与帧率无关：
-                # 60fps 下约 1.33/帧，低帧率设备也不会少打伤害。
-                # 僵尸 / Boss / 玩家仍走同一条帧伤链路。
-                "damage_per_frame": True,
-                "damage_vs_player": 1,
-                "beam_dps": 80, "beam_total": 240,
-                "range": 1800, "speed": 0, "spread": 0.14, "pierce": 99,
-                "charge_spread_max": 0.38, "charge_spread_min": 0.015,
-                "charge_full_time": 1.4,
-                "is_laser": True, "laser_width": 25, "laser_duration": 3.0,
-                "color": PURPLE, "projectile_size": 15, "shake": 25,
-                "desc": "充能武器：射速大增/弹夹5发/换弹稍长，粗激光穿透一切（v2.5.5 加强）；"
-                        "v2.5.6 起与 AWM 一样按住显示预瞄线、松开开火",
-                "ammo": 5, "reload": 5.5,
-                "charge_time": 1.0,
-                "pvp_no_atten": True,
-                "hold_charge": True
-            },
-            WeaponType.MINIGUN: {
-                "name": "加特林", "damage": 12, "fire_rate": 0.018,
-                "range": 500, "speed": 22, "spread": 0.12, "pierce": 4,
-                "color": BLOOD_RED, "projectile_size": 5, "shake": 8,
-                "desc": "极致射速，弹幕压制，移动时精度下降",
-                "ammo": 400, "reload": 3.0,
-                "suppression": True, "tracer": True
-            },
-            WeaponType.DOUBLE_BARREL: {
-                "name": "双管霰弹", "damage": 25, "fire_rate": 1.0,
-                "range": 180, "speed": 12, "spread": 0.2, "pierce": 1,
-                "pellets": 8, "color": RUST, "projectile_size": 4, "shake": 8,
-                "desc": "双发齐射，近距离毁灭性伤害",
-                "ammo": 2, "reload": 2.0
-            },
-            # ========== 近战武器 ==========
-            WeaponType.KNIFE: {
-                "name": "匕首", "damage": 28, "fire_rate": 0.25,
-                "range": 60, "speed": 0, "spread": 0, "pierce": 1,
-                "color": (192, 192, 192), "projectile_size": 0, "shake": 2,
-                "desc": "快速近战，高暴击率",
-                "ammo": "∞", "reload": 0, "is_melee": True, "crit_chance": 0.3
-            },
-            WeaponType.BAT: {
-                "name": "棒球棍", "damage": 40, "fire_rate": 0.6,
-                "range": 70, "speed": 0, "spread": 0, "pierce": 1,
-                "color": BROWN, "projectile_size": 0, "shake": 4,
-                "desc": "中速近战，有击退效果",
-                "ammo": "∞", "reload": 0, "is_melee": True, "knockback": 15
-            },
-            WeaponType.CHAINSAW: {
-                "name": "电锯", "damage": 22, "fire_rate": 0.08,
-                "range": 55, "speed": 0, "spread": 0, "pierce": 1,
-                "color": ORANGE, "projectile_size": 0, "shake": 3,
-                "desc": "持续高DPS，移动减速",
-                "ammo": "∞", "reload": 0, "is_melee": True, "move_slow": 0.5
-            },
-            WeaponType.SCYTHE: {
-                "name": "死神镰刀", "damage": 42, "fire_rate": 0.34,
-                "range": 480, "speed": 11, "spread": 0, "pierce": 4,
-                "color": (180, 60, 220), "projectile_size": 16, "shake": 4,
-                "desc": "死神之镰：连续挥砍8道大剑气；挥尽后换弹期间释放圆形横扫",
-                "ammo": 8, "reload": 1.15, "is_melee": False, "is_scythe": True,
-                "sweep_radius": 210, "sweep_damage": 85
-            },
-            # ========== 手枪扩展 ==========
-            WeaponType.REVOLVER: {
-                "name": "左轮手枪", "damage": 45, "fire_rate": 0.7,
-                "range": 450, "speed": 14, "spread": 0.02, "pierce": 2,
-                "color": GOLD, "projectile_size": 5, "shake": 5,
-                "desc": "高伤害低射速，穿透力强",
-                "ammo": 6, "reload": 2.0
-            },
-            WeaponType.DESERT_EAGLE: {
-                "name": "沙漠之鹰", "damage": 60, "fire_rate": 0.8,
-                "range": 500, "speed": 16, "spread": 0.03, "pierce": 3,
-                "color": (200, 200, 200), "projectile_size": 6, "shake": 7,
-                "desc": "超高伤害手枪，后坐力大",
-                "ammo": 7, "reload": 2.5
-            },
-            # ========== 冲锋枪扩展 ==========
-            WeaponType.SMG: {
-                "name": "冲锋枪", "damage": 14, "fire_rate": 0.08,
-                "range": 350, "speed": 13, "spread": 0.07, "pierce": 1,
-                "color": DARK_GRAY, "projectile_size": 3, "shake": 2,
-                "desc": "高射速基础冲锋枪",
-                "ammo": 30, "reload": 1.8
-            },
-            WeaponType.UMP45: {
-                "name": "UMP45", "damage": 18, "fire_rate": 0.12,
-                "range": 400, "speed": 13, "spread": 0.05, "pierce": 1,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "高伤害冲锋枪，精度较好",
-                "ammo": 25, "reload": 2.0
-            },
-            WeaponType.P90: {
-                "name": "P90", "damage": 13, "fire_rate": 0.06,
-                "range": 380, "speed": 14, "spread": 0.06, "pierce": 1,
-                "color": (180, 160, 120), "projectile_size": 3, "shake": 2,
-                "desc": "极高射速，大容量弹匣",
-                "ammo": 50, "reload": 2.2
-            },
-            # ========== 步枪扩展 ==========
-            WeaponType.AK47: {
-                "name": "AK47", "damage": 32, "fire_rate": 0.12,
-                "range": 500, "speed": 15, "spread": 0.06, "pierce": 2,
-                "color": (139, 90, 43), "projectile_size": 5, "shake": 4,
-                "desc": "高伤害步枪，后坐力较大",
-                "ammo": 30, "reload": 2.2
-            },
-            WeaponType.M4A1: {
-                "name": "M4A1", "damage": 26, "fire_rate": 0.1,
-                "range": 520, "speed": 16, "spread": 0.03, "pierce": 2,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "均衡可靠的突击步枪",
-                "ammo": 30, "reload": 2.0
-            },
-            WeaponType.SCAR: {
-                "name": "SCAR", "damage": 28, "fire_rate": 0.11,
-                "range": 550, "speed": 15, "spread": 0.02, "pierce": 2,
-                "color": (180, 160, 120), "projectile_size": 5, "shake": 3,
-                "desc": "高精度突击步枪",
-                "ammo": 30, "reload": 2.1
-            },
-            # ========== 狙击枪扩展 ==========
-            WeaponType.AWP: {
-                # v2.8.8：AWM 基础伤害 420 → 对僵尸 200 / 对玩家 100
-                # （原值过高且对玩家与僵尸同伤，PvP 里一枪秒人）
-                "name": "轨道炮", "damage": 1, "fire_rate": 1.6,
-                # v2.9.14：持续时间 8.5s → 3s，吃满 500 → 240。
-                # 帧伤改为按 dt 累计（beam_dps=80/s），与帧率无关：
-                # 60fps 下约 1.33/帧，低帧率设备也不会少打伤害。
-                # 僵尸 / Boss / 玩家仍走同一条帧伤链路。
-                "damage_per_frame": True,
-                "damage_vs_player": 1,
-                "beam_dps": 80, "beam_total": 240,
-                "range": 1800, "speed": 0, "spread": 0.14, "pierce": 99,
-                "charge_spread_max": 0.38, "charge_spread_min": 0.015,
-                "charge_full_time": 1.4,
-                "is_laser": True, "laser_width": 25, "laser_duration": 3.0,
-                "color": PURPLE, "projectile_size": 15, "shake": 25,
-                "desc": "充能武器：射速大增/弹夹5发/换弹稍长，粗激光穿透一切（v2.5.5 加强）；"
-                        "v2.5.6 起与 AWM 一样按住显示预瞄线、松开开火",
-                "ammo": 5, "reload": 5.5,
-                "charge_time": 1.0,
-                "pvp_no_atten": True,
-                "hold_charge": True
-            },
-            WeaponType.MINIGUN: {
-                "name": "加特林", "damage": 12, "fire_rate": 0.018,
-                "range": 500, "speed": 22, "spread": 0.12, "pierce": 4,
-                "color": BLOOD_RED, "projectile_size": 5, "shake": 8,
-                "desc": "极致射速，弹幕压制，移动时精度下降",
-                "ammo": 400, "reload": 3.0,
-                "suppression": True, "tracer": True
-            },
-            WeaponType.DOUBLE_BARREL: {
-                "name": "双管霰弹", "damage": 25, "fire_rate": 1.0,
-                "range": 180, "speed": 12, "spread": 0.2, "pierce": 1,
-                "pellets": 8, "color": RUST, "projectile_size": 4, "shake": 8,
-                "desc": "双发齐射，近距离毁灭性伤害",
-                "ammo": 2, "reload": 2.0
-            },
-            # ========== 近战武器 ==========
-            WeaponType.KNIFE: {
-                "name": "匕首", "damage": 28, "fire_rate": 0.25,
-                "range": 60, "speed": 0, "spread": 0, "pierce": 1,
-                "color": (192, 192, 192), "projectile_size": 0, "shake": 2,
-                "desc": "快速近战，高暴击率",
-                "ammo": "∞", "reload": 0, "is_melee": True, "crit_chance": 0.3
-            },
-            WeaponType.BAT: {
-                "name": "棒球棍", "damage": 40, "fire_rate": 0.6,
-                "range": 70, "speed": 0, "spread": 0, "pierce": 1,
-                "color": BROWN, "projectile_size": 0, "shake": 4,
-                "desc": "中速近战，有击退效果",
-                "ammo": "∞", "reload": 0, "is_melee": True, "knockback": 15
-            },
-            WeaponType.CHAINSAW: {
-                "name": "电锯", "damage": 22, "fire_rate": 0.08,
-                "range": 55, "speed": 0, "spread": 0, "pierce": 1,
-                "color": ORANGE, "projectile_size": 0, "shake": 3,
-                "desc": "持续高DPS，移动减速",
-                "ammo": "∞", "reload": 0, "is_melee": True, "move_slow": 0.5
-            },
-            WeaponType.SCYTHE: {
-                "name": "死神镰刀", "damage": 42, "fire_rate": 0.34,
-                "range": 480, "speed": 11, "spread": 0, "pierce": 4,
-                "color": (180, 60, 220), "projectile_size": 16, "shake": 4,
-                "desc": "死神之镰：连续挥砍8道大剑气；挥尽后换弹期间释放圆形横扫",
-                "ammo": 8, "reload": 1.15, "is_melee": False, "is_scythe": True,
-                "sweep_radius": 210, "sweep_damage": 85
-            },
-            # ========== 手枪扩展 ==========
-            WeaponType.REVOLVER: {
-                "name": "左轮手枪", "damage": 45, "fire_rate": 0.7,
-                "range": 450, "speed": 14, "spread": 0.02, "pierce": 2,
-                "color": GOLD, "projectile_size": 5, "shake": 5,
-                "desc": "高伤害低射速，穿透力强",
-                "ammo": 6, "reload": 2.0
-            },
-            WeaponType.DESERT_EAGLE: {
-                "name": "沙漠之鹰", "damage": 60, "fire_rate": 0.8,
-                "range": 500, "speed": 16, "spread": 0.03, "pierce": 3,
-                "color": (200, 200, 200), "projectile_size": 6, "shake": 7,
-                "desc": "超高伤害手枪，后坐力大",
-                "ammo": 7, "reload": 2.5
-            },
-            # ========== 冲锋枪扩展 ==========
-            WeaponType.SMG: {
-                "name": "冲锋枪", "damage": 14, "fire_rate": 0.08,
-                "range": 350, "speed": 13, "spread": 0.07, "pierce": 1,
-                "color": DARK_GRAY, "projectile_size": 3, "shake": 2,
-                "desc": "高射速基础冲锋枪",
-                "ammo": 30, "reload": 1.8
-            },
-            WeaponType.UMP45: {
-                "name": "UMP45", "damage": 18, "fire_rate": 0.12,
-                "range": 400, "speed": 13, "spread": 0.05, "pierce": 1,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "高伤害冲锋枪，精度较好",
-                "ammo": 25, "reload": 2.0
-            },
-            WeaponType.P90: {
-                "name": "P90", "damage": 13, "fire_rate": 0.06,
-                "range": 380, "speed": 14, "spread": 0.06, "pierce": 1,
-                "color": (180, 160, 120), "projectile_size": 3, "shake": 2,
-                "desc": "极高射速，大容量弹匣",
-                "ammo": 50, "reload": 2.2
-            },
-            # ========== 步枪扩展 ==========
-            WeaponType.AK47: {
-                "name": "AK47", "damage": 32, "fire_rate": 0.12,
-                "range": 500, "speed": 15, "spread": 0.06, "pierce": 2,
-                "color": (139, 90, 43), "projectile_size": 5, "shake": 4,
-                "desc": "高伤害步枪，后坐力较大",
-                "ammo": 30, "reload": 2.2
-            },
-            WeaponType.M4A1: {
-                "name": "M4A1", "damage": 26, "fire_rate": 0.1,
-                "range": 520, "speed": 16, "spread": 0.03, "pierce": 2,
-                "color": BLACK, "projectile_size": 4, "shake": 3,
-                "desc": "均衡可靠的突击步枪",
-                "ammo": 30, "reload": 2.0
-            },
-            WeaponType.SCAR: {
-                "name": "SCAR", "damage": 28, "fire_rate": 0.11,
-                "range": 550, "speed": 15, "spread": 0.02, "pierce": 2,
-                "color": (180, 160, 120), "projectile_size": 5, "shake": 3,
-                "desc": "高精度突击步枪",
-                "ammo": 30, "reload": 2.1
-            },
-            # ========== 狙击枪扩展 ==========
-            WeaponType.AWP: {
-                # v2.8.8：AWM 基础伤害 420 → 对僵尸 200 / 对玩家 100
-                # （原值过高且对玩家与僵尸同伤，PvP 里一枪秒人）
-                "name": "AWM", "damage": 200, "fire_rate": 1.1,
-                "damage_vs_player": 100,  # v2.9.23：AWM 对玩家一枪固定 100
-                # v2.9.14：散布是真的（之前 spread=0、蓄力上限仅 0.06≈±3°，
-                # 肉眼看不出任何偏移）。平射 ±0.20rad(≈11°)，长按起始
-                # ±0.45rad(≈26°) 的大扇形，蓄满收敛到 ±0.02rad。
-                "charge_spread_max": 0.45,
-                "charge_spread_min": 0.02, "charge_full_time": 1.4,
-                "range": 2600, "speed": 34, "spread": 0.20, "pierce": 30,
-                "color": GREEN, "projectile_size": 8, "shake": 12,
-                "desc": "传奇狙击枪：射速更快/弹夹10发/射程与穿透大幅提升/按住拖动显示弹道预瞄线，松开开火（v2.5.6 修复蓄力开火）",
-                "ammo": 10, "reload": 1.8,
-                "pvp_no_atten": True, "hold_charge": True
-            },
-            # ========== 霰弹枪扩展 ==========
-            WeaponType.AA12: {
-                "name": "AA12", "damage": 14, "fire_rate": 0.2,
-                "range": 360, "speed": 11, "spread": 0.12, "pierce": 1,
-                "pellets": 6, "color": BLACK, "projectile_size": 3, "shake": 4,
-                "desc": "全自动霰弹枪，近距离压制（v2.5.0 换弹大减+射程加长）",
-                "ammo": 20, "reload": 1.5
-            },
-            # ========== 重武器扩展 ==========
-            WeaponType.LMG: {
-                "name": "轻机枪", "damage": 20, "fire_rate": 0.1,
-                "range": 500, "speed": 14, "spread": 0.07, "pierce": 2,
-                "color": DARK_GRAY, "projectile_size": 5, "shake": 3,
-                "desc": "大容量弹匣，持续火力压制",
-                "ammo": 100, "reload": 4.0
-            },
-            # ========== 投掷物 ==========
+        # ---------- 投掷道具 ----------
             WeaponType.GRENADE: {
                 "name": "手雷", "damage": 100, "fire_rate": 1.5,
                 "range": 300, "speed": 8, "spread": 0, "pierce": 1,

@@ -722,23 +722,13 @@ class ShopMixin:
         """应用局外角色特殊能力加成（按角色等级缩放）"""
         if not self.selected_character:
             return
-        cfg = CHARACTERS.get(self.selected_character)
-        if not cfg:
-            return
-        lvl = self.records.get_character_level(self.selected_character)
-        scale_lvl = 1 + (lvl - 1) * 0.2
-        p = self.player
-        hb = int(cfg.get("hp_bonus", 0) * scale_lvl)
-        if hb:
-            p.max_hp += hb
-            p.hp = min(p.hp + hb, p.max_hp)
-        p.base_speed += cfg.get("speed_bonus", 0) * scale_lvl
-        p.speed = p.base_speed
-        p.damage_multiplier *= (1 + cfg.get("damage_bonus", 0))
-        p.crit_bonus_add += cfg.get("crit_bonus", 0)
-        p.crit_chance += p.crit_bonus_add
-        p.health_regen += cfg.get("regen", 0) * scale_lvl
-        p.dmg_reduce += cfg.get("dmg_reduce", 0)
+        # v2.9.30：统一走 gamedata.models.apply_character（角色词条唯一入口）
+        try:
+            from gamedata.models import apply_character
+            lvl = self.records.get_character_level(self.selected_character)
+            apply_character(self.player, self.selected_character, lvl)
+        except Exception:
+            pass
 
     def _first_available_story_map(self):
         """故事模式第一遍流程：从第一张未通关地图开始；全通关后回到第一张"""

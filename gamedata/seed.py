@@ -166,7 +166,8 @@ def seed_skills(conn):
 # 这样既"游戏一律读数据库"，又保证"发布的新数值能推到玩家端"。
 # v2.9.13：武器/敌人数值有实质调整（AWM PvP 80、轨道炮 1/帧×500、
 # 模板层近战参数），提升数据版本让未锁定行随更新同步生效。
-DATA_VERSION = 7  # v2.9.23：pvp_mult / AWM=100 同步到玩家库   # v2.9.22：AWM PvP 伤害调整随更新同步到玩家库
+DATA_VERSION = 8  # v2.9.30 平衡重排（武器 DPS 收紧、技能上限、制导导弹）
+_DATA_VERSION_OLD = 7  # v2.9.23：pvp_mult / AWM=100 同步到玩家库   # v2.9.22：AWM PvP 伤害调整随更新同步到玩家库
 
 
 def ensure_dataver_columns(conn):
