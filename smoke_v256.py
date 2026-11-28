@@ -142,10 +142,9 @@ from entities import Player as _P
 g.player2 = _P(150, 0)
 g.pvp_scan_active = 0
 g.pvp_scan_cd = 0
-check(g._trigger_pvp_scan(auto=False), "手动触发扫描脉冲")
-check(g.pvp_scan_active > 0, "扫描窗口开启")
-g.pvp_scan_active = 0
-check(not g._trigger_pvp_scan(auto=False), "冷却期内无法再次扫描")
+# v2.9.31：旧的脉冲扫描（自动/按键）已删除，改由主动技能「战术扫描」承担
+check(not g._trigger_pvp_scan(auto=False), "旧脉冲扫描已废弃，恒不触发")
+check(g.pvp_scan_active == 0, "不再自动开启扫描窗口")
 g.player2 = None
 g.config.pvp_enabled = False
 

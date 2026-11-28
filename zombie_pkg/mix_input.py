@@ -1248,14 +1248,8 @@ class InputMixin:
             elif key == pygame.K_f:
                     pass
             elif key == pygame.K_v:
-                # v2.5.6 V：PvP 主动探测（脉冲式扫描敌对玩家位置，非持续暴露）
-                try:
-                    if not self._trigger_pvp_scan(auto=False):
-                        self.floating_texts.append(FloatingText(
-                            self.player.x, self.player.y - 60, "扫描冷却中",
-                            color=(160, 160, 160), lifetime=1.0))
-                except Exception:
-                    pass
+                # v2.9.31：旧 V 键脉冲扫描已删除，扫描并入主动技能「战术扫描」
+                pass
             elif key == pygame.K_ESCAPE:
                 self.state = GameState.PAUSED
         elif self.state == GameState.PAUSED:

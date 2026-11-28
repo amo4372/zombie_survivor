@@ -967,6 +967,11 @@ class GameCore:
     PVP_SCAN_AUTO_INTERVAL = 15.0  # 自动脉冲间隔（秒）v2.5.8 缩短检测间隔
 
     def _trigger_pvp_scan(self, auto=False):
+        """v2.9.31 已废弃：旧的自动/按键脉冲扫描由主动技能「战术扫描」取代。
+        保留空实现仅为兼容旧测试与外部调用，恒返回 False。"""
+        return False
+
+    def _trigger_pvp_scan_legacy(self, auto=False):
         """v2.5.6 触发一次 PvP 主动探测（脉冲式暴露敌对玩家位置，非持续暴露）"""
         try:
             if not (getattr(self.config, 'pvp_enabled', False) and self.is_multiplayer_active()):
@@ -2343,23 +2348,10 @@ class GameCore:
                 self.pvp_reveal_active = False
         except Exception:
             self.pvp_reveal_active = False
-        # v2.5.6 PvP 主动探测：不再常驻暴露敌对玩家位置（消除"透视"）
-        # 改为「脉冲式」扫描：每 30s 自动脉冲一次（3s），也可按 V 键手动触发（冷却 20s）
-        try:
-            if getattr(self.config, 'pvp_enabled', False) and self.is_multiplayer_active():
-                self.pvp_scan_cd = max(0.0, getattr(self, 'pvp_scan_cd', 0.0) - dt)
-                self.pvp_scan_active = max(0.0, getattr(self, 'pvp_scan_active', 0.0) - dt)
-                if not hasattr(self, '_pvp_scan_cycle'):
-                    self._pvp_scan_cycle = 0.0
-                self._pvp_scan_cycle += dt
-                if self._pvp_scan_cycle >= self.PVP_SCAN_AUTO_INTERVAL:
-                    self._pvp_scan_cycle = 0.0
-                    self._trigger_pvp_scan(auto=True)
-            else:
-                self.pvp_scan_active = 0.0
-                self.pvp_scan_cd = 0.0
-        except Exception:
-            self.pvp_scan_active = 0.0
+        # v2.9.31：原有「30s 自动脉冲扫描」已删除，扫描改为主动技能「战术扫描」。
+        # 这里仅保证旧字段归零，避免任何 UI/旧存档把它当成开启状态。
+        self.pvp_scan_active = 0.0
+        self.pvp_scan_cd = 0.0
         # 双人救援：每帧结算倒地/救援（全倒地时在此结束游戏）
         # v2.8.1：与 mix_playing 保持一致——先给死亡反应时间，不立刻结算
         if self.is_multiplayer_active() and self._update_rescue(dt):
