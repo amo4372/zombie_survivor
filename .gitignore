@@ -26,3 +26,8 @@ rl/logs/
 rl/reports/
 rl/logs/
 rl/models/
+
+# v2.9.30：运行期产物（数据库/日志/录像）不入库
+game_data.db
+replays/
+*.zsr
