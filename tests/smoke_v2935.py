@@ -86,8 +86,8 @@ check(_p2.hp == _h2, "P2 不被自己的手雷误伤")
 
 print("[6] 伪神全模式/开发者入口")
 _wd = src("world.py")
-check("EnemyType.BOSS_FALSEGOD" in _wd and "self.boss_queue.append(EnemyType.BOSS_FALSEGOD)" in _wd,
-      "伪神在全局 Boss 队列（全模式共用）")
+check("EnemyType.BOSS_FALSEGOD" in _wd and "self.boss_queue.insert(random.randint(1, len(self.boss_queue))" in _wd,
+      "伪神进入全模式 Boss 池随机序")
 check("len(self.enemies) >= max_enemies" in src("zombie_pkg/mix_playing.py") and
       "boss_queue.insert(0, _bt)" in src("zombie_pkg/mix_playing.py"),
       "敌人满员时 Boss 回队，不再永久丢失")

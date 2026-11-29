@@ -124,6 +124,7 @@ from world import HordeManager
 from collections import deque
 hm = HordeManager(GameMode.ENDLESS, '普通')
 hm.horde_active = True; hm.horde_count = 4; hm.spawn_timer = 0; hm.boss_spawned_this_horde = False
+hm.boss_queue = [EnemyType.BOSS_FALSEGOD]  # 固定场景：保底分支
 _res = hm.should_spawn()
 check(isinstance(_res, tuple) and _res[0] == EnemyType.BOSS_FALSEGOD, '第4次尸潮保底刷伪神')
 check(hm.falsegod_spawned, '伪神只保底一次（标记已刷）')

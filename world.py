@@ -1257,8 +1257,11 @@ class HordeManager:
             EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
         ]
         random.shuffle(self.boss_queue)
-        # v2.9.33：伪神永远是最后的 Boss（最强，不参与随机序）
-        self.boss_queue.append(EnemyType.BOSS_FALSEGOD)
+        # v2.9.35：伪神进入**全部模式共用的 Boss 池**随机序（不再固定队尾）。
+        # 插到随机位置（至少不是第一个 Boss），既能在常规流程遇到，
+        # 又保留下面「第 4 次尸潮仍未出场则保底」的双保险。
+        self.boss_queue.insert(random.randint(1, len(self.boss_queue)),
+                               EnemyType.BOSS_FALSEGOD)
         self.falsegod_spawned = False
 
         # 故事/限时模式：确保至少刷一个Boss且其中一个爆疫苗
