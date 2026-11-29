@@ -404,8 +404,8 @@ class PlayerRegistryMixin:
                 if _want <= 0 and _aim_r <= 0:
                     _target = _base
                 else:
-                    # v2.9.34：瞄准期间摄像机**完全静止**，只按「技能最大范围」算一次缩放，
-                    # 不再跟随玩家/手指逐帧移动（旧版就是圈到处乱飞的根因）。
+                    # v2.9.34：曾让瞄准期间摄像机完全静止；v2.9.35 用户反馈镜头被锁死，
+                    # 改为锚点每帧跟随玩家，只按「技能最大范围」算缩放。
                     try:
                         _vw = float(getattr(cam, "width", 0) or 0) * float(getattr(self, "scale", 1.0) or 1.0)
                         _vh = float(getattr(cam, "height", 0) or 0) * float(getattr(self, "scale", 1.0) or 1.0)
@@ -428,16 +428,15 @@ class PlayerRegistryMixin:
                         _b = (0.0, 12000.0)
                     _lo, _hi = float(_b[0]), float(_b[1])
                     _map_sz = max(1.0, _hi - _lo)
-                    # 摄像机锚点只在瞄准开始时固定一次，之后绝不移动
-                    if getattr(cam, "_aim_anchor", None) is None:
-                        if _mapwide:
-                            cam._aim_anchor = ((_lo + _hi) / 2.0, (_lo + _hi) / 2.0)
-                            cam._zoom_min = 0.02
-                        else:
-                            cam._aim_anchor = (float(getattr(player, "x", 0.0)),
-                                               float(getattr(player, "y", 0.0)))
-                            cam._zoom_min = 0.30
-                    cam._zoom_anchor = cam._aim_anchor
+                    # v2.9.35：摄像机不再锁死。锚点每帧跟随玩家，缩放只负责
+                    # 把技能范围装进视口；玩家移动时镜头照常跟随（不再固定起点）。
+                    cam._zoom_min = 0.02 if _mapwide else 0.30
+                    cam._zoom_anchor = (float(getattr(player, "x", 0.0)),
+                                        float(getattr(player, "y", 0.0)))
+                    try:
+                        cam._aim_anchor = None
+                    except Exception:
+                        pass
                     if _mapwide:
                         # 全图视野：整个地图刚好装进视口（并留边）
                         _target = min(_vw, _vh) * 0.94 / _map_sz

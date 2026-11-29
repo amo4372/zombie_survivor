@@ -1347,35 +1347,37 @@ class PlayMixin:
             if _sc2 is not None and getattr(_sc2, "is_aiming", False):
                 _sk2 = _g.p2_selected_skill or SkillType.GRENADE
                 try:
-                    _sc2.aim_radius = _g.skill_effect_radius(_sk2, player)
+                    _sc2.aim_radius = _g.skill_effect_radius(_sk2, _owner)
                 except Exception:
                     _sc2.aim_radius = 0.0
                 # 注意：分屏绘制是在 subsurface 局部坐标系里，不能再加全屏 ox
                 _sc2._draw_aim_preview(self.screen, _sk2, scale, cam_x=cam_x, cam_y=cam_y,
-                                      player=player)
+                                      player=_owner)
             _tc2 = _g.p2_controls.get("throwable_caster")
             if _tc2 is not None and getattr(_tc2, "is_aiming", False):
                 try:
-                    _tc2.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, player)
+                    _tc2.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, _owner)
                 except Exception:
                     pass
-                self._draw_throwable_preview(_tc2, scale, cam_x=cam_x, cam_y=cam_y)
+                self._draw_throwable_preview(_tc2, scale, cam_x=cam_x, cam_y=cam_y,
+                                                 player=_owner)
         elif _is_p1:
             # v2.5.8 确保只有 P1 的预瞄在此绘制（P2 的预瞄由 aim_owner="P2" 视口负责）
             if _g.config.control_mode == ControlMode.KEYBOARD and _g.skill_caster.is_aiming:
                 try:
-                    _g.skill_caster.aim_radius = _g.skill_effect_radius(_g.selected_skill, player)
+                    _g.skill_caster.aim_radius = _g.skill_effect_radius(_g.selected_skill, _owner)
                 except Exception:
                     pass
                 _g.skill_caster._draw_aim_preview(self.screen, _g.selected_skill, scale,
-                                                  cam_x=cam_x, cam_y=cam_y, player=player)
+                                                  cam_x=cam_x, cam_y=cam_y, player=_owner)
             # ========== 投掷物瞄准预览（键鼠长按Q/触控长按投掷均显示） ==========
             if hasattr(_g, 'throwable_caster') and _g.throwable_caster and _g.throwable_caster.is_aiming:
                 try:
-                    _g.throwable_caster.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, player)
+                    _g.throwable_caster.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, _owner)
                 except Exception:
                     pass
-                self._draw_throwable_preview(_g.throwable_caster, scale, cam_x=cam_x, cam_y=cam_y)
+                self._draw_throwable_preview(_g.throwable_caster, scale, cam_x=cam_x, cam_y=cam_y,
+                                                 player=_owner)
             
         # =========【v2.0.11 成就/图鉴解锁 toast：徽章式 + 滑入 + 粒子光效】========
         scale = self.game.scale
@@ -1553,7 +1555,7 @@ class PlayMixin:
         except Exception:
             pass
 
-    def _draw_throwable_preview(self, tc, scale, cam_x=None, cam_y=None, ox=0, oy=0):
+    def _draw_throwable_preview(self, tc, scale, cam_x=None, cam_y=None, ox=0, oy=0, player=None):
         """投掷物瞄准预览（P1/P2 通用，v2.2.7 提取为共享绘制）
 
         v2.9.33：必须用本帧真实的 cam/scale（含 zoom），否则长按预览与实际
@@ -1562,12 +1564,17 @@ class PlayMixin:
         try:
             _cx = cam_x if cam_x is not None else tc.camera_x
             _cy = cam_y if cam_y is not None else tc.camera_y
-            # v2.9.33：分屏视口偏移补偿（P2 的投掷预览也会落在自己的半屏）
-            px = int(ox + (tc.player_x - _cx) * scale)
-            py = int(oy + (tc.player_y - _cy) * scale)
+            # v2.9.35：投掷预览同样先算世界坐标，再由摄像机换算到屏幕。
+            from renderer_pkg.view_transform import world_to_screen
+            _wx = float(getattr(player, 'x', tc.player_x)) if player is not None else float(tc.player_x)
+            _wy = float(getattr(player, 'y', tc.player_y)) if player is not None else float(tc.player_y)
+            px, py = world_to_screen(_wx, _wy, _cx, _cy, scale, ox, oy)
+            px, py = int(px), int(py)
             dist = tc.max_skill_distance * tc.distance_ratio
-            tx = px + math.cos(tc.angle) * dist * scale
-            ty = py + math.sin(tc.angle) * dist * scale
+            tx, ty = world_to_screen(_wx + math.cos(tc.angle) * dist,
+                                     _wy + math.sin(tc.angle) * dist,
+                                     _cx, _cy, scale, ox, oy)
+            tx, ty = int(tx), int(ty)
             # 抛物线轨迹
             points = []
             for t in range(0, 21):
@@ -2994,10 +3001,12 @@ def draw_bullet_tracers(self, cam_x, cam_y, scale):
 
 
 def draw_blast_fx(screen, game, cam_x, cam_y, scale):
-    """v2.9.32 爆炸视觉：填充火球 / 多层扩散冲击波 / 冲天蘑菇云。
+    """v2.9.32 爆炸视觉；v2.9.35 低开销重写。
 
-    数据来自 game.blast_fx（_explode_airstrike 写入，_update_blast_fx 推进），
-    逐帧按 camera 变换绘制，所以摄像机移动/缩放时不会像屏幕固定特效那样错位。
+    旧版每帧为火球/冲击波/蘑菇云各分配一张「半径级」SRCALPHA Surface，
+    核弹 5 层冲击波 + 3 层火球 + 蘑菇云在手机上要分配多张上千像素的透明
+    大图，单帧大量像素填充 —— 这就是核爆卡顿的根因。现在全部改为直接
+    在主屏幕画实心圆/多边形：无 Surface 分配、无全屏合成。
     """
     import math as _m
     fx = getattr(game, "blast_fx", None)
@@ -3005,6 +3014,8 @@ def draw_blast_fx(screen, game, cam_x, cam_y, scale):
         return
     sw, sh = screen.get_size()
     _diag = _m.hypot(sw, sh)
+    # 视觉半径上限：再大也只是屏幕外，没必要画到几千像素
+    _rmax = float(min(_diag * 0.9, 980.0))
     for f in fx:
         try:
             t = float(f.get("t", 0.0))
@@ -3020,68 +3031,55 @@ def draw_blast_fx(screen, game, cam_x, cam_y, scale):
             r0 = float(f.get("r0", 30)) * scale
             r1 = float(f.get("r1", 200)) * scale
             r = r0 + (r1 - r0) * (1.0 - pow(1.0 - k, 2.2))
-            r = min(r, _diag)
+            r = min(r, _rmax)
             if r < 1:
                 continue
             if kind == "fireball":
-                # 大火球：由外到内多层叠加，先黄后白，模拟熔融核心
-                a = int(190 * (1.0 - k) ** 1.3)
-                if a <= 0:
+                a = (1.0 - k) ** 1.3
+                if a <= 0.02:
                     continue
-                _layers = ((1.0, (255, 120, 40), a // 2),
-                           (0.72, (255, 190, 90), a),
-                           (0.42, (255, 240, 210), min(255, a + 30)))
-                _rs = int(r)
-                for _lf, _col, _al in _layers:
-                    _rr = max(1, int(_rs * _lf))
-                    _surf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
-                    pygame.draw.circle(_surf, (*_col, _al), (_rr, _rr), _rr)
-                    screen.blit(_surf, (int(cx - _rr), int(cy - _rr)))
+                _outer = (int(220 * a + 30), int(80 * a + 20), int(24 * a + 12))
+                _mid = (255, int(150 * a + 40), int(60 * a + 20))
+                _core = (255, int(225 * a + 20), int(190 * a + 30))
+                pygame.draw.circle(screen, _outer, (int(cx), int(cy)), int(r))
+                pygame.draw.circle(screen, _mid, (int(cx), int(cy)), max(1, int(r * 0.68)))
+                pygame.draw.circle(screen, _core, (int(cx), int(cy)), max(1, int(r * 0.38)))
             elif kind == "ring":
-                a = int(220 * (1.0 - k) ** 1.6)
-                if a <= 0:
+                a = (1.0 - k) ** 1.6
+                if a <= 0.02:
                     continue
-                _wpx = max(2, int((6 + 26 * (1 - k)) * max(1.0, scale)))
-                _surf = pygame.Surface((int(r * 2) + _wpx * 2, int(r * 2) + _wpx * 2), pygame.SRCALPHA)
-                _c = (_wpx + r, _wpx + r)
-                pygame.draw.circle(_surf, (255, 245, 220, a), _c, int(r), _wpx)
-                screen.blit(_surf, (int(cx - _c[0]), int(cy - _c[1])))
+                _wpx = max(2, int((6 + 24 * (1 - k)) * max(1.0, scale)))
+                _col = (int(255 * a + 20), int(240 * a + 12), int(210 * a + 10))
+                pygame.draw.circle(screen, _col, (int(cx), int(cy)), int(r), _wpx)
             elif kind == "mushroom":
-                # v2.9.33：蘑菇云「缓慢升起」——烟柱高度按 1-(1-k)^2 缓动上升，
-                # 顶部帽在升起后继续翻卷；整体透明度收尾才淡出。
-                a = int(215 * (1.0 - k) ** 1.35)
-                if a <= 0 or r < 2:
+                a = (1.0 - k) ** 1.35
+                if a <= 0.03 or r < 2:
                     continue
-                _rise = 1.0 - pow(1.0 - min(1.0, k * 1.6), 2.0)   # 上升缓动
-                _stem_h = max(6, int(r * 2.1 * _rise))
-                _stem_w = max(6, int(r * 0.30))
-                _cap_r = max(6, int(r * (0.30 + 0.40 * min(1.0, k * 1.8))))
-                _sw = int(_cap_r * 2 + _stem_w * 3)
-                _sh = int(_stem_h + _cap_r * 2 + 8)
-                _surf = pygame.Surface((max(2, _sw), max(2, _sh)), pygame.SRCALPHA)
-                # 烟柱（下宽上窄）
-                _base_y = _sh - 2
-                _top_y = _sh - _stem_h
-                for _i in range(6):
-                    _w2 = max(2, int(_stem_w * (1.0 + 0.55 * _i / 5.0)))
-                    _yy = int(_base_y - _stem_h * _i / 6.0)
-                    pygame.draw.rect(_surf, (92, 88, 92, int(a * 0.75)),
-                                     (int(_sw / 2 - _w2 / 2), _yy - int(_stem_h / 6) - 1,
-                                      _w2, int(_stem_h / 6) + 3))
-                # 顶部翻卷帽（多团叠加，带火光）
-                for _dx, _dy, _rr, _al in ((-0.55, 0.15, 0.62, 70), (0.55, 0.12, 0.60, 70),
-                                           (-0.25, -0.18, 0.80, 90), (0.28, -0.16, 0.78, 90),
-                                           (0.0, -0.05, 1.0, 110)):
-                    _cr = max(3, int(_cap_r * _rr))
-                    _cxp = int(_sw / 2 + _cap_r * _dx)
-                    _cyp = int(_top_y + _cap_r * 0.55 + _cap_r * _dy)
-                    pygame.draw.circle(_surf, (120, 112, 110, _al), (_cxp, _cyp), _cr)
-                # 帽底火光（核爆的高温核心随时间变暗）
-                _glow = max(0, int(a * 0.55))
+                _rise = 1.0 - pow(1.0 - min(1.0, k * 1.6), 2.0)
+                _stem_h = min(_rmax * 1.2, max(6, r * 2.1 * _rise))
+                _stem_w = max(6, r * 0.30)
+                _cap_r = min(_rmax * 0.55, max(6, r * (0.30 + 0.40 * min(1.0, k * 1.8))))
+                _ix, _iy = int(cx), int(cy)
+                pygame.draw.polygon(screen, (88, 84, 88), [
+                    (_ix - int(_stem_w * 0.55), _iy),
+                    (_ix + int(_stem_w * 0.55), _iy),
+                    (_ix + int(_stem_w * 0.9), _iy - int(_stem_h)),
+                    (_ix - int(_stem_w * 0.9), _iy - int(_stem_h)),
+                ])
+                _cap_y = _iy - int(_stem_h)
+                for _dx, _dy, _rr, _col in (
+                        (-0.55, 0.15, 0.62, (96, 92, 94)),
+                        (0.55, 0.12, 0.60, (96, 92, 94)),
+                        (-0.25, -0.18, 0.80, (118, 110, 108)),
+                        (0.28, -0.16, 0.78, (118, 110, 108)),
+                        (0.0, -0.05, 1.0, (136, 126, 120))):
+                    pygame.draw.circle(screen, _col,
+                                       (int(_ix + _cap_r * _dx),
+                                        int(_cap_y + _cap_r * _dy)),
+                                       max(3, int(_cap_r * _rr)))
+                _glow = int(a * 0.8)
                 if _glow > 0:
-                    pygame.draw.circle(_surf, (255, 150, 70, _glow),
-                                       (int(_sw / 2), int(_top_y + _cap_r * 0.55)),
-                                       max(3, int(_cap_r * 0.55)))
-                screen.blit(_surf, (int(cx - _sw / 2), int(cy - _sh + 2)))
+                    pygame.draw.circle(screen, (255, int(150 * a + 60), 70),
+                                       (_ix, _cap_y), max(3, int(_cap_r * 0.5)))
         except Exception:
             continue

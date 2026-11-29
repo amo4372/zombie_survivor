@@ -1725,6 +1725,20 @@ class PlayingMixin:
         else:
             max_enemies = int(max_enemies * 0.7)
         max_enemies = int(max_enemies * mp_mult)
+        # v2.9.35：容量满时不能「吃掉」Boss。旧版 should_spawn 已把
+        # boss_spawned_this_horde 置 True，若此时因 80 上限跳过生成，
+        # 这个 Boss（尤其第 4 波保底伪神）就永远不会再出现。
+        if spawn_type and len(self.enemies) >= max_enemies:
+            _bt = spawn_type[0] if isinstance(spawn_type, tuple) else spawn_type
+            if _bt in (EnemyType.BOSS_LONG, EnemyType.BOSS_XIANG, EnemyType.BOSS_MUTANT,
+                       EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
+                       EnemyType.BOSS_FALSEGOD):
+                try:
+                    self.horde_manager.boss_queue.insert(0, _bt)
+                    self.horde_manager.boss_spawned_this_horde = False
+                except Exception:
+                    pass
+            spawn_type = None
         if spawn_type and len(self.enemies) < max_enemies:
             # 处理元组返回：(boss_type, drops_vaccine)
             drops_vaccine = False

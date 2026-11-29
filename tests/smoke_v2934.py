@@ -31,7 +31,7 @@ g.scale = 1.0
 _scr = pygame.display.get_surface()
 r = Renderer(_scr, g)
 
-# ---- 1. 瞄准时摄像机钉住：不随玩家/手指移动 ----
+# ---- 1. 瞄准时摄像机跟随玩家：不锁死、可移动 ----
 _cam = g.camera_for(g.player)
 _caster = g._caster_for_player(g.player) if hasattr(g, '_caster_for_player') else g.skill_caster
 g.selected_skill = SkillType.AIRSTRIKE
@@ -41,34 +41,33 @@ _caster.distance_ratio = 1.0
 _caster.aim_radius = 7000
 g.world.bounds = (0.0, 12000.0)
 g.update_dynamic_zoom_for(_cam, g.player, 0.016)
-_anchor0 = _cam._aim_anchor
 _z0 = _cam.zoom
-check(_anchor0 == (6000.0, 6000.0), '导弹瞄准锚点固定为地图中心')
+check(_cam._aim_anchor is None, '瞄准不再锁死固定锚点')
+check(_cam._zoom_anchor == (g.player.x, g.player.y), '全图瞄准时摄像机锚点=玩家')
 check(_z0 < 0.08, '全图视野 zoom 缩到整张地图（<0.08）')
 _px0, _py0 = g.player.x, g.player.y
 g.player.x += 260; g.player.y += 80
 for _ in range(8):
     g.update_dynamic_zoom_for(_cam, g.player, 0.05)
-check(_cam._aim_anchor == _anchor0, '瞄准期间玩家移动不再带动摄像机')
-check(abs(_cam.zoom - _z0) < 1e-6, '瞄准期间 zoom 不漂移')
+check(_cam._zoom_anchor == (g.player.x, g.player.y), '玩家移动后摄像机锚点同步跟随')
 _cx, _cy, _sc = camera_view(_cam, g.player, 1.0)
-_px, _py = (g.player.x - _cx) * _sc, (g.player.y - _cy) * _sc
 _vwv, _vhv = g.viewport_rect_for(g.player)[2:]
-check(0 <= _px <= _vwv and 0 <= _py <= _vhv,
-      '预瞄起点仍按玩家位置换算且在全图视野内')
+_px, _py = (g.player.x - _cx) * _sc, (g.player.y - _cy) * _sc
+check(abs(_px - _vwv / 2) <= 2 and abs(_py - _vhv / 2) <= 2,
+      '预瞄起点严格钉在玩家实体（视口中心）')
 g.player.x, g.player.y = _px0, _py0
 _caster.is_aiming = False
 for _ in range(16):
     g.update_dynamic_zoom_for(_cam, g.player, 0.05)
 check(abs(_cam.zoom - 1.0) < 0.01 and _cam._aim_anchor is None, '松开瞄准回弹 1.0 并清锚点')
 
-# ---- 2. 普通技能：只锚玩家起始位置 ----
+# ---- 2. 普通技能：锚点同样跟随玩家，只按范围缩放 ----
 _caster.is_aiming = True
 _caster.max_skill_distance = 900
 _caster.aim_radius = 400
 g.selected_skill = SkillType.GRENADE
 g.update_dynamic_zoom_for(_cam, g.player, 0.016)
-check(_cam._aim_anchor == (g.player.x, g.player.y), '普通技能锚点 = 玩家位置')
+check(_cam._zoom_anchor == (g.player.x, g.player.y), '普通技能锚点 = 玩家位置')
 check(_cam._zoom_min >= 0.30, '普通技能不会缩成全图')
 _caster.is_aiming = False
 for _ in range(3):

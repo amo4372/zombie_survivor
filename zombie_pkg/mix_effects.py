@@ -466,14 +466,17 @@ class EffectsMixin:
             pass
 
         self.assets.play_sound("explosion")
+        # v2.9.35：手机上核爆粒子砍半，把开销让给可读的画面与帧率
+        _pf = 0.45 if getattr(self, "is_android", False) else 1.0
+        _n = lambda v: max(6, int(v * _pf))
         # 核心爆炸粒子
-        self.particles.spawn_explosion(x, y, ORANGE, 200 if has_nuke else 150)
-        self.particles.spawn_explosion(x, y, RED, 150 if has_nuke else 100)
-        self.particles.spawn_explosion(x, y, FIRE_YELLOW, 120 if has_nuke else 80)
-        self.particles.spawn_explosion(x, y, WHITE, 100 if has_nuke else 50)
+        self.particles.spawn_explosion(x, y, ORANGE, _n(200 if has_nuke else 150))
+        self.particles.spawn_explosion(x, y, RED, _n(150 if has_nuke else 100))
+        self.particles.spawn_explosion(x, y, FIRE_YELLOW, _n(120 if has_nuke else 80))
+        self.particles.spawn_explosion(x, y, WHITE, _n(100 if has_nuke else 50))
         if has_nuke:
-            self.particles.spawn_explosion(x, y, PURPLE, 120)
-            self.particles.spawn_explosion(x, y, (255, 255, 255), 200)
+            self.particles.spawn_explosion(x, y, PURPLE, _n(120))
+            self.particles.spawn_explosion(x, y, (255, 255, 255), _n(200))
             # 核爆冲天蘑菇云（单独渲染：火球+烟柱+蘑菇帽）
             self._spawn_nuke_mushroom(x, y)
         self.camera.shake(shake_intensity, shake_duration)
@@ -485,7 +488,7 @@ class EffectsMixin:
             self.particles.spawn(x, y, WHITE, 1, (radius, radius), (0, 0), (0.2, 0.4))
 
         # 烟雾
-        smoke_count = 60 if has_nuke else 30
+        smoke_count = _n(60 if has_nuke else 30)
         for _ in range(smoke_count):
             angle = random.uniform(0, math.pi * 2)
             dist = random.uniform(20, explosion_radius * 0.7)
@@ -495,7 +498,7 @@ class EffectsMixin:
                     self.particles.spawn(sx, sy, SMOKE_GRAY, 1, (20, 40), (-3, 3), (2.0, 4.0))
 
         # 火焰粒子
-        fire_count = 50 if has_nuke else 25
+        fire_count = _n(50 if has_nuke else 25)
         for _ in range(fire_count):
             angle = random.uniform(0, math.pi * 2)
             dist = random.uniform(10, explosion_radius * 0.5)
@@ -603,18 +606,20 @@ class EffectsMixin:
     def _spawn_nuke_mushroom(self, x, y):
         """核爆冲天蘑菇云单独渲染：底部火球 + 冲天烟柱 + 顶部蘑菇帽"""
         import math as _m
+        _pf = 0.45 if getattr(self, "is_android", False) else 1.0
+        _n = lambda v: max(6, int(v * _pf))
         # 底部核心火球（更亮更白）
-        self.particles.spawn_explosion(x, y, (255, 240, 200), 180)
-        self.particles.spawn_explosion(x, y, (255, 200, 100), 120)
-        self.particles.spawn_explosion(x, y, (255, 120, 40), 80)
+        self.particles.spawn_explosion(x, y, (255, 240, 200), _n(180))
+        self.particles.spawn_explosion(x, y, (255, 200, 100), _n(120))
+        self.particles.spawn_explosion(x, y, (255, 120, 40), _n(80))
         # 冲天烟柱（从地面高速上升，形成粗柱）
-        for _ in range(110):
+        for _ in range(_n(110)):
             px = x + random.uniform(-26, 26)
             py = y + random.uniform(-12, 8)
             self.particles.spawn(px, py, (95, 90, 95), 1,
                                  (28, 55), (random.uniform(-3, 3), -random.uniform(15, 24)), (2.5, 4.2))
         # 顶部蘑菇帽（水平扩散的烟，顶部翻卷）
-        for _ in range(120):
+        for _ in range(_n(120)):
             ang = random.uniform(0, _m.pi * 2)
             r = random.uniform(25, 125)
             capx = x + _m.cos(ang) * r
@@ -622,13 +627,13 @@ class EffectsMixin:
             self.particles.spawn(capx, capy, (130, 122, 115), 1,
                                  (26, 50), (_m.cos(ang) * random.uniform(4, 10), random.uniform(-4, 3)), (2.2, 3.8))
         # 顶部火红内焰（蘑菇帽下方）
-        for _ in range(50):
+        for _ in range(_n(50)):
             px = x + random.uniform(-42, 42)
             py = y - random.uniform(60, 105)
             self.particles.spawn(px, py, (255, 160, 70), 1,
                                  (20, 42), (random.uniform(-2, 2), -random.uniform(7, 14)), (1.6, 2.8))
         # 二次冲击烟圈（蘑菇云底部环形烟）
-        for _ in range(40):
+        for _ in range(_n(40)):
             ang = random.uniform(0, _m.pi * 2)
             r = random.uniform(20, 90)
             self.particles.spawn(x + _m.cos(ang) * r, y + _m.sin(ang) * r, (110, 105, 100), 1,
@@ -719,10 +724,14 @@ class EffectsMixin:
         x, y = g["x"], g["y"]
         gtype = g["type"]
         effects = g.get("effects", [gtype])  # 兼容旧格式
+        _owner = g.get("owner") or getattr(self, "player", None)
         has_nuke = "nuke" in effects
         has_fire = "fire" in effects or has_nuke
         has_frost = "frost" in effects or has_nuke
         has_poison = "poison" in effects or has_nuke
+        # v2.9.35：补上缺失的 has_emp —— 旧版这里 NameError 被 except 吞掉，
+        # 导致所有技能手雷的 PvP 结算从未执行（对敌方玩家永远 0 伤害）。
+        has_emp = "emp" in effects or has_nuke
 
         if gtype == "incendiary":
             # 燃烧弹：大范围持续燃烧区域
@@ -737,6 +746,7 @@ class EffectsMixin:
             self.fire_zones.append({
                 "x": x, "y": y, "radius": 120,
                 "timer": 8.0, "damage_timer": 0.0,
+                "owner": _owner,
             })
             self.floating_texts.append(FloatingText(x, y - 30, "燃烧区域!", color=FIRE_ORANGE, lifetime=2.0))
 
@@ -793,7 +803,7 @@ class EffectsMixin:
             # v2.9.23：EMP 同样作用于敌方玩家（眩晕 + 伤害）
             try:
                 self.apply_area_damage(x, y, 180, 50, "magic",
-                                       getattr(self, "player", None),
+                                       _owner,
                                        players_only=True, scale_by_dist=True,
                                        stun=3.0)
             except Exception:
@@ -802,7 +812,10 @@ class EffectsMixin:
 
         elif gtype in ("frag", "frag_fire", "frag_frost", "frag_poison", "frag_nuke"):
             # 技能手雷：根据附魔类型有不同效果，伤害/半径随技能等级缩放
-            grenade_skill = self.player.skill_tree.get_skill(SkillType.GRENADE) if self.player else None
+            # v2.9.35：按投掷者（owner）的技能等级算伤害/半径，P2 的手雷
+            # 不再套用 P1 的手雷等级
+            _gsrc = _owner if hasattr(_owner, "skill_tree") else self.player
+            grenade_skill = _gsrc.skill_tree.get_skill(SkillType.GRENADE) if _gsrc else None
             if grenade_skill and grenade_skill.current_level > 0:
                 scaled_damage = grenade_skill.get_effective_damage()
                 scaled_radius = grenade_skill.get_effective_radius()
@@ -878,12 +891,16 @@ class EffectsMixin:
                 # v2.9.31：对玩家倍率单独压低（旧版手雷可一颗秒满血玩家）
                 self.apply_area_damage(
                     x, y, explosion_radius, base_damage * 0.55, "explosion",
-                    getattr(self, "player", None), players_only=True,
+                    _owner, players_only=True,
                     scale_by_dist=True,
                     status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
                     status_duration=(5.0 if has_fire else 3.0))
-            except Exception:
-                pass
+            except Exception as _e:
+                # v2.9.35：不再静默吞掉，否则「手雷打不到 PvP 玩家」无从排查
+                try:
+                    logger.log_exception(_e)
+                except Exception:
+                    pass
 
             # 燃烧附魔：创建持续燃烧区域
             if has_fire:
@@ -892,6 +909,7 @@ class EffectsMixin:
                 self.fire_zones.append({
                     "x": x, "y": y, "radius": 120 if has_nuke else 80,
                     "timer": 8.0 if has_nuke else 5.0, "damage_timer": 0.0,
+                    "owner": _owner,
                 })
             
             # 冰霜附魔：创建减速区域
@@ -1106,7 +1124,11 @@ class EffectsMixin:
                         enemy.take_damage(35)
                         enemy.apply_buff(BuffType.BURN, duration=3.0)
                 # 玩家也会被烧（敌方火区对玩家造成伤害，P1/P2 双判定）
+                _zown = zone.get("owner")
                 for _p in self._alive_players():
+                    # v2.9.35：玩家自己的燃烧弹不烧自己，但可以烧到对面玩家
+                    if _zown is not None and _p is _zown:
+                        continue
                     pdist = math.hypot(_p.x - zone["x"], _p.y - zone["y"])
                     if pdist < zone["radius"]:
                         _p.take_damage(12, damage_type="fire")

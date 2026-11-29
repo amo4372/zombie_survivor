@@ -1030,6 +1030,7 @@ class MultiplayerMixin:
         self.grenades_in_flight.append({
             "type": "frag",
             "effects": g_effects,
+            "owner": p2,
             "x": p2.x, "y": p2.y,
             "vx": vx, "vy": vy,
             "timer": 1.1,
@@ -1109,6 +1110,7 @@ class MultiplayerMixin:
                 self.grenades_in_flight = []
             self.grenades_in_flight.append({
                 "type": gtype,
+                "owner": p2,
                 "x": p2.x, "y": p2.y,
                 "vx": _vx, "vy": _vy,
                 "timer": 1.2,

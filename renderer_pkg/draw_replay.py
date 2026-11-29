@@ -326,20 +326,37 @@ class ReplayRenderMixin:
             self.screen.blit(_t, _t.get_rect(center=(sw / 2, sh / 2)))
             return
         _cam = getattr(g, 'replay_cam', None)
-        if _cam is None:
-            return
-        _z = _cam.zoom * _s
+        if _cam is None or not hasattr(_cam, 'x'):
+            # v2.9.35：旧存档/异常回放可能把 replay_cam 置成非相机对象（元组等），
+            # 直接重建，避免整局回放因 attribute/类型错误崩溃。
+            try:
+                from replay import FreeCamera
+                _cam = FreeCamera(0.0, 0.0, 1.0)
+                g.replay_cam = _cam
+            except Exception:
+                return
+        # v2.9.35：摄像机字段强制归一化为 float。Android 某些回放文件/旧版本
+        # 会把 zoom 或坐标写成 tuple/list，`sequence * float` 会直接崩掉整帧。
+        _camx = _to_f(getattr(_cam, 'x', 0.0))
+        _camy = _to_f(getattr(_cam, 'y', 0.0))
+        _czoom = max(0.05, min(8.0, _to_f(getattr(_cam, 'zoom', 1.0), 1.0)))
+        try:
+            _cam.x, _cam.y, _cam.zoom = _camx, _camy, _czoom
+        except Exception:
+            pass
+        _z = _czoom * _to_f(_s, 1.0)
 
         def w2s(wx, wy):
-            return (int((wx - _cam.x) * _z + sw / 2), int((wy - _cam.y) * _z + sh / 2))
+            return (int((_to_f(wx) - _camx) * _z + sw / 2),
+                    int((_to_f(wy) - _camy) * _z + sh / 2))
 
         # --- 地面（暗色地表，极淡网格：像游戏地面而非调试网格）---
         self.screen.fill((18, 17, 22))
         _step = 160
-        _x0 = int((_cam.x - sw / 2 / _z) / _step) * _step
-        _x1 = int((_cam.x + sw / 2 / _z) / _step) * _step + _step
-        _y0 = int((_cam.y - sh / 2 / _z) / _step) * _step
-        _y1 = int((_cam.y + sh / 2 / _z) / _step) * _step + _step
+        _x0 = int((_camx - sw / 2 / _z) / _step) * _step
+        _x1 = int((_camx + sw / 2 / _z) / _step) * _step + _step
+        _y0 = int((_camy - sh / 2 / _z) / _step) * _step
+        _y1 = int((_camy + sh / 2 / _z) / _step) * _step + _step
         for _gx in range(_x0, _x1, _step):
             _a, _b = w2s(_gx, _y0)
             _c2, _d2 = w2s(_gx, _y1)

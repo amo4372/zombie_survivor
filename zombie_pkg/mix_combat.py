@@ -361,6 +361,8 @@ class CombatMixin:
 
         self.grenades_in_flight.append({
             "type": grenade_type,
+            # v2.9.35：记录投掷者，爆炸时按 owner 结算 PvP（P2 的手雷不再打自己）
+            "owner": self.player,
             "x": self.player.x, "y": self.player.y,
             "vx": vx, "vy": vy,
             "timer": 0.42,  # 飞行时间
@@ -405,6 +407,7 @@ class CombatMixin:
 
         self.grenades_in_flight.append({
             "type": grenade_type,
+            "owner": self.player,
             "x": self.player.x, "y": self.player.y,
             "vx": vx, "vy": vy,
             "timer": 1.2,

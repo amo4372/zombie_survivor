@@ -974,7 +974,7 @@ class InputMixin:
             pass
         specs += [
             ("生成Boss", (180, 60, 60), "spawn_boss"),
-            ("生成双子Boss", (200, 80, 160), "spawn_twin_boss"),
+            ("召唤伪神", (200, 80, 160), "spawn_falsegod"),
             ("生成精英", (120, 80, 160), "spawn_elite"),
             ("生成小怪", (90, 130, 80), "spawn_zombie"),
             ("清空敌人", (120, 120, 130), "clear_enemies"),
@@ -1133,20 +1133,30 @@ class InputMixin:
         elif action == "kill_hostile":
             n = self._dev_kill_hostile_players(idx)
             self._dev_notify(idx, f"秒杀敌对玩家 x{n}", (255, 120, 120))
-        elif action == "spawn_twin_boss":  # v2.9.3 禁用
+        elif action == "spawn_falsegod":
+            # v2.9.35：开发者面板用「召唤伪神」替换已禁用的双子 Boss
             try:
-                self.spawn_twin_boss()
-            except Exception:
-                pass
+                from zombie_pkg.mix_falsegod import summon_falsegod
+                _fg = summon_falsegod(self, player.x if player is not None else None,
+                                      (player.y - 200) if player is not None else None)
+                self._dev_notify(idx, "伪神降临（4 使徒）" if _fg else "伪神已在场",
+                                 (230, 220, 255))
+            except Exception as _e:
+                logger.log_exception(_e)
+                self._dev_notify(idx, "召唤失败", (255, 140, 140))
         elif action == "spawn_boss":
             from config import EnemyType as _ET
-            bs = [_ET.BOSS_LONG, _ET.BOSS_XIANG, _ET.BOSS_MUTANT, _ET.BOSS_QUEEN, _ET.BOSS_TITAN, _ET.BOSS_WANG]
+            bs = [_ET.BOSS_LONG, _ET.BOSS_XIANG, _ET.BOSS_MUTANT, _ET.BOSS_QUEEN,
+                  _ET.BOSS_TITAN, _ET.BOSS_WANG, _ET.BOSS_FALSEGOD]
             import random as _r
             et = _r.choice(bs)
             _px = player.x if player is not None else self.player.x
             _py = player.y if player is not None else self.player.y
             e = Enemy(_px + _r.randint(-100, 100), _py + _r.randint(-100, 100), et, 1, self.config.difficulty)
             self.enemies.append(e)
+            if et == _ET.BOSS_FALSEGOD:
+                from zombie_pkg.mix_falsegod import spawn_falsegod_encounter
+                spawn_falsegod_encounter(self, e)
             self.floating_texts.append(FloatingText(e.x, e.y, f"生成 {getattr(e, 'name', '')}", color=(255, 80, 80), lifetime=2.0))
         elif action == "spawn_elite":
             import random as _r

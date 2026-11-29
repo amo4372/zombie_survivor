@@ -269,27 +269,26 @@ class SkillCaster:
         # v2.9.32：必须用「当前帧实际用于世界绘制的摄像机与缩放」，
         # 否则摄像机跟随/拉远（瞄准 zoom）时会残留上一帧位置 →
         # 预瞄线起点不在玩家身上、范围圈整体偏移。
-        _px_world = player.x if player is not None else self.player_x
-        _py_world = player.y if player is not None else self.player_y
+        _px_world = float(player.x) if player is not None else float(self.player_x)
+        _py_world = float(player.y) if player is not None else float(self.player_y)
         _camx = cam_x if cam_x is not None else self.camera_x
         _camy = cam_y if cam_y is not None else self.camera_y
-        # v2.9.33：scale 可能是「原始 scale * zoom」的有效缩放，cam 也是本帧
-        # 实际使用的相机；两者同口径 → 预瞄必然从玩家身上射出。
-        # v2.9.33 修复：分屏时视口有 ox 偏移。旧版不传 ox/oy，P2 的预瞄起点
-        # 会被整体画到左半屏（看起来"线不是从玩家身上出来"）。
-        px = int(ox + (_px_world - _camx) * scale)
-        py = int(oy + (_py_world - _camy) * scale)
+        # v2.9.35：预瞄端点一律先在「世界坐标」里算（玩家位置 → 目标世界点），
+        # 最后才交给摄像机做 world→screen。这样线永远从玩家实体出发，
+        # 不再依赖摄像机的旧坐标/缩放残差，也不会因镜头移动而脱离玩家。
+        from renderer_pkg.view_transform import world_to_screen
+        px, py = world_to_screen(_px_world, _py_world, _camx, _camy, scale, ox, oy)
+        px, py = int(px), int(py)
 
-        # 使用distance_ratio计算实际距离
         dist = self.max_skill_distance * self.distance_ratio
-        # v2.9.33：屏幕直指目标（导弹在地面/屏幕拖拽选点）优先
         _dt = getattr(self, "direct_target", None)
         if _dt is not None:
-            target_x = int(ox + (float(_dt[0]) - _camx) * scale)
-            target_y = int(oy + (float(_dt[1]) - _camy) * scale)
+            _txw, _tyw = float(_dt[0]), float(_dt[1])
         else:
-            target_x = px + math.cos(self.angle) * dist * scale
-            target_y = py + math.sin(self.angle) * dist * scale
+            _txw = _px_world + math.cos(self.angle) * dist
+            _tyw = _py_world + math.sin(self.angle) * dist
+        target_x, target_y = world_to_screen(_txw, _tyw, _camx, _camy, scale, ox, oy)
+        target_x, target_y = int(target_x), int(target_y)
         # 真实范围圈半径（世界单位 → 屏幕像素）
         _rw = float(getattr(self, "aim_radius", 0.0) or 0.0)
         _R = int(_rw * scale) if _rw > 0 else 0
