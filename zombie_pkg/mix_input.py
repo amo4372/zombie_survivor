@@ -880,6 +880,15 @@ class InputMixin:
                     st = self._dev_state(1)
                     st.panel_open = not st.panel_open
                     self._rebuild_dev_buttons(1)
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F11:
+                # v2.9.34：开发者测试——立即召唤伪神 + 4 使徒
+                if self.state == GameState.PLAYING and self.dev_mode:
+                    try:
+                        from zombie_pkg.mix_falsegod import summon_falsegod
+                        _st = summon_falsegod(self)
+                        self.update_status_text = ("伪神已降临" if _st else "伪神已在场")
+                    except Exception as _e:
+                        self.update_status_text = f"召唤失败: {_e}"
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F10:
                 if self.state == GameState.PLAYING and self.dev_mode:
                     if self._dev_player_entity(2) is None:

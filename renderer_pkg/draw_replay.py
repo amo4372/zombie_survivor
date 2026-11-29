@@ -352,6 +352,20 @@ class ReplayRenderMixin:
         _f = _d.current
         _types = _d.types
         _extra = getattr(_f, 'extra', None) or {}
+        # v2.9.34：回放里烟雾同样遮住实体（与实机一致）
+        _smoke_now = []
+        try:
+            for _z in (_extra.get('zones') or []):
+                if len(_z) >= 4 and str(_z[3]) == 'smoke_zones':
+                    _smoke_now.append((float(_z[0]), float(_z[1]), float(_z[2])))
+        except Exception:
+            _smoke_now = []
+
+        def _in_smoke(_x, _y):
+            for _sx0, _sy0, _sr in _smoke_now:
+                if (_x - _sx0) ** 2 + (_y - _sy0) ** 2 <= _sr * _sr:
+                    return True
+            return False
 
         # --- v2.9.17 画面还原：持续区域（燃烧/烟雾/冰冻/毒雾）---
         try:
@@ -367,11 +381,28 @@ class ReplayRenderMixin:
                 if _sx < -_rr or _sy < -_rr or _sx > sw + _rr or _sy > sh + _rr:
                     continue
                 _col = {'frost_zones': (150, 215, 255), 'fire_zones': (255, 120, 50),
-                        'smoke_zones': (170, 175, 185), 'poison_zones': (120, 220, 90)}.get(
+                        'smoke_zones': (170, 175, 185), 'poison_zones': (120, 220, 90),
+                        'radiation_zones': (150, 240, 90),
+                        'fg_gray': (150, 150, 158), 'fg_green': (86, 214, 128),
+                        'fg_red': (228, 58, 66), 'fg_exec': (176, 26, 44)}.get(
                             _zk, (200, 200, 200))
-                pygame.draw.circle(self.screen, _col, (_sx, _sy), _rr, max(1, int(2 * _s)))
-                pygame.draw.circle(self.screen, tuple(max(0, c // 3) for c in _col),
-                                   (_sx, _sy), max(1, int(_rr * 0.7)), 1)
+                # v2.9.34：烟雾在回放里也画成"实体遮罩"，而不是只描一圈
+                if _zk == 'smoke_zones':
+                    _sf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                    pygame.draw.circle(_sf, (160, 160, 168, 215), (_rr, _rr), _rr)
+                    self.screen.blit(_sf, (_sx - _rr, _sy - _rr))
+                elif _zk.startswith('fg_'):
+                    _sf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                    pygame.draw.circle(_sf, (*_col, 48), (_rr, _rr), _rr)
+                    self.screen.blit(_sf, (_sx - _rr, _sy - _rr))
+                    pygame.draw.circle(self.screen, _col, (_sx, _sy), _rr, max(1, int(2 * _s)))
+                else:
+                    _sf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                    pygame.draw.circle(_sf, (*_col, 40), (_rr, _rr), _rr)
+                    self.screen.blit(_sf, (_sx - _rr, _sy - _rr))
+                    pygame.draw.circle(self.screen, _col, (_sx, _sy), _rr, max(1, int(2 * _s)))
+                    pygame.draw.circle(self.screen, tuple(max(0, c // 3) for c in _col),
+                                       (_sx, _sy), max(1, int(_rr * 0.7)), 1)
         except Exception:
             pass
 
@@ -385,6 +416,8 @@ class ReplayRenderMixin:
                 continue
             _sx, _sy = w2s(_ex, _ey)
             if _sx < -80 or _sy < -80 or _sx > sw + 80 or _sy > sh + 80:
+                continue
+            if _in_smoke(_ex, _ey):
                 continue
             _name = _types[_ti] if _ti < len(_types) else ""
             _body, _edge, _glow, _mult = _enemy_style(_name)
@@ -424,6 +457,8 @@ class ReplayRenderMixin:
         _pcols = [(110, 225, 255), (255, 205, 110), (175, 255, 175), (255, 155, 215)]
         for _pi, _p in enumerate(_f.players):
             _px2, _py2, _php, _pmax, _pa, _pf = _unpack_player(_p)
+            if _in_smoke(_px2, _py2):
+                continue
             _sx, _sy = w2s(_px2, _py2)
             _alive = bool(_pf & 1)
             _downed = bool(_pf & 2)

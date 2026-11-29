@@ -40,7 +40,10 @@ def camera_view(camera, player, base_scale):
     zoom = _num(getattr(camera, "zoom", 1.0), 1.0)
     if zoom <= 0:
         zoom = 1.0
-    zoom = max(0.30, min(2.0, zoom))
+    # v2.9.34：允许「全图视野」技能缩到整张地图；普通技能仍以 0.30 为下限
+    _zmin = _num(getattr(camera, "_zoom_min", 0.30), 0.30)
+    _zmin = max(0.02, min(0.30, _zmin))
+    zoom = max(_zmin, min(2.0, zoom))
     if abs(zoom - 1.0) <= 0.002 or player is None:
         return _num(getattr(camera, "x", 0.0)) - shx, _num(getattr(camera, "y", 0.0)) - shy, base
     half_w = _num(getattr(camera, "width", 0.0))

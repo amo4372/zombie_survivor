@@ -116,13 +116,24 @@ class ReplayMixin:
         except Exception:
             pass
         try:
-            for _zn in ('fire_zones', 'smoke_zones', 'frost_zones', 'poison_zones'):
+            for _zn in ('fire_zones', 'smoke_zones', 'frost_zones', 'poison_zones', 'radiation_zones'):
                 for _z in (getattr(self, _zn, []) or [])[:12]:
                     if not isinstance(_z, dict):
                         continue
                     _ex["zones"].append([round(float(_z.get('x', 0)), 1),
                                          round(float(_z.get('y', 0)), 1),
                                          round(float(_z.get('radius', 60) or 60), 1), _zn])
+        except Exception:
+            pass
+        # v2.9.34：伪神领域圈也进回放（否则回放里看不到 Boss 的核心机制）
+        try:
+            for _c in (getattr(getattr(self, 'falsegod', None), 'circles', []) or [])[:8]:
+                _st = str(_c.get('state', 'gray'))
+                if _c.get('exec'):
+                    _st = 'exec'
+                _ex["zones"].append([round(float(_c.get('x', 0)), 1),
+                                     round(float(_c.get('y', 0)), 1),
+                                     round(float(_c.get('r', 100)), 1), 'fg_' + _st])
         except Exception:
             pass
         try:

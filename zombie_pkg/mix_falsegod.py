@@ -74,6 +74,16 @@ def spawn_falsegod_encounter(game, god):
         game.enemies.append(a)
 
     god.extra_damage_taken_mult = max(0.0, 1.0 - 0.25 * len(apostles))
+    # v2.9.34：伪神/使徒进图鉴；首次遭遇解锁成就
+    try:
+        from codex import codex_unlock_manager
+        for _nm in ("BOSS_FALSEGOD", "APOSTLE_FALSEGOD"):
+            _cu = codex_unlock_manager.unlock_monster(_nm)
+            if _cu and hasattr(game, "_codex_unlock_toast"):
+                game._codex_unlock_toast(_cu, _nm)
+        game.records.unlock_achievement("falsegod_witness")
+    except Exception:
+        pass
     game.falsegod = {
         "god": god,
         "apostles": apostles,
@@ -94,6 +104,25 @@ def spawn_falsegod_encounter(game, god):
     except Exception:
         pass
     return game.falsegod
+
+
+def summon_falsegod(game, x=None, y=None):
+    """v2.9.34：开发者测试入口——立即在玩家附近召唤伪神+4使徒（替换旧遭遇）。"""
+    from entities_pkg.enemy import Enemy
+    if getattr(game, 'falsegod', None):
+        return None
+    p = getattr(game, 'player', None)
+    if x is None or y is None:
+        if p is None:
+            return None
+        x, y = p.x + 760, p.y + 120
+    try:
+        x, y = game.world.clamp_position(x, y, 40)
+    except Exception:
+        pass
+    god = Enemy(x, y, EnemyType.BOSS_FALSEGOD, 1, game.config.difficulty)
+    game.enemies.append(god)
+    return spawn_falsegod_encounter(game, god)
 
 
 def clear_falsegod(game):

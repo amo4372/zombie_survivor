@@ -405,7 +405,7 @@ class EffectsMixin:
                                     size_range=(4, 7), velocity_range=(-15, 15),
                                     lifetime_range=(0.4, 0.8))
 
-    def _explode_airstrike(self, x, y, effects=None, is_nuke=False):
+    def _explode_airstrike(self, x, y, effects=None, is_nuke=False, impact_r=None):
         """导弹/爆炸伤害结算 - 支持累加附魔效果（原空袭爆炸，v2.9.30 复用于制导导弹）
         effects: ["basic", "fire", "emp", "nuke"]
         is_nuke: 是否为超级核爆（范围/伤害大幅提升）
@@ -428,7 +428,10 @@ class EffectsMixin:
         #  - 普通导弹：不再只有一小圈，约 780（+等级）
         #  - 核弹：覆盖半张地图（地图 14000 → 半径 6000）
         _map_size = float(getattr(getattr(self, "world", None), "LIMITED_SIZE", 14000) or 14000)
-        if has_nuke:
+        if impact_r is not None and float(impact_r) > 0:
+            # v2.9.34：伤害半径必须和玩家看到的落点圈/弹头参数完全一致
+            explosion_radius = int(float(impact_r))
+        elif has_nuke:
             explosion_radius = int(max(as_radius * 2.2, min(6000.0, _map_size * 0.44)))
         else:
             explosion_radius = int(max(as_radius * 2.2, 620.0 + 55.0 * float(as_radius) / 150.0))
@@ -509,6 +512,20 @@ class EffectsMixin:
             sy = y + math.sin(angle) * random.uniform(0, 40)
             self.particles.spawn(sx, sy, (255, 255, 200), 1, (4, 10), (-speed, speed), (0.3, 1.5))
 
+        # v2.9.34：核爆留下持续「核辐射区域」，对僵尸与玩家同时生效
+        if has_nuke:
+            try:
+                if not hasattr(self, "radiation_zones"):
+                    self.radiation_zones = []
+                self.radiation_zones.append({
+                    "x": x, "y": y, "radius": explosion_radius * 0.75,
+                    "timer": 20.0, "tick": 0.0,
+                })
+                if len(self.radiation_zones) > 6:
+                    del self.radiation_zones[:-6]
+            except Exception:
+                pass
+
         # 燃烧区域（fire 效果）
         if has_fire:
             if not hasattr(self, 'fire_zones'):
@@ -520,20 +537,23 @@ class EffectsMixin:
             })
             self.floating_texts.append(FloatingText(x, y - 30, "燃烧区域!", color=FIRE_ORANGE, lifetime=1.5))
 
-        # 伤害 + 击退（v2.9.31：爆炸改射线判定，墙体/车辆/植被后方不吃伤害）
+        # v2.9.34：爆炸范围内**所有僵尸**都吃伤害（不再因为墙体/遮挡直接免伤）。
+        # 衰减改为 70% 线性（边缘仍有 30% 基础伤害），核弹完全无视掩体。
         _world = getattr(self, "world", None)
         for enemy in self.enemies:
+            if not getattr(enemy, "alive", False):
+                continue
             dist = math.hypot(enemy.x - x, enemy.y - y)
-            if dist < explosion_radius:
-                # v2.9.32：掩体只"抵挡一部分"，不再完全免伤（墙后 35% 伤害）
+            if dist <= explosion_radius:
                 _cover_mul = 1.0
                 if _world is not None and not has_nuke:
                     try:
                         if not _world.has_line_of_sight(x, y, enemy.x, enemy.y):
-                            _cover_mul = 0.35
+                            _cover_mul = 0.75
                     except Exception:
                         _cover_mul = 1.0
-                damage = base_damage * (1 - dist / explosion_radius) * _cover_mul
+                _falloff = max(0.30, 1.0 - 0.70 * (dist / max(1.0, explosion_radius)))
+                damage = base_damage * _falloff * _cover_mul
                 if dist > 0:
                     push_force = 200 if has_nuke else 100
                     push_x = (enemy.x - x) / dist * push_force
@@ -830,13 +850,9 @@ class EffectsMixin:
             for enemy in self.enemies:
                 dist = math.hypot(enemy.x - x, enemy.y - y)
                 if dist < explosion_radius:
-                    if _world is not None and not has_nuke:
-                        try:
-                            if not _world.has_line_of_sight(x, y, enemy.x, enemy.y):
-                                continue
-                        except Exception:
-                            pass
-                    damage = base_damage * (1 - dist / explosion_radius)
+                    # v2.9.34：爆炸是球形冲击，不再做视线遮挡；范围内一律结算，
+                    # 仅保留边缘最低 35% 伤害（避免"站在圈里却完全没事"）。
+                    damage = base_damage * max(0.35, 1.0 - 0.65 * (dist / explosion_radius))
                     if dist > 0:
                         push = 180 if has_nuke else 120
                         enemy.x += (enemy.x - x) / dist * push
@@ -1113,15 +1129,61 @@ class EffectsMixin:
                 sy = zone["y"] + math.sin(angle) * dist
                 if getattr(self, 'particles', None) is not None:
                     self.particles.spawn(sx, sy, SMOKE_GRAY, 1, (10, 20), (-2, 2), (2.0, 4.0))
-            # 减速效果
-            if zone["damage_timer"] <= 0:
-                zone["damage_timer"] = 1.0
-                for enemy in self.enemies:
-                    dist = math.hypot(enemy.x - zone["x"], enemy.y - zone["y"])
-                    if dist < zone["radius"]:
-                        enemy.apply_buff(BuffType.SLOW, duration=2.0)
+            # v2.9.34：烟雾不再提供减速（减速改由冰霜僵尸的冷罐区域提供）
             if zone["timer"] <= 0:
                 self.smoke_zones.remove(zone)
+
+    def is_in_smoke(self, x, y, pad=0.0):
+        """v2.9.34：坐标是否处在任一有效烟雾区域内（用于隐藏实体/僵尸丢失目标）。"""
+        try:
+            for z in (getattr(self, 'smoke_zones', None) or []):
+                if float(z.get('timer', 0.0)) <= 0:
+                    continue
+                _r = float(z.get('radius', 0.0)) + float(pad)
+                if (x - z['x']) ** 2 + (y - z['y']) ** 2 <= _r * _r:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _update_radiation_zones(self, dt):
+        """v2.9.34：核辐射区域推进（对僵尸与玩家都施加 RADIATION）。"""
+        _zs = getattr(self, "radiation_zones", None) or []
+        for z in _zs[:]:
+            z["timer"] = float(z.get("timer", 0.0)) - dt
+            z["tick"] = float(z.get("tick", 0.0)) - dt
+            if z["timer"] <= 0:
+                try:
+                    _zs.remove(z)
+                except ValueError:
+                    pass
+                continue
+            if z["tick"] > 0:
+                continue
+            z["tick"] = 0.5
+            _r = float(z.get("radius", 0.0))
+            _r2 = _r * _r
+            for e in getattr(self, "enemies", []):
+                if not getattr(e, "alive", False):
+                    continue
+                if (e.x - z["x"]) ** 2 + (e.y - z["y"]) ** 2 <= _r2:
+                    try:
+                        e.apply_buff(BuffType.RADIATION, duration=2.2)
+                    except Exception:
+                        pass
+            try:
+                _pls = self.registered_players()
+            except Exception:
+                _pls = [getattr(self, "player", None)]
+            for p in _pls:
+                if p is None or not getattr(p, "alive", True):
+                    continue
+                if (p.x - z["x"]) ** 2 + (p.y - z["y"]) ** 2 <= _r2:
+                    try:
+                        p.buff_manager.add_buff(BuffType.RADIATION, duration=2.2)
+                    except Exception:
+                        pass
+        self.radiation_zones = _zs
 
     def _update_buff_visuals(self, dt):
         """更新玩家和敌人的buff视觉粒子效果"""

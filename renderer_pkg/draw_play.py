@@ -583,6 +583,8 @@ class PlayMixin:
             # v2.7.1 防御：剧情收集物容器在部分模式下可能未初始化（见 game_core 修复），
             # 这里再兜一层 getattr，杜绝 AttributeError 打断整帧渲染。
             for item in getattr(self.game, 'story_fragment_items', []) or []:
+                if self.game.is_in_smoke(item["x"], item["y"]):
+                    continue
                 ix = int((item["x"] - cam_x) * scale)
                 iy = int((item["y"] - cam_y) * scale)
                 # 脉冲动画
@@ -697,6 +699,12 @@ class PlayMixin:
 
         # 绘制敌人
         for enemy in self.game.enemies:
+            # v2.9.34：烟雾中的敌人完全不可见（不渲染本体/血条/前摇）
+            try:
+                if self.game.is_in_smoke(enemy.x, enemy.y):
+                    continue
+            except Exception:
+                pass
             # v2.4.0 boss 软性限制圈渲染（淡红圈，提示 boss 活动范围）
             _z = getattr(enemy, 'boss_zone', None)
             if _z and getattr(enemy, 'is_boss', False):
@@ -840,6 +848,12 @@ class PlayMixin:
             for p in _mp_players:
                 if p is None:
                     continue
+                # v2.9.34：烟雾里的玩家对所有人不可见（多人也不渲染）
+                try:
+                    if self.game.is_in_smoke(p.x, p.y):
+                        continue
+                except Exception:
+                    pass
                 # v2.2.0 载具：优先绘制载具（玩家在载具内）
                 _veh = getattr(p, 'vehicle', None)
                 if _veh is not None and getattr(_veh, 'alive', False):
@@ -990,11 +1004,15 @@ class PlayMixin:
         except Exception:
             pass
 
-        # 绘制投射物
+        # 绘制投射物（v2.9.34：烟雾内的弹道同样不可见）
         for proj in self.game.projectiles:
+            if self.game.is_in_smoke(getattr(proj, 'x', 0), getattr(proj, 'y', 0)):
+                continue
             proj.draw(self.screen, cam_x, cam_y, scale)
 
         for proj in self.game.enemy_projectiles:
+            if self.game.is_in_smoke(getattr(proj, 'x', 0), getattr(proj, 'y', 0)):
+                continue
             proj.draw(self.screen, cam_x, cam_y, scale)
 
         # 绘制烟雾区域
@@ -1003,7 +1021,8 @@ class PlayMixin:
                 px = int((zone["x"] - cam_x) * scale)
                 py = int((zone["y"] - cam_y) * scale)
                 r = int(zone["radius"] * scale)
-                alpha = int(100 * min(1.0, zone["timer"] / 2.0))
+                # v2.9.34：烟雾要能真正遮住实体，浓度随扩散加深
+                alpha = int(min(235, 165 + 10 * max(0.0, float(zone.get("timer", 0)))))
                 smoke_surf = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
                 pygame.draw.circle(smoke_surf, (120, 120, 120, alpha), (r, r), r)
                 self.screen.blit(smoke_surf, (px - r, py - r))
@@ -1013,6 +1032,10 @@ class PlayMixin:
             for grenade in self.game.grenades:
                 # 手雷飞行轨迹
                 progress = 1 - grenade["timer"] / 1.5
+                _gx = grenade["x"] + (grenade["target_x"] - grenade["x"]) * progress
+                _gy = grenade["y"] + (grenade["target_y"] - grenade["y"]) * progress
+                if self.game.is_in_smoke(_gx, _gy):
+                    continue
                 gx = grenade["x"] + (grenade["target_x"] - grenade["x"]) * progress
                 gy = grenade["y"] + (grenade["target_y"] - grenade["y"]) * progress
                 px = int((gx - cam_x) * scale)
@@ -1029,6 +1052,8 @@ class PlayMixin:
         # 绘制玩家投掷物（飞行中）
         if hasattr(self.game, 'grenades_in_flight'):
             for g in self.game.grenades_in_flight:
+                if self.game.is_in_smoke(g["x"], g["y"]):
+                    continue
                 px = int((g["x"] - cam_x) * scale)
                 py = int((g["y"] - cam_y) * scale)
                 color = FIRE_ORANGE if g["type"] == "incendiary" else (SMOKE_GRAY if g["type"] == "smoke" else (CYAN if g["type"] == "emp" else ORANGE))
@@ -1041,6 +1066,8 @@ class PlayMixin:
         # 绘制怪物投掷物
         if hasattr(self.game, 'enemy_throwables'):
             for g in self.game.enemy_throwables:
+                if self.game.is_in_smoke(g["x"], g["y"]):
+                    continue
                 px = int((g["x"] - cam_x) * scale)
                 py = int((g["y"] - cam_y) * scale) - int(g.get("height", 0) * scale)
                 if g["type"] == "fire":
@@ -1065,6 +1092,8 @@ class PlayMixin:
         self._draw_fire_zones(cam_x, cam_y, scale)
         self._draw_frost_zones(cam_x, cam_y, scale, viewport_x)
 
+        # 核辐射区域（在烟雾之前，避免被遮住）
+        self._draw_radiation_zones(cam_x, cam_y, scale)
         # 绘制烟雾区域
         self._draw_smoke_zones(cam_x, cam_y, scale)
 
@@ -1308,9 +1337,11 @@ class PlayMixin:
         # v2.5.8 修复：严格隔离，P2 预瞄线绝不出现在 P1 视口中
         _g = self.game
         # v2.9.20：以真实视口主人为准，避免 aim_owner 标签与实体不一致时串屏
-        _owner = getattr(self, '_view_owner', None)
-        _is_p2 = (_owner is not None and _owner is getattr(_g, 'player2', None)) \
-            or (aim_owner == "P2" and _owner is None)
+        # v2.9.34：只用「本视口实际主人」判断 P1/P2，彻底避免标签错位导致
+        # P2 的预瞄线被画进 P1 半屏（或反过来）。
+        _owner = getattr(self, '_view_owner', None) or player
+        _is_p2 = (_owner is getattr(_g, 'player2', None))
+        _is_p1 = (_owner is getattr(_g, 'player', None))
         if _is_p2 and _g.p2_controls:
             _sc2 = _g.p2_controls.get("skill_caster")
             if _sc2 is not None and getattr(_sc2, "is_aiming", False):
@@ -1319,36 +1350,32 @@ class PlayMixin:
                     _sc2.aim_radius = _g.skill_effect_radius(_sk2, player)
                 except Exception:
                     _sc2.aim_radius = 0.0
-                _ox2, _oy2, _, _ = self.game.viewport_rect_for(player)
+                # 注意：分屏绘制是在 subsurface 局部坐标系里，不能再加全屏 ox
                 _sc2._draw_aim_preview(self.screen, _sk2, scale, cam_x=cam_x, cam_y=cam_y,
-                                      player=player, ox=_ox2, oy=_oy2)
+                                      player=player)
             _tc2 = _g.p2_controls.get("throwable_caster")
             if _tc2 is not None and getattr(_tc2, "is_aiming", False):
                 try:
                     _tc2.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, player)
                 except Exception:
                     pass
-                _ox2, _oy2, _, _ = self.game.viewport_rect_for(player)
-                self._draw_throwable_preview(_tc2, scale, cam_x=cam_x, cam_y=cam_y, ox=_ox2, oy=_oy2)
-        elif not _is_p2:
+                self._draw_throwable_preview(_tc2, scale, cam_x=cam_x, cam_y=cam_y)
+        elif _is_p1:
             # v2.5.8 确保只有 P1 的预瞄在此绘制（P2 的预瞄由 aim_owner="P2" 视口负责）
             if _g.config.control_mode == ControlMode.KEYBOARD and _g.skill_caster.is_aiming:
                 try:
                     _g.skill_caster.aim_radius = _g.skill_effect_radius(_g.selected_skill, player)
                 except Exception:
                     pass
-                _ox2, _oy2, _, _ = self.game.viewport_rect_for(player)
                 _g.skill_caster._draw_aim_preview(self.screen, _g.selected_skill, scale,
-                                                  cam_x=cam_x, cam_y=cam_y,
-                                                  player=player, ox=_ox2, oy=_oy2)
+                                                  cam_x=cam_x, cam_y=cam_y, player=player)
             # ========== 投掷物瞄准预览（键鼠长按Q/触控长按投掷均显示） ==========
             if hasattr(_g, 'throwable_caster') and _g.throwable_caster and _g.throwable_caster.is_aiming:
                 try:
                     _g.throwable_caster.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, player)
                 except Exception:
                     pass
-                _ox2, _oy2, _, _ = self.game.viewport_rect_for(player)
-                self._draw_throwable_preview(_g.throwable_caster, scale, cam_x=cam_x, cam_y=cam_y, ox=_ox2, oy=_oy2)
+                self._draw_throwable_preview(_g.throwable_caster, scale, cam_x=cam_x, cam_y=cam_y)
             
         # =========【v2.0.11 成就/图鉴解锁 toast：徽章式 + 滑入 + 粒子光效】========
         scale = self.game.scale
@@ -2559,10 +2586,32 @@ class PlayMixin:
             r = int(zone["radius"] * scale)
             # 半透明灰色烟雾
             smoke = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
-            alpha = min(160, int(100 + zone["timer"] * 3))
+            # v2.9.34：烟雾内实体不渲染，烟体本身加浓以遮住地面
+            alpha = min(225, int(150 + zone["timer"] * 5))
             pygame.draw.circle(smoke, (150, 150, 150, alpha), (r, r), r)
             pygame.draw.circle(smoke, (180, 180, 180, alpha // 2), (r, r), int(r * 0.6))
             self.screen.blit(smoke, (sx - r, sy - r))
+
+    def _draw_radiation_zones(self, cam_x, cam_y, scale):
+        """v2.9.34：核辐射区域——荧光绿地面 + 辐射三叶标记 + 边缘脉冲。"""
+        _zs = getattr(self.game, 'radiation_zones', None) or []
+        for z in _zs:
+            _sx = int((z["x"] - cam_x) * scale)
+            _sy = int((z["y"] - cam_y) * scale)
+            _r = max(4, int(z["radius"] * scale))
+            if _sx < -_r or _sy < -_r or _sx > self.screen.get_width() + _r or _sy > self.screen.get_height() + _r:
+                continue
+            _surf = pygame.Surface((_r * 2, _r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(_surf, (120, 220, 60, 42), (_r, _r), _r)
+            pygame.draw.circle(_surf, (170, 255, 90, 110), (_r, _r), _r, max(2, int(2 * scale)))
+            _cr = max(6, int(_r * 0.13))
+            pygame.draw.circle(_surf, (200, 255, 120, 200), (_r, _r), _cr)
+            for _k in range(3):
+                _a = -math.pi / 2 + _k * (2 * math.pi / 3)
+                pygame.draw.circle(_surf, (90, 200, 50, 210),
+                                   (int(_r + math.cos(_a) * _cr * 1.7),
+                                    int(_r + math.sin(_a) * _cr * 1.7)), max(3, _cr // 2))
+            self.screen.blit(_surf, (_sx - _r, _sy - _r))
 
     def _draw_airstrike_planes(self, cam_x, cam_y, scale):
         """绘制空袭飞机
@@ -2651,6 +2700,8 @@ class PlayMixin:
 
         import math as _math
         for turret in self.game.turrets:
+            if self.game.is_in_smoke(turret.x, turret.y):
+                continue
             tx = int((turret["x"] - cam_x) * scale)
             ty = int((turret["y"] - cam_y) * scale)
             timer_ratio = max(0, turret["timer"] / 10.0)
@@ -2912,6 +2963,9 @@ def draw_bullet_tracers(self, cam_x, cam_y, scale):
         for _p in _projs:
             try:
                 if not getattr(_p, 'tracer', False):
+                    continue
+                # v2.9.34：烟雾内的弹道同样不渲染
+                if _g.is_in_smoke(getattr(_p, 'x', 0), getattr(_p, 'y', 0)):
                     continue
                 _x1 = int((getattr(_p, 'x', 0) - cam_x) * scale)
                 _y1 = int((getattr(_p, 'y', 0) - cam_y) * scale)

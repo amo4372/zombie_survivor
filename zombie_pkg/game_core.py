@@ -2313,6 +2313,7 @@ class GameCore:
         self._update_enemy_throwables(dt)
         self._update_fire_zones(dt)
         self._update_smoke_zones(dt)
+        self._update_radiation_zones(dt)
         # 实时成就结算（节流0.5s，不等到游戏结束）
         self._ach_check_timer -= dt
         if self._ach_check_timer <= 0:

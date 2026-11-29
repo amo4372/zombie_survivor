@@ -673,6 +673,11 @@ class PlayingMixin:
                             pass
                         continue
                     _st.apply('freeze', duration=3.2, bridge=False)
+                # v2.9.34：冷罐区域同时提供减速（原烟雾弹的减速职责移到这里）
+                try:
+                    _p.buff_manager.add_buff(BuffType.SLOW, duration=3.0)
+                except Exception:
+                    pass
                 # 兼容旧链路（移速 / 冰块覆盖）
                 _p.frozen_timer = max(float(getattr(_p, 'frozen_timer', 0) or 0), 3.2)
         self.frost_zones = _zs
@@ -1843,6 +1848,12 @@ class PlayingMixin:
                 _pf = self._player_is_protected(_pp)
                 if _pf:
                     continue
+                # v2.9.34：烟雾内的玩家对僵尸"隐身"（丧尸失去目标）
+                try:
+                    if self.is_in_smoke(_pp.x, _pp.y):
+                        continue
+                except Exception:
+                    pass
                 _d = (enemy.x - _pp.x) ** 2 + (enemy.y - _pp.y) ** 2
                 # v2.5.4 低血玩家优先（狩猎残血）：血量越低权重越小 → 越优先成为目标
                 _hp_r = max(0.0, min(1.0, getattr(_pp, 'hp', 100) / max(1, getattr(_pp, 'max_hp', 100))))
@@ -1851,7 +1862,8 @@ class PlayingMixin:
                     _best_d = _score
                     target_x, target_y, target_obj = _pp.x, _pp.y, _pp
             if target_obj is None:
-                target_x, target_y, target_obj = self.player.x, self.player.y, self.player
+                # 全员都在烟雾里：僵尸原地失去目标，不再追击/攻击
+                continue
             try:
                 trigger_hook(HOOK_ENEMY_UPDATE, enemy, dt)
             except Exception:

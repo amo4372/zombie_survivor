@@ -315,10 +315,11 @@ class PlayerRegistryMixin:
     def _skill_circle_radius_for(self, player):
         """该玩家当前选中技能的"范围圈半径"（0 = 无圈）。"""
         try:
-            _sk = getattr(self, "selected_skill", None)
-            _i = self._slot_i(player) if hasattr(self, "_slot_i") else 0
-            if _i > 0:
-                _sk = getattr(self, self.SKILL_ATTRS[_i], None) or _sk
+            # v2.9.34：统一按「该玩家自己的槽位」取技能，避免 P2/P3 串用 P1 的圈
+            _sk = self.selected_skill_of(player) if hasattr(self, "selected_skill_of") else None
+            if _sk is None:
+                _i = self._slot_i(player) if hasattr(self, "_slot_i") else 0
+                _sk = getattr(self, self.SKILL_ATTRS[_i], None)
             if _sk is None:
                 return 0.0
             return float(self.skill_effect_radius(_sk, player) or 0.0)
@@ -392,6 +393,8 @@ class PlayerRegistryMixin:
             if not _aiming:
                 try:
                     cam._zoom_anchor = None
+                    cam._aim_anchor = None
+                    cam._zoom_min = 0.30
                 except Exception:
                     pass
                 _target = _base
@@ -401,9 +404,8 @@ class PlayerRegistryMixin:
                 if _want <= 0 and _aim_r <= 0:
                     _target = _base
                 else:
-                    # v2.9.33：视野必须完整装下「目标中心 + 半径」。
-                    # 旧版用 scaled_width（全屏）计算 split 视口，P2 只按左半屏
-                    # 宽高算 → 圈必然溢出；现在用**该视口自身**的世界像素尺寸。
+                    # v2.9.34：瞄准期间摄像机**完全静止**，只按「技能最大范围」算一次缩放，
+                    # 不再跟随玩家/手指逐帧移动（旧版就是圈到处乱飞的根因）。
                     try:
                         _vw = float(getattr(cam, "width", 0) or 0) * float(getattr(self, "scale", 1.0) or 1.0)
                         _vh = float(getattr(cam, "height", 0) or 0) * float(getattr(self, "scale", 1.0) or 1.0)
@@ -412,26 +414,47 @@ class PlayerRegistryMixin:
                         _vh = float(getattr(self, "scaled_height", 720) or 720)
                     if _vw <= 0 or _vh <= 0:
                         _vw, _vh = 1280.0, 720.0
-                    _margin = 36.0
-                    _need = float(_want + _aim_r)
-                    _z = (0.5 * min(_vw, _vh) - _margin) / max(1.0, _need)
-                    # 允许缩到 0.30（与 camera_view / compute_zoom_cam 的钳制一致）
-                    _target = max(0.30, min(_base, _z))
-                # 拉远时的观察锚点：玩家与目标圈中心的中点（而非死盯玩家）
-                try:
-                    if _skill_d > 0 and _casting:
-                        _ang = float(getattr(_caster, "angle", 0.0) or 0.0)
-                        _tx = float(getattr(player, "x", 0.0)) + math.cos(_ang) * _skill_d
-                        _ty = float(getattr(player, "y", 0.0)) + math.sin(_ang) * _skill_d
-                        cam._zoom_anchor = ((float(getattr(player, "x", 0.0)) + _tx) / 2.0,
-                                            (float(getattr(player, "y", 0.0)) + _ty) / 2.0)
+                    # 本视口对应的技能类型（P1/P2 各自独立）
+                    try:
+                        _sel = self.selected_skill_of(player) if hasattr(self, "selected_skill_of") \
+                            else getattr(self, "selected_skill", None)
+                    except Exception:
+                        _sel = None
+                    from config import SkillType as _ST
+                    # 制导导弹（空袭）是全图技能：直接按地图尺寸算，锚点固定地图中心
+                    _mapwide = (_sel == _ST.AIRSTRIKE)
+                    _b = getattr(getattr(self, "world", None), "bounds", None)
+                    if not _b:
+                        _b = (0.0, 12000.0)
+                    _lo, _hi = float(_b[0]), float(_b[1])
+                    _map_sz = max(1.0, _hi - _lo)
+                    # 摄像机锚点只在瞄准开始时固定一次，之后绝不移动
+                    if getattr(cam, "_aim_anchor", None) is None:
+                        if _mapwide:
+                            cam._aim_anchor = ((_lo + _hi) / 2.0, (_lo + _hi) / 2.0)
+                            cam._zoom_min = 0.02
+                        else:
+                            cam._aim_anchor = (float(getattr(player, "x", 0.0)),
+                                               float(getattr(player, "y", 0.0)))
+                            cam._zoom_min = 0.30
+                    cam._zoom_anchor = cam._aim_anchor
+                    if _mapwide:
+                        # 全图视野：整个地图刚好装进视口（并留边）
+                        _target = min(_vw, _vh) * 0.94 / _map_sz
+                        _target = max(float(getattr(cam, "_zoom_min", 0.02) or 0.02),
+                                      min(_base, _target))
                     else:
-                        cam._zoom_anchor = None
-                except Exception:
-                    cam._zoom_anchor = None
+                        _margin = 36.0
+                        _need = float(_want + _aim_r)
+                        _z = (0.5 * min(_vw, _vh) - _margin) / max(1.0, _need)
+                        _target = max(0.30, min(_base, _z))
             _cur = float(getattr(cam, "zoom", 1.0) or 1.0)
-            _k = 1.0 - pow(0.0001, max(0.0, float(dt)))
-            cam.zoom = _cur + (_target - _cur) * _k
+            if _aiming:
+                # 瞄准帧：缩放立即到位，画面不再随时间漂移
+                cam.zoom = _target
+            else:
+                _k = 1.0 - pow(0.0001, max(0.0, float(dt)))
+                cam.zoom = _cur + (_target - _cur) * _k
             # 回弹末端直接吸附，杜绝"差一点点永远回不到 1.0"
             if abs(cam.zoom - _base) < 0.004:
                 cam.zoom = _base

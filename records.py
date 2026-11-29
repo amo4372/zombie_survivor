@@ -183,6 +183,12 @@ class GameRecords:
                     "detail": '累计承受20万点伤害。挨打也是生存的一部分——格挡、护甲与减伤词条能让你站得更久。'},
                 "wang_slayer": {"unlocked": False, "desc": "击败王某（Boss）", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 0,
                     "detail": '击败王某（Boss）。这位既持枪又挥舞死神镰刀的强敌，需要你同时应对远程火力与近战刀锋。'},
+                "falsegod_witness": {"unlocked": False, "desc": "见证伪神降临", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 0,
+                    "detail": '见证伪神降临。时间与空间的主宰带着四位使徒走入战场，这一眼足以写进幸存者的噩梦。'},
+                "falsegod_slayer": {"unlocked": False, "desc": "击败伪神", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 2.0,
+                    "detail": '击败伪神。先斩断四位使徒的锚，再在绿圈与红圈之间求生，最后把子弹送进神的伤口。'},
+                "apostle_hunter": {"unlocked": False, "desc": "单局击杀4位伪神使徒", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 1.0,
+                    "detail": '单局击杀4位伪神使徒。每一次处决读条都是一次考试，逃出去，然后回头把它打碎。'},
                 "map_complete": {"unlocked": False, "desc": "通关全部故事地图", "date": None, "group":"剧情", "hidden":False, "coef_threshold": 0,
                     "detail": '通关全部故事地图。从学校到核电站，五张大地图、五段故事，等你一路走完。'},
                 "coin_rich": {"unlocked": False, "desc": "累计获得1000金币", "date": None, "group":"财富", "hidden":False, "coef_threshold": 0,
@@ -425,6 +431,7 @@ class GameRecords:
             # 已解锁直接返回满进度
             targets = {
                 "first_blood": 1, "zombie_slayer": 100, "zombie_hunter": 1000,
+                "falsegod_witness": 1, "falsegod_slayer": 1, "apostle_hunter": 4,
                 "zombie_destroyer": 10000, "boss_slayer": 10, "dragon_hunter": 5,
                 "xiang_hunter": 5, "centurion": 100, "crit_master": 500,
                 "damage_deal_500k": 500000, "gunner": 10000, "tough_guy": 200000,
@@ -452,6 +459,9 @@ class GameRecords:
             "boss_slayer": (_kbt.get("boss_long", 0) + _kbt.get("boss_xiang", 0), 10),
             "dragon_hunter": (_kbt.get("boss_long", 0), 5),
             "xiang_hunter": (_kbt.get("boss_xiang", 0), 5),
+            "falsegod_witness": (1 if _kbt.get("boss_falsegod", 0) or _kbt.get("apostle_falsegod", 0) else 0, 1),
+            "falsegod_slayer": (_kbt.get("boss_falsegod", 0), 1),
+            "apostle_hunter": (_kbt.get("apostle_falsegod", 0), 4),
             "crit_master": (d.get("total_critical_hits", 0), 500),
             "damage_deal_500k": (d.get("total_damage_dealt", 0), 500000),
             "gunner": (d.get("total_shots_fired", 0), 10000),
@@ -696,6 +706,12 @@ class GameRecords:
             unlock("dragon_hunter")
         if _kbt.get("boss_xiang", 0) >= 5:
             unlock("xiang_hunter")
+        # v2.9.34 伪神体系
+        if _kbt.get("boss_falsegod", 0) >= 1:
+            unlock("falsegod_witness")
+            unlock("falsegod_slayer")
+        if _kbt.get("apostle_falsegod", 0) >= 4:
+            unlock("apostle_hunter")
         # v2.5.2 地狱难度成就（本局 difficulty 来自 session data）
         _hell_game = (d.get("difficulty") == "地狱")
         if _hell_game:

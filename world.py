@@ -1259,6 +1259,7 @@ class HordeManager:
         random.shuffle(self.boss_queue)
         # v2.9.33：伪神永远是最后的 Boss（最强，不参与随机序）
         self.boss_queue.append(EnemyType.BOSS_FALSEGOD)
+        self.falsegod_spawned = False
 
         # 故事/限时模式：确保至少刷一个Boss且其中一个爆疫苗
         self.story_boss_guaranteed = game_mode in (GameMode.STORY, GameMode.TIMED)
@@ -1432,6 +1433,19 @@ class HordeManager:
         if self.horde_active and not self.boss_spawned_this_horde:
             if self.horde_count >= 2 and self.boss_queue:
                 self.boss_spawned_this_horde = True
+                # v2.9.34：第 4 次尸潮起保底让伪神登场（否则排在队尾要等太久）
+                if (not getattr(self, "falsegod_spawned", False)
+                        and self.horde_count >= 4
+                        and EnemyType.BOSS_FALSEGOD in self.boss_queue):
+                    try:
+                        self.boss_queue.remove(EnemyType.BOSS_FALSEGOD)
+                    except ValueError:
+                        pass
+                    self.falsegod_spawned = True
+                    _dv = bool(self.story_boss_guaranteed and not self.vaccine_boss_spawned)
+                    if _dv:
+                        self.vaccine_boss_spawned = True
+                    return (EnemyType.BOSS_FALSEGOD, _dv)
                 btype = self._select_boss_type()
                 if btype is not None:
                     return btype
@@ -1504,6 +1518,8 @@ class HordeManager:
         if not self.boss_queue:
             return None
         boss_type = self.boss_queue.pop(0)
+        if boss_type == EnemyType.BOSS_FALSEGOD:
+            self.falsegod_spawned = True
 
         # 标记疫苗Boss：故事/限时模式第一个Boss必爆疫苗
         if self.story_boss_guaranteed and not self.vaccine_boss_spawned:

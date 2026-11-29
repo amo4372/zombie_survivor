@@ -57,6 +57,7 @@ class BuffType(Enum):
     FEAR = "fear"                     # 恐惧（无法攻击+随机移动）
     CURSE = "curse"                   # 诅咒（受伤+50%+治疗-50%）
     MARK = "mark"                     # 标记（受到暴击伤害+100%）
+    RADIATION = "radiation"           # 核辐射（持续掉血，对僵尸/玩家都生效）
 
 
 # Buff 预设配置
@@ -201,6 +202,14 @@ BUFF_CONFIGS = {
         "fx_particle": (80, 20, 120), "fx_rate": 0.2, "fx_count": 2, "fx_size": (4, 8),
         "fx_mode": "attached", "fx_attached_lift": True, "aura_color": (80, 20, 120), "dark_aura": True,
     },
+    BuffType.RADIATION: {
+        "name": "核辐射", "icon": "[RAD]", "color": (150, 240, 90), "is_debuff": True,
+        "desc": "每 0.6 秒流失 8 点生命，受到伤害+15%",
+        "tick_interval": 0.6, "tick_damage": 8, "damage_taken_mult": 1.15,
+        "fx_particle": (150, 240, 90), "fx_rate": 0.12, "fx_count": 3, "fx_size": (4, 9),
+        "fx_mode": "attached", "fx_attached_lift": True,
+        "screen_tint": (120, 200, 60, 18), "aura_color": (150, 240, 90),
+    },
     BuffType.MARK: {
         "name": "标记", "icon": "[TGT]", "color": RED, "is_debuff": True,
         "desc": "受到暴击伤害+100%",
@@ -314,6 +323,7 @@ class BuffManager:
             "poison": "poison",
             "bleed": "bleed",
             "corrosion": "corrosion",
+            "radiation": "radiation",
             "freeze": "freeze",
         }
         for btype, buff in self.buffs.items():
