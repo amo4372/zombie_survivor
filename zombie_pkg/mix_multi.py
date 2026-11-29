@@ -540,6 +540,11 @@ class MultiplayerMixin:
                         p2.damage_mult * p2.buff_manager.get_damage_mult() * p2.damage_multiplier,
                         p2.speed_mult, player=p2)
                     self.projectiles.extend(projs)
+                    # v2.9.36：P2 近战武器没有投射物，weapon.fire 只置
+                    # melee_attack_triggered；旧版这里从不消费 → P2 拿刀完全打不到人。
+                    if getattr(weapon, "melee_attack_triggered", False):
+                        weapon.melee_attack_triggered = False
+                        self._p2_melee_strike(p2, weapon, _p2_angle)
                     # v2.9.15：本次射击已消费收敛散布，立刻清空避免影响下一发
                     if _p2_fire_angle is not None:
                         p2._fire_spread = None

@@ -473,6 +473,127 @@ class CombatMixin:
         except Exception:
             pass
 
+    def _p2_melee_strike(self, player, weapon, angle):
+        """v2.9.36：P2 近战即时挥砍。
+
+        旧版 P2 只调用 weapon.fire()，近战武器只置 melee_attack_triggered 并
+        返回空投射物列表，而 P2 分支从不消费该标记 → 拿刀/球棒/镰刀完全没伤害。
+        P1 的挥砍状态是全局单例（self.player），P2 直接复用会抢 P1 的攻击，
+        所以这里为 P2 做独立的一次性扇形结算 + 剑气视觉。
+        """
+        try:
+            if player is None or weapon is None:
+                return
+            _range = float(getattr(weapon, "range", 60) or 60)
+            try:
+                _st = getattr(player, "skill_tree", None)
+                _rs = _st.get_skill(SkillType.MELEE_RANGE) if _st else None
+                if _rs and _rs.current_level > 0:
+                    _range *= (1.0 + _rs.current_level * 0.15)
+            except Exception:
+                pass
+            _base = float(getattr(weapon, "melee_attack_damage", None)
+                          or getattr(weapon, "damage", 30) or 30)
+            try:
+                _base *= (player.damage_mult * player.damage_boost_mult
+                          * player.buff_manager.get_damage_mult()
+                          * player.damage_multiplier)
+            except Exception:
+                pass
+            _base *= (1.0 + float(getattr(player, "char_melee_dmg", 0.0) or 0.0))
+            try:
+                _st = getattr(player, "skill_tree", None)
+                _md = _st.get_skill(SkillType.MELEE_DAMAGE) if _st else None
+                if _md and _md.current_level > 0:
+                    _base *= (1.0 + _md.current_level * 0.25)
+                _bs = _st.get_skill(SkillType.BERSERKER) if _st else None
+                if _bs and _bs.current_level > 0:
+                    _hp_r = player.hp / max(1, player.max_hp)
+                    if _hp_r < 0.5:
+                        _bonus = _bs.current_level * 0.3
+                        if _bs.current_level >= 3 and _hp_r < 0.2:
+                            _bonus += 0.5
+                        _base *= (1.0 + _bonus)
+                _cs = _st.get_skill(SkillType.COMBO_MASTER) if _st else None
+                if _cs and _cs.current_level > 0:
+                    _layers = min(getattr(self, "melee_combo_count", 0),
+                                  [0, 5, 8, 10][_cs.current_level])
+                    _base *= (1.0 + _layers * [0, 0.05, 0.08, 0.10][_cs.current_level])
+            except Exception:
+                pass
+            _arc = math.pi * 0.8
+            _hit = 0
+            for enemy in list(getattr(self, "enemies", []) or []):
+                if enemy is None or not getattr(enemy, "alive", True):
+                    continue
+                _dx, _dy = enemy.x - player.x, enemy.y - player.y
+                _dist = math.hypot(_dx, _dy)
+                if _dist > _range + float(getattr(enemy, "size", 16) or 16):
+                    continue
+                _ea = math.atan2(_dy, _dx)
+                if abs(((_ea - angle + math.pi) % (math.pi * 2)) - math.pi) > _arc / 2:
+                    continue
+                _dmg = _base
+                if getattr(weapon, "weapon_type", None) == WeaponType.KNIFE:
+                    if random.random() < float(getattr(weapon, "crit_chance", 0.3) or 0.3):
+                        _dmg *= 2.0
+                        self.damage_numbers.append(DamageNumber(enemy.x, enemy.y - 20, int(_dmg), is_crit=True))
+                if getattr(weapon, "weapon_type", None) == WeaponType.BAT:
+                    _kb = float(getattr(weapon, "knockback", 15) or 15)
+                    enemy.x += math.cos(angle) * _kb
+                    enemy.y += math.sin(angle) * _kb
+                enemy._last_hit_team = getattr(player, "team_id", 0)
+                enemy._last_hit_player = player
+                enemy.take_damage(_dmg)
+                self.damage_numbers.append(DamageNumber(enemy.x, enemy.y, int(_dmg)))
+                self.particles.spawn(enemy.x, enemy.y, getattr(enemy, "color", (120, 120, 120)),
+                                     8, size_range=(3, 6), velocity_range=(-50, 50),
+                                     lifetime_range=(0.3, 0.6))
+                _hit += 1
+                if not enemy.alive:
+                    self._on_enemy_death(enemy)
+            # PvP：P2 的近战同样能砍到非队友玩家
+            if getattr(self.config, "pvp_enabled", False):
+                for _pp in self._all_players():
+                    if _pp is player or not getattr(_pp, "alive", True) or getattr(_pp, "downed", False):
+                        continue
+                    if getattr(_pp, "team_id", 1) == getattr(player, "team_id", 0):
+                        continue
+                    _dx, _dy = _pp.x - player.x, _pp.y - player.y
+                    _dist = math.hypot(_dx, _dy)
+                    if _dist > _range + 20:
+                        continue
+                    _ea = math.atan2(_dy, _dx)
+                    if abs(((_ea - angle + math.pi) % (math.pi * 2)) - math.pi) > _arc / 2:
+                        continue
+                    _pp.take_damage(_base, damage_type="melee", attack_x=player.x,
+                                    attack_y=player.y, source="player")
+                    self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, int(_base), color=RED))
+                    _hit += 1
+            # 吸血斩
+            try:
+                _st = getattr(player, "skill_tree", None)
+                _ls = _st.get_skill(SkillType.MELEE_LIFESTEAL) if _st else None
+                if _hit > 0 and _ls and _ls.current_level > 0:
+                    player.hp = min(player.max_hp, player.hp + _base * _ls.current_level * 0.1)
+            except Exception:
+                pass
+            # 与 P1 相同的剑气视觉（owner=P2）
+            try:
+                if getattr(self, "melee_fx", None) is None:
+                    from combat_pkg import MeleeFxSystem
+                    self.melee_fx = MeleeFxSystem(self)
+                self.melee_combo_count = getattr(self, "melee_combo_count", 0) + 1
+                self.melee_fx.spawn_slash(player.x, player.y, angle, _range,
+                                          weapon, combo=self.melee_combo_count, owner=player)
+            except Exception:
+                pass
+        except Exception:
+            try:
+                logger.log_exception(sys.exc_info()[1])
+            except Exception:
+                pass
+
     def _update_melee_attack(self, dt):
         """更新近战攻击，进行伤害判定"""
         if not self.melee_attack_active:

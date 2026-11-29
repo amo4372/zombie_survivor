@@ -1647,8 +1647,25 @@ class Enemy:
             screen.blit(img, (px - s, py - s))
         else:
             # 绘制身体（几何占位）
+            # v2.9.36：颜色/透明度强制归一化。Android pygame 2.5.0 对
+            # list/Color/超范围通道的 4 元组颜色会直接报 invalid color，
+            # 不能依赖 (*color[:3], alpha) 的隐式类型。
+            try:
+                _seq = list(color)
+                _rgb = tuple(max(0, min(255, int(round(float(_v))))) for _v in _seq[:3])
+                if len(_rgb) != 3:
+                    raise ValueError("bad color length")
+            except Exception:
+                try:
+                    _c = pygame.Color(color)
+                    _rgb = (int(_c.r), int(_c.g), int(_c.b))
+                except Exception:
+                    _rgb = (120, 120, 120)
+            _alpha = max(0, min(255, int(round(float(alpha)))))
             body_surf = pygame.Surface((s * 2, s * 2), pygame.SRCALPHA)
-            pygame.draw.circle(body_surf, (*color[:3], alpha), (s, s), s)
+            pygame.draw.circle(body_surf, _rgb, (s, s), s)
+            if _alpha < 255:
+                body_surf.set_alpha(_alpha)
             screen.blit(body_surf, (px - s, py - s))
 
             # 眼睛

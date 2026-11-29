@@ -89,7 +89,9 @@ print("== #129 单人争分夺秒加时效果 ==")
 check("单人 HUD TIMED 加时反馈", "race_last_gain" in src_dp and "race_gain_timer" in src_dp and "TIMED" in src_dp)
 
 print("== #130 争分夺秒得分归属 ==")
-check("击杀归属玩家 3 处设置", src_mp.count("enemy._last_hit_player =") == 2 and src_mc.count("enemy._last_hit_player =") == 1)
+check("击杀归属玩家设置", src_mp.count("enemy._last_hit_player =") == 2
+      and src_mc.count("enemy._last_hit_player =") >= 1
+      and "enemy._last_hit_player = player" in src_mc)
 check("得分计入击杀者", "_kp = getattr(enemy, '_last_hit_player', None) or self.player" in src_me)
 
 print("== #131 新增成就+触发 ==")
