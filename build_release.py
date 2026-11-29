@@ -51,6 +51,7 @@ ESSENTIAL_DIRS = [
     "ui_pkg",          # v2.0.11：UI 组件包（由 ui.py 拆分）
     "entities_pkg",    # v2.0.11：实体包（由 entities.py 拆分）
     "ai_pkg",          # v2.2.4：无训练硬编程 AI 抽象模块（决策树僵尸 AI）
+    "combat_pkg",      # v2.9.34：战斗/伤害/近战特效包（combat_pkg 顶层 shim 依赖）
     "scenes",          # v2.9.0：场景模块化（信息页，分阶段开局依赖）
     # 注意：rl/ 不进 ESSENTIAL_DIRS —— 训练工具不公开，只白名单打包
     # 地图 .zmap + map_format.py（游戏端依赖）+ ONNX 模型（create_zip 单独追加）
@@ -189,7 +190,7 @@ def add_pkg_compat(files_to_pack):
     compat_tmp = tempfile.NamedTemporaryFile('wb', suffix='.zip', delete=False)
     compat_tmp.close()
     with zipfile.ZipFile(compat_tmp.name, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for d in ("zombie_pkg", "renderer_pkg", "ui_pkg", "entities_pkg", "ai_pkg"):
+        for d in ("zombie_pkg", "renderer_pkg", "ui_pkg", "entities_pkg", "ai_pkg", "combat_pkg"):
             dpath = os.path.join(PROJECT_DIR, d)
             if not os.path.isdir(dpath):
                 continue
@@ -200,6 +201,10 @@ def add_pkg_compat(files_to_pack):
                     rel = os.path.relpath(full, PROJECT_DIR)
                     if not should_exclude(rel):
                         zf.write(full, rel)
+    # v2.9.34：源目录里若已存在旧的 assets/_pkg_compat.zip，先剔除同路径，
+    # 否则同一个 zip 内会出现两条同名条目，解压时弹覆盖提示/自动化直接失败。
+    files_to_pack = [(src, rel) for (src, rel) in files_to_pack
+                     if rel.replace(os.sep, '/') != "assets/_pkg_compat.zip"]
     files_to_pack.append((compat_tmp.name, "assets/_pkg_compat.zip"))
     print(f"  [兼容] assets/_pkg_compat.zip（包结构自愈包，供旧版平铺更新器升级）")
     return files_to_pack
