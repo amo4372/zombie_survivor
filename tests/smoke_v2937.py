@@ -46,6 +46,24 @@ check(abs(_god.x - _home[0]) < 0.01 and abs(_god.y - _home[1]) < 0.01,
 _aps = _st["apostles"]
 check(all(getattr(a, "speed", 0) > 0 for a in _aps), "4 个使徒仍保有移速")
 
+print("[1b] 王车易位允许伪神位移")
+from zombie_pkg.mix_falsegod import _update_castling
+_ap_old = [(id(a), float(a.x), float(a.y)) for a in _aps]
+_god_old = (float(_god.x), float(_god.y))
+_st["castling_t"] = 0.0
+_update_castling(_g, _st, _god, _aps, 0.0)
+check(any(abs(_god.x - x) < 0.01 and abs(_god.y - y) < 0.01 for _, x, y in _ap_old),
+      "易位后伪神移动到某个使徒原位置")
+check(any(abs(a.x - _god_old[0]) < 0.01 and abs(a.y - _god_old[1]) < 0.01 for a in _aps),
+      "被选中的使徒移动到伪神原位置")
+check(_st.get("god_moved_by_skill") is True, "易位标记允许本帧位移")
+_new_home = (float(_god.x), float(_god.y))
+update_falsegod(_g, 1.0 / 60)
+check(abs(_god.x - _new_home[0]) < 0.01 and abs(_god.y - _new_home[1]) < 0.01,
+      "易位后伪神停留在新位置")
+check(abs(_st["god_home"][0] - _new_home[0]) < 0.01 and
+      abs(_st["god_home"][1] - _new_home[1]) < 0.01, "新位置登记为锚点")
+
 print("[2] 全局只允许 1 个使徒处决读条")
 for a in _aps:
     a._exe_cd = 0.0

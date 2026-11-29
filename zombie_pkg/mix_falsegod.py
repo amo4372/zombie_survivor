@@ -169,13 +169,18 @@ def update_falsegod(game, dt):
     _update_god_circles(game, st, god, apostles, players, dt)
     _update_outer_damage(game, st, players, dt)
     _update_fx(st, dt)
-    # v2.9.37：伪神本体不允许自主移动（王车易位/击退也只影响使徒）。
-    _home = st.get("god_home")
-    if _home is not None:
-        try:
-            god.x, god.y = float(_home[0]), float(_home[1])
-        except Exception:
-            pass
+    # v2.9.37/38：伪神不做自主移动，也不被击退带走；但「王车易位」是
+    # 允许的位移技能。本帧若发生过易位，就把新位置登记为锚点，否则拉回锚点。
+    if st.get("god_moved_by_skill"):
+        st["god_home"] = (float(god.x), float(god.y))
+        st["god_moved_by_skill"] = False
+    else:
+        _home = st.get("god_home")
+        if _home is not None:
+            try:
+                god.x, god.y = float(_home[0]), float(_home[1])
+            except Exception:
+                pass
 
 
 def _update_castling(game, st, god, apostles, dt):
@@ -184,8 +189,17 @@ def _update_castling(game, st, god, apostles, dt):
         return
     st["castling_t"] = GOD_CASTLING_CD + random.uniform(-1.5, 2.5)
     if not apostles:
-        # v2.9.37：伪神本体固定原地，没有使徒时只播放空间撕裂，不再位移。
+        # v2.9.38：王车易位是伪神唯一允许的位移；没有使徒时改为短距离空间撕裂。
+        ang = random.uniform(0, math.pi * 2)
+        nx, ny = god.x + math.cos(ang) * 520, god.y + math.sin(ang) * 520
+        try:
+            nx, ny = game.world.clamp_position(nx, ny, 40)
+        except Exception:
+            pass
         st["fx"].append({"kind": "rift", "x": god.x, "y": god.y, "t": 0.0})
+        god.x, god.y = nx, ny
+        st["god_moved_by_skill"] = True
+        st["fx"].append({"kind": "rift", "x": nx, "y": ny, "t": 0.0})
         return
     # 王车易位：伪神 ↔ 随机使徒
     a = random.choice(apostles)
@@ -193,6 +207,7 @@ def _update_castling(game, st, god, apostles, dt):
     st["fx"].append({"kind": "castling", "x": gx, "y": gy, "t": 0.0})
     god.x, god.y = a.x, a.y
     a.x, a.y = gx, gy
+    st["god_moved_by_skill"] = True
     st["fx"].append({"kind": "castling", "x": god.x, "y": god.y, "t": 0.0})
     try:
         game.replay_event("boss", "王车易位", god.x, god.y, 0, tag="castling")
