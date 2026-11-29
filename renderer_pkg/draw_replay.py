@@ -372,9 +372,13 @@ class ReplayRenderMixin:
         # v2.9.34：回放里烟雾同样遮住实体（与实机一致）
         _smoke_now = []
         try:
-            for _z in (_extra.get('zones') or []):
-                if len(_z) >= 4 and str(_z[3]) == 'smoke_zones':
-                    _smoke_now.append((float(_z[0]), float(_z[1]), float(_z[2])))
+            # v2.9.38：这里的循环变量绝不能叫 _z —— 外层 _z 是缩放系数，
+            # 一旦被覆盖成 zones 的 list/tuple，下面 w2s 的
+            # `(_to_f(wx) - _camx) * _z` 就会报
+            # TypeError: can't multiply sequence by non-int of type 'float'。
+            for _zz in (_extra.get('zones') or []):
+                if len(_zz) >= 4 and str(_zz[3]) == 'smoke_zones':
+                    _smoke_now.append((float(_zz[0]), float(_zz[1]), float(_zz[2])))
         except Exception:
             _smoke_now = []
 
