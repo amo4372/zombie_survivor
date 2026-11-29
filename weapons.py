@@ -747,6 +747,8 @@ class Weapon:
             proj.beam_dps = float(getattr(self, "beam_dps", 0) or 0)
             # v2.5.5 单发特高伤武器（AWM/轨道炮）标志：PvP 互伤不作衰减反而加强
             proj.pvp_no_atten = bool(getattr(self, "pvp_no_atten", False))
+            # v2.9.32：武器命中玩家附加 debuff（各类武器有各自的"打人状态"）
+            proj.player_buff = _weapon_player_buff(self, player)
             projectiles.append(proj)
         return projectiles
 
@@ -958,3 +960,40 @@ def render_weapon_icon(weapon_type):
     # 枪口/配色点缀
     pygame.draw.rect(surf, cfg["accent"], (cx + 34, cy - 3, 7, 6))
     return surf
+
+
+def _weapon_player_buff(weapon, player=None):
+    """v2.9.32：武器命中玩家时施加的 debuff（名称, 持续秒）。
+
+    按武器特性划分：
+      火焰/燃烧弹 → 燃烧；冰霜 → 冻结；剧毒 → 中毒；AWM 蓄力狙 → 标记；
+      轨道炮/等离子 → 腐蚀；霰弹 → 流血；连锁 → 眩晕。
+    """
+    try:
+        _n = str(getattr(weapon, "name", "") or "")
+        _attrs = ""
+        for _a in ("is_flame", "is_plasma", "is_chain", "is_rail", "is_frost",
+                    "is_poison", "hold_charge"):
+            if getattr(weapon, _a, False):
+                _attrs += _a + "|"
+        _pellets = int(getattr(weapon, "pellets", 1) or 1)
+        if (getattr(weapon, "is_flame", False) or ("火焰" in _n) or ("燃烧" in _n)
+                or float(getattr(weapon, "burn_duration", 0) or 0) > 0):
+            return ("burn", 3.0)
+        if getattr(weapon, "is_frost", False) or ("冰" in _n) or ("霜" in _n):
+            return ("freeze", 1.2)
+        if getattr(weapon, "is_poison", False) or ("毒" in _n):
+            return ("poison", 4.0)
+        if "轨道" in _n or getattr(weapon, "is_plasma", False) or getattr(weapon, "is_rail", False):
+            return ("corrosion", 3.0)
+        if getattr(weapon, "is_chain", False):
+            return ("stun", 0.7)
+        if "AWM" in _n.upper() or getattr(weapon, "hold_charge", False):
+            return ("mark", 2.5)
+        if _pellets >= 4 or ("霰弹" in _n) or ("散弹" in _n) or ("喷子" in _n):
+            return ("bleed", 3.0)
+        if float(getattr(weapon, "slow_duration", 0) or 0) > 0:
+            return ("slow", float(getattr(weapon, "slow_duration", 2.0) or 2.0))
+        return None
+    except Exception:
+        return None

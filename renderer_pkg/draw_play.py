@@ -537,6 +537,11 @@ class PlayMixin:
         _w = getattr(self.game, 'world', None)
         if _w is not None:
             _w.draw(self.screen, cam_x, cam_y, scale, self.game.assets)
+        # v2.9.32：制导导弹/核弹的爆炸表现（大火球 + 冲击波 + 蘑菇云）
+        try:
+            draw_blast_fx(self.screen, self.game, cam_x, cam_y, scale)
+        except Exception:
+            pass
 
         # 绘制可拾取文本资料
         for text_item in self.game.text_items:
@@ -1207,20 +1212,8 @@ class PlayMixin:
                 is_multiplayer=bool(_light_players),
             )
 
-        # v2.9.21 视野遮罩：低分辨率(1/3) Surface + 每 3 帧重算 48 条射线，
-        # 世界层之后、HUD 之前绘制，UI 不受暗化。分屏暂不启用（避免串屏）。
-        try:
-            if not self.game.is_multiplayer_active():
-                _v = getattr(self.game, 'vision', None)
-                if _v is None:
-                    from zombie_pkg.vision import VisionSystem
-                    _v = VisionSystem()
-                    self.game.vision = _v
-                _v.enabled = bool(getattr(self.game.config, 'vision_enabled', True))
-                _v.update(self.game, player, camera, scale, cam_x, cam_y)
-                _v.draw(self.screen)
-        except Exception:
-            pass
+        # v2.9.32：视野遮罩（射线/AO 遮罩）已**完全删除** —— 太多玩家反馈严重掉帧，
+        # 且与「减伤/躲藏」玩法无直接关系。世界层之后直接进 HUD。
 
         # v2.9.18 关键修复：zoom 拉远时上面把局部 scale 改成了
         # scale*zoom（用于世界绘制）。若继续用这个值画 HUD，按钮、摇杆、
@@ -1299,14 +1292,14 @@ class PlayMixin:
         if _is_p2 and _g.p2_controls:
             _sc2 = _g.p2_controls.get("skill_caster")
             if _sc2 is not None and getattr(_sc2, "is_aiming", False):
-                _sc2._draw_aim_preview(self.screen, _g.p2_selected_skill or SkillType.GRENADE, _g.scale)
+                _sc2._draw_aim_preview(self.screen, _g.p2_selected_skill or SkillType.GRENADE, scale, cam_x=cam_x, cam_y=cam_y, player=player)
             _tc2 = _g.p2_controls.get("throwable_caster")
             if _tc2 is not None and getattr(_tc2, "is_aiming", False):
                 self._draw_throwable_preview(_tc2, _g.scale)
         elif not _is_p2:
             # v2.5.8 确保只有 P1 的预瞄在此绘制（P2 的预瞄由 aim_owner="P2" 视口负责）
             if _g.config.control_mode == ControlMode.KEYBOARD and _g.skill_caster.is_aiming:
-                _g.skill_caster._draw_aim_preview(self.screen, _g.selected_skill, _g.scale)
+                _g.skill_caster._draw_aim_preview(self.screen, _g.selected_skill, scale, cam_x=cam_x, cam_y=cam_y, player=player)
             # ========== 投掷物瞄准预览（键鼠长按Q/触控长按投掷均显示） ==========
             if hasattr(_g, 'throwable_caster') and _g.throwable_caster and _g.throwable_caster.is_aiming:
                 self._draw_throwable_preview(_g.throwable_caster, _g.scale)
@@ -1382,9 +1375,31 @@ class PlayMixin:
 
         # Mod 钩子：自定义HUD渲染
         try:
-            # v2.9.31 小地图（右下角）
+            # v2.9.32 导弹全图播报（核弹特殊样式）
             try:
-                self._draw_minimap(self.game.player, self.game.scale)
+                _bc = getattr(self.game, "missile_broadcast", None)
+                if _bc and float(_bc.get("timer", 0)) > 0:
+                    _nu = bool(_bc.get("nuke"))
+                    _txt = self.game.font_large.render(_bc.get("text", "制导导弹来袭！"), True,
+                                                       (255, 230, 120) if _nu else (255, 150, 130))
+                    _bw = _txt.get_width() + int(48 * scale)
+                    _bh = _txt.get_height() + int(18 * scale)
+                    _bx = self.game.scaled_width // 2 - _bw // 2
+                    _by = int(64 * scale)
+                    _bs = pygame.Surface((_bw, _bh), pygame.SRCALPHA)
+                    _bs.fill((120, 10, 10, 210) if _nu else (50, 10, 10, 180))
+                    pygame.draw.rect(_bs, (255, 220, 120, 240) if _nu else (255, 90, 90, 200),
+                                     (0, 0, _bw, _bh), max(1, int(2 * scale)))
+                    self.screen.blit(_bs, (_bx, _by))
+                    self.screen.blit(_txt, _txt.get_rect(center=(_bx + _bw // 2, _by + _bh // 2)))
+            except Exception:
+                pass
+            # v2.9.32 小地图改为「地图按钮」：点击/按 M 打开全屏地图（玩家视口显示整张图）
+            try:
+                if getattr(self.game, "map_open", False):
+                    self._draw_map_overlay(self.game.player, self.game.scale)
+                    return
+                self._draw_map_button(self.game.player, self.game.scale)
             except Exception:
                 pass
             # v2.9.31 战术扫描情报：扫描窗口内把敌情贴在敌人头顶
@@ -1417,85 +1432,209 @@ class PlayMixin:
         except Exception:
             pass
 
-    def _draw_minimap(self, player, scale):
-        """v2.9.31 小地图：右下角缩略战场，含毒圈、队友、敌人红点。
-        敌人只在「扫描揭示半径」内显示（与扫描技能配合），不做全图透视。"""
+    def _draw_map_button(self, player, scale):
+        """v2.9.32：原小地图改为按钮（键控 M），点击后打开全屏地图。"""
+        try:
+            g = self.game
+            size = int(82 * scale)
+            pad = int(12 * scale)
+            ox = g.scaled_width - size - pad
+            oy = g.scaled_height - size - pad - int(88 * scale)
+            if size < 40 or ox < 0 or oy < 0:
+                return
+            g.map_btn_rect = pygame.Rect(ox, oy, size, size)
+            _hover = g.map_btn_rect.collidepoint(pygame.mouse.get_pos())
+            _surf = pygame.Surface((size, size), pygame.SRCALPHA)
+            pygame.draw.rect(_surf, (18, 22, 30, 225), (0, 0, size, size), border_radius=int(8 * scale))
+            pygame.draw.rect(_surf, (150, 180, 220, 235) if not _hover else (220, 235, 255, 255),
+                             (0, 0, size, size), max(1, int(2 * scale)), border_radius=int(8 * scale))
+            # 简易地图图标：网格 + 玩家点
+            _inset = int(size * 0.22)
+            _r = pygame.Rect(_inset, _inset, size - _inset * 2, size - _inset * 2)
+            pygame.draw.rect(_surf, (70, 85, 105, 230), _r, 1)
+            pygame.draw.line(_surf, (70, 85, 105, 230), (_r.centerx, _r.top), (_r.centerx, _r.bottom))
+            pygame.draw.line(_surf, (70, 85, 105, 230), (_r.left, _r.centery), (_r.right, _r.centery))
+            pygame.draw.circle(_surf, (250, 245, 210, 255), _r.center, max(2, int(3.2 * scale)))
+            _lbl = g.font_small.render("M", True, (200, 215, 235))
+            _surf.blit(_lbl, (size - _lbl.get_width() - int(5 * scale), int(3 * scale)))
+            self.screen.blit(_surf, (ox, oy))
+        except Exception:
+            pass
+
+    def _draw_map_overlay(self, player, scale):
+        """v2.9.32 全屏地图：当前视口显示完整地图。
+
+        - 退出按钮（右上 ✕）/ 缩放按钮（右下 + -），点击由 mix_input._update_map_input 处理
+        - 缩放以玩家为中心；zoom 1.0 = 整张图，3.0 = 放大三倍
+        - 只显示**扫描快照**里的僵尸/Boss（战术扫描才有的情报），玩家/队友/毒圈常显
+        """
         try:
             g = self.game
             sw = g.scaled_width
             sh = g.scaled_height
-            size = int(190 * scale)
-            pad = int(12 * scale)
-            ox = sw - size - pad
-            oy = sh - size - pad - int(96 * scale)
-            if size < 90 or ox < 0 or oy < 0:
-                return
             world = getattr(g, "world", None)
             _bounds = getattr(world, "bounds", None)
             if _bounds:
-                _lo, _hi = _bounds[0], _bounds[1]
-                bx0 = by0 = float(_lo)
-                bx1 = by1 = float(_hi)
+                bx0 = by0 = float(_bounds[0])
+                bx1 = by1 = float(_bounds[1])
             else:
-                _win = 2600.0
-                bx0, by0 = player.x - _win, player.y - _win
-                bx1, by1 = player.x + _win, player.y + _win
-            span = max(1.0, max(bx1 - bx0, by1 - by0))
+                bx0 = by0 = 0.0
+                bx1 = by1 = 14000.0
+            if bx1 - bx0 <= 1 or by1 - by0 <= 1:
+                bx1, by1 = bx0 + 14000.0, by0 + 14000.0
+
+            _dim = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            _dim.fill((4, 6, 10, 235))
+            self.screen.blit(_dim, (0, 0))
+
+            mar = int(18 * scale)
+            area = pygame.Rect(mar, mar, sw - mar * 2, sh - mar * 2)
+            pygame.draw.rect(self.screen, (12, 16, 24), area, border_radius=int(8 * scale))
+            pygame.draw.rect(self.screen, (110, 140, 175), area, max(1, int(2 * scale)), border_radius=int(8 * scale))
+
+            zoom = max(1.0, min(3.0, float(getattr(g, "map_zoom", 1.0) or 1.0)))
+            span_w = (bx1 - bx0) / zoom
+            span_h = (by1 - by0) / zoom
+            cx = min(max(player.x, bx0 + span_w / 2), bx1 - span_w / 2)
+            cy = min(max(player.y, by0 + span_h / 2), by1 - span_h / 2)
+            mx0, my0 = cx - span_w / 2, cy - span_h / 2
+
+            draw_area = area.inflate(-int(16 * scale), -int(16 * scale))
+            kx = draw_area.width / max(1.0, span_w)
+            ky = draw_area.height / max(1.0, span_h)
+            k = min(kx, ky)
+            offx = draw_area.centerx - (mx0 + span_w / 2) * k
+            offy = draw_area.centery - (my0 + span_h / 2) * k
 
             def m2s(wx, wy):
-                return (ox + int((wx - bx0) / span * size),
-                        oy + int((wy - by0) / span * size))
+                return (int(offx + wx * k), int(offy + wy * k))
 
-            surf = pygame.Surface((size, size), pygame.SRCALPHA)
-            surf.fill((10, 12, 18, 200))
+            # 网格
+            _step = 1000.0
+            _gs = pygame.Surface((draw_area.width, draw_area.height), pygame.SRCALPHA)
+            for _gx in range(int(mx0 // _step) * int(_step), int(mx0 + span_w) + 1, int(_step)):
+                _sx = int(offx + _gx * k) - draw_area.left
+                if 0 <= _sx < draw_area.width:
+                    pygame.draw.line(_gs, (55, 70, 90, 120), (_sx, 0), (_sx, draw_area.height))
+            for _gy in range(int(my0 // _step) * int(_step), int(my0 + span_h) + 1, int(_step)):
+                _sy = int(offy + _gy * k) - draw_area.top
+                if 0 <= _sy < draw_area.height:
+                    pygame.draw.line(_gs, (55, 70, 90, 120), (0, _sy), (draw_area.width, _sy))
+            self.screen.blit(_gs, draw_area.topleft)
+
+            # 障碍/掩体（抽样绘制，避免上千个矩形每帧全画）
+            _obs = getattr(world, "obstacles", []) or []
+            for _o in _obs[::2]:
+                try:
+                    if _o.get("dead"):
+                        continue
+                    _r = _o["rect"]
+                    _mat = world.material_of(_o) if hasattr(world, "material_of") else "solid"
+                    _c = {"solid": (92, 100, 115), "vehicle": (110, 95, 80),
+                          "thin": (130, 120, 90), "glass": (80, 120, 130),
+                          "hollow": (90, 110, 95), "foliage": (60, 100, 70)}.get(_mat, (90, 95, 105))
+                    _rr = pygame.Rect(m2s(_r.left, _r.top),
+                                      (max(1, int(_r.width * k)), max(1, int(_r.height * k)))
+                                      if k >= 0.5 else (1, 1))
+                    _rr.clamp_ip(draw_area)
+                    if draw_area.contains(_rr):
+                        pygame.draw.rect(self.screen, _c, _rr)
+                except Exception:
+                    continue
+
             # 毒圈
             z = getattr(g, "pvp_zone", None)
             if z:
                 _zx, _zy = m2s(z.get("cx", 0), z.get("cy", 0))
-                _zr = int(float(z.get("r", 0)) / span * size)
+                _zr = int(float(z.get("r", 0)) * k)
                 if _zr > 1:
-                    pygame.draw.circle(surf, (210, 60, 100, 110), (_zx, _zy),
-                                       _zr, max(1, int(2 * scale)))
-            # 队友（绿点）
-            _mates = []
-            for _idx in (1, 2, 3, 4):
+                    pygame.draw.circle(self.screen, (215, 60, 110), (_zx, _zy), _zr, max(1, int(2 * scale)))
+
+            # 队友（绿）/ 敌方玩家（红，均来自同步后的实体位置）
+            for _p in (g._all_players() if hasattr(g, "_all_players") else []):
                 try:
-                    _p = g._dev_player_entity(_idx)
-                except Exception:
-                    _p = None
-                if _p is not None:
-                    _mates.append(_p)
-            for _p in _mates:
-                if _p is player:
-                    continue
-                _px, _py = m2s(_p.x, _p.y)
-                if 0 <= _px < size and 0 <= _py < size:
-                    pygame.draw.circle(surf, (90, 230, 130, 230), (_px, _py), max(2, int(2 * scale)))
-            # 敌人（仅扫描范围内）
-            _scan_r = float(getattr(g, "scan_reveal_radius", 900.0) or 0.0)
-            for e in list(getattr(g, "enemies", []) or []):
-                try:
-                    if not getattr(e, "alive", False):
+                    if _p is None or _p is player:
                         continue
-                    if _scan_r > 0 and math.hypot(e.x - player.x, e.y - player.y) > _scan_r:
+                    if not getattr(_p, "alive", True):
                         continue
-                    _ex, _ey = m2s(e.x, e.y)
-                    if 0 <= _ex < size and 0 <= _ey < size:
-                        _c = (255, 70, 210, 240) if getattr(e, "is_boss", False) else (255, 95, 80, 235)
-                        pygame.draw.circle(surf, _c, (_ex, _ey), max(2, int(2 * scale)))
+                    _sx, _sy = m2s(_p.x, _p.y)
+                    _same = getattr(_p, "team_id", 0) == getattr(player, "team_id", 1)
+                    pygame.draw.circle(self.screen, (90, 230, 130) if _same else (255, 70, 70),
+                                       (_sx, _sy), max(3, int(3.4 * scale)))
                 except Exception:
                     continue
-            # 玩家（白色朝向三角）
-            _cxp, _cyp = m2s(player.x, player.y)
+
+            # 战术扫描快照：僵尸 / Boss 只画在地图上
+            for _m in list(getattr(g, "scan_mini_marks", []) or []):
+                try:
+                    _sx, _sy = m2s(_m[0], _m[1])
+                    _is_boss = bool(_m[2])
+                    _r = max(3, int((4.5 if _is_boss else 2.6) * scale))
+                    pygame.draw.circle(self.screen, (255, 70, 210) if _is_boss else (255, 110, 80),
+                                       (_sx, _sy), _r)
+                except Exception:
+                    continue
+
+            # 玩家自己（白色朝向三角）
+            _px, _py = m2s(player.x, player.y)
             _ang = math.radians(float(getattr(player, "facing_angle", 0.0) or 0.0))
-            _r = max(4, int(5 * scale))
-            _pts = [(_cxp + math.cos(_ang) * _r, _cyp + math.sin(_ang) * _r),
-                    (_cxp + math.cos(_ang + 2.5) * _r * 0.8, _cyp + math.sin(_ang + 2.5) * _r * 0.8),
-                    (_cxp + math.cos(_ang - 2.5) * _r * 0.8, _cyp + math.sin(_ang - 2.5) * _r * 0.8)]
-            pygame.draw.polygon(surf, (245, 245, 255, 255), _pts)
-            self.screen.blit(surf, (ox, oy))
-            pygame.draw.rect(self.screen, (150, 170, 200), (ox, oy, size, size),
-                             max(1, int(2 * scale)), border_radius=3)
+            _r = max(6, int(7 * scale))
+            _pts = [(_px + math.cos(_ang) * _r, _py + math.sin(_ang) * _r),
+                    (_px + math.cos(_ang + 2.5) * _r * 0.75, _py + math.sin(_ang + 2.5) * _r * 0.75),
+                    (_px + math.cos(_ang - 2.5) * _r * 0.75, _py + math.sin(_ang - 2.5) * _r * 0.75)]
+            pygame.draw.polygon(self.screen, (250, 250, 255), _pts)
+
+            # 标题 + 操作提示
+            _t = g.font.render("战术地图", True, (225, 235, 250))
+            self.screen.blit(_t, (area.x + int(16 * scale), area.y + int(10 * scale)))
+            _h = g.font_small.render("M / ESC 关闭 · 点击 + - 缩放", True, (150, 165, 185))
+            self.screen.blit(_h, (area.x + int(16 * scale), area.y + int(14 * scale) + _t.get_height()))
+
+            # 退出按钮 ✕（右上）
+            _bs = int(52 * scale)
+            g.map_close_rect = pygame.Rect(area.right - _bs - int(10 * scale), area.y + int(10 * scale), _bs, _bs)
+            pygame.draw.rect(self.screen, (120, 40, 45), g.map_close_rect, border_radius=int(6 * scale))
+            pygame.draw.rect(self.screen, (235, 120, 120), g.map_close_rect, 2, border_radius=int(6 * scale))
+            _x = g.font.render("✕", True, (255, 220, 220))
+            self.screen.blit(_x, _x.get_rect(center=g.map_close_rect.center))
+
+            # 缩放按钮 + / -（右下竖排）
+            _bs2 = int(54 * scale)
+            _bx = area.right - _bs2 - int(14 * scale)
+            g.map_zoom_in_rect = pygame.Rect(_bx, area.bottom - _bs2 * 2 - int(22 * scale), _bs2, _bs2)
+            g.map_zoom_out_rect = pygame.Rect(_bx, area.bottom - _bs2 - int(10 * scale), _bs2, _bs2)
+            for _rect, _ch in ((g.map_zoom_in_rect, "+"), (g.map_zoom_out_rect, "-")):
+                pygame.draw.rect(self.screen, (35, 50, 70), _rect, border_radius=int(6 * scale))
+                pygame.draw.rect(self.screen, (150, 180, 215), _rect, 2, border_radius=int(6 * scale))
+                _lt = g.font_large.render(_ch, True, (235, 245, 255))
+                self.screen.blit(_lt, _lt.get_rect(center=_rect.center))
+
+            _zt = g.font_small.render(f"×{zoom:.1f}", True, (190, 205, 225))
+            self.screen.blit(_zt, (_bx - _zt.get_width() - int(10 * scale), g.map_zoom_out_rect.centery - _zt.get_height() // 2))
+
+            # v2.9.32 地图坐标反查（导弹选点用）
+            g.map_transform = {"k": k, "offx": offx, "offy": offy}
+
+            # 导弹选点模式：长按处预览打击范围
+            if getattr(g, "missile_target_mode", False):
+                _mt = getattr(g, "missile_target", None)
+                _lv = int(getattr(g, "missile_level", 1) or 1)
+                _hit_r = (min(6000.0, 14000.0 * 0.44) if _lv >= 5
+                          else max(620.0, (120 + _lv * 25) * 4.2))
+                if _mt is not None:
+                    _mx = int(offx + _mt[0] * k)
+                    _my = int(offy + _mt[1] * k)
+                    _rr = int(_hit_r * k)
+                    if _rr > 2:
+                        _zs = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                        pygame.draw.circle(_zs, (255, 60, 60, 45), (_rr, _rr), _rr)
+                        pygame.draw.circle(_zs, (255, 80, 80, 220), (_rr, _rr), _rr, 2)
+                        self.screen.blit(_zs, (_mx - _rr, _my - _rr))
+                    _cs = int(18 * scale)
+                    pygame.draw.line(self.screen, (255, 90, 90), (_mx - _cs, _my), (_mx + _cs, _my), 2)
+                    pygame.draw.line(self.screen, (255, 90, 90), (_mx, _my - _cs), (_mx, _my + _cs), 2)
+                _ht = g.font.render("长按地图选择导弹落点 · 松开即发射", True, (255, 190, 120))
+                self.screen.blit(_ht, _ht.get_rect(midbottom=(area.centerx, area.bottom - int(8 * scale))))
         except Exception:
             pass
 
@@ -2626,13 +2765,22 @@ class PlayMixin:
         """绘制制导导弹：落点预警圈 + 弹体 + 尾焰 + 制导射线（v2.9.30）"""
         if not hasattr(self.game, "missiles") or not self.game.missiles:
             return
+        _diag = math.hypot(self.screen.get_width(), self.screen.get_height())
         for m in self.game.missiles:
             tx = int((m["tx"] - cam_x) * scale)
             ty = int((m["ty"] - cam_y) * scale)
-            dist = math.hypot(m["tx"] - m["x"], m["ty"] - m["y"])
-            r = int(min(70, max(20, dist * 0.07)) * scale)
-            pygame.draw.circle(self.screen, (255, 60, 60), (tx, ty), r,
-                              max(1, int(2 * scale)))
+            # v2.9.32 来袭 10s 内的落点范围圈（半径 = 真实爆炸范围）
+            _ir = float(m.get("impact_r", 200) or 200)
+            _rr = int(min(_ir * scale, _diag * 1.2))
+            if _rr > 2:
+                _pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 180.0)
+                _zs = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                _na = 255 if m.get("is_nuke") else 210
+                pygame.draw.circle(_zs, (255, 60, 60, int(30 + 35 * _pulse)), (_rr, _rr), _rr)
+                pygame.draw.circle(_zs,
+                                   (255, (90 if m.get("is_nuke") else 60), 60, _na),
+                                   (_rr, _rr), _rr, max(2, int((3 if m.get("is_nuke") else 2) * scale)))
+                self.screen.blit(_zs, (tx - _rr, ty - _rr))
             pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
                               max(2, int(4 * scale)))
             if m.get("delay", 0) > 0:
@@ -2826,8 +2974,14 @@ def compute_zoom_cam(camera, player, zoom, shake_x=0.0, shake_y=0.0):
         half_w = 640.0
     if half_h <= 0:
         half_h = 360.0
-    return (float(getattr(player, "x", 0)) - half_w / z - float(shake_x or 0.0),
-            float(getattr(player, "y", 0)) - half_h / z - float(shake_y or 0.0))
+    # v2.9.32：技能预瞄时以"玩家↔目标圈中心的中点"为锚，保证整个范围圈可见
+    _anchor = getattr(camera, "_zoom_anchor", None)
+    if _anchor is not None:
+        _ax, _ay = float(_anchor[0]), float(_anchor[1])
+    else:
+        _ax, _ay = float(getattr(player, "x", 0)), float(getattr(player, "y", 0))
+    return (_ax - half_w / z - float(shake_x or 0.0),
+            _ay - half_h / z - float(shake_y or 0.0))
 
 
 def draw_charge_spread_fan(self, player, cam_x, cam_y, scale, viewport_x=0):
@@ -2940,3 +3094,76 @@ def draw_bullet_tracers(self, cam_x, cam_y, scale):
                 continue
     except Exception:
         pass
+
+
+def draw_blast_fx(screen, game, cam_x, cam_y, scale):
+    """v2.9.32 爆炸视觉：填充火球 / 多层扩散冲击波 / 冲天蘑菇云。
+
+    数据来自 game.blast_fx（_explode_airstrike 写入，_update_blast_fx 推进），
+    逐帧按 camera 变换绘制，所以摄像机移动/缩放时不会像屏幕固定特效那样错位。
+    """
+    import math as _m
+    fx = getattr(game, "blast_fx", None)
+    if not fx:
+        return
+    sw, sh = screen.get_size()
+    _diag = _m.hypot(sw, sh)
+    for f in fx:
+        try:
+            t = float(f.get("t", 0.0))
+            dur = max(0.01, float(f.get("dur", 1.0)))
+            if t < 0:
+                continue
+            k = min(1.0, t / dur)
+            cx = (float(f["x"]) - cam_x) * scale
+            cy = (float(f["y"]) - cam_y) * scale
+            if cx < -_diag or cy < -_diag or cx > sw + _diag or cy > sh + _diag:
+                continue
+            kind = f.get("kind", "ring")
+            r0 = float(f.get("r0", 30)) * scale
+            r1 = float(f.get("r1", 200)) * scale
+            r = r0 + (r1 - r0) * (1.0 - pow(1.0 - k, 2.2))
+            r = min(r, _diag)
+            if r < 1:
+                continue
+            if kind == "fireball":
+                # 大火球：由外到内多层叠加，先黄后白，模拟熔融核心
+                a = int(190 * (1.0 - k) ** 1.3)
+                if a <= 0:
+                    continue
+                _layers = ((1.0, (255, 120, 40), a // 2),
+                           (0.72, (255, 190, 90), a),
+                           (0.42, (255, 240, 210), min(255, a + 30)))
+                _rs = int(r)
+                for _lf, _col, _al in _layers:
+                    _rr = max(1, int(_rs * _lf))
+                    _surf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                    pygame.draw.circle(_surf, (*_col, _al), (_rr, _rr), _rr)
+                    screen.blit(_surf, (int(cx - _rr), int(cy - _rr)))
+            elif kind == "ring":
+                a = int(220 * (1.0 - k) ** 1.6)
+                if a <= 0:
+                    continue
+                _wpx = max(2, int((6 + 26 * (1 - k)) * max(1.0, scale)))
+                _surf = pygame.Surface((int(r * 2) + _wpx * 2, int(r * 2) + _wpx * 2), pygame.SRCALPHA)
+                _c = (_wpx + r, _wpx + r)
+                pygame.draw.circle(_surf, (255, 245, 220, a), _c, int(r), _wpx)
+                screen.blit(_surf, (int(cx - _c[0]), int(cy - _c[1])))
+            elif kind == "mushroom":
+                # 蘑菇云：上升的烟柱 + 顶部翻卷帽
+                a = int(200 * (1.0 - k) ** 1.1)
+                if a <= 0:
+                    continue
+                _stem_w = max(4, int(r * 0.35))
+                _stem_h = int(r * 1.9 * min(1.0, k * 2.2))
+                _surf = pygame.Surface((_stem_w * 4, _stem_h + int(r * 1.6)), pygame.SRCALPHA)
+                pygame.draw.rect(_surf, (90, 86, 90, a),
+                                 (int(_stem_w * 1.5), int(r * 0.8), _stem_w, max(2, _stem_h)))
+                _capr = int(r * (0.55 + 0.45 * min(1.0, k * 2.4)))
+                pygame.draw.circle(_surf, (120, 112, 110, a),
+                                   (int(_stem_w * 1.5 + _stem_w * 0.5), int(r * 0.8)), _capr)
+                pygame.draw.circle(_surf, (255, 150, 70, max(0, a - 60)),
+                                   (int(_stem_w * 1.5 + _stem_w * 0.5), int(r * 0.8)), max(2, int(_capr * 0.7)))
+                screen.blit(_surf, (int(cx - _stem_w * 1.5), int(cy - r * 0.8 - _capr)))
+        except Exception:
+            continue

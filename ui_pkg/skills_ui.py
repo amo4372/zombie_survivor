@@ -259,9 +259,16 @@ class SkillCaster:
             screen.blit(cd_bg, (cd_rect.x - 4, cd_rect.y - 2))
             screen.blit(cd_text, cd_rect)
 
-    def _draw_aim_preview(self, screen, skill_type, scale):
-        px = int((self.player_x - self.camera_x) * scale)
-        py = int((self.player_y - self.camera_y) * scale)
+    def _draw_aim_preview(self, screen, skill_type, scale, cam_x=None, cam_y=None, player=None):
+        # v2.9.32：必须用「当前帧实际用于世界绘制的摄像机与缩放」，
+        # 否则摄像机跟随/拉远（瞄准 zoom）时会残留上一帧位置 →
+        # 预瞄线起点不在玩家身上、范围圈整体偏移。
+        _px_world = player.x if player is not None else self.player_x
+        _py_world = player.y if player is not None else self.player_y
+        _camx = cam_x if cam_x is not None else self.camera_x
+        _camy = cam_y if cam_y is not None else self.camera_y
+        px = int((_px_world - _camx) * scale)
+        py = int((_py_world - _camy) * scale)
 
         # 使用distance_ratio计算实际距离
         dist = self.max_skill_distance * self.distance_ratio

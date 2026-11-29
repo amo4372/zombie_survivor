@@ -114,60 +114,41 @@ def draw_teammate_indicators(renderer, game, viewports, vp):
 
 
 def draw_enemy_player_indicators(renderer, game, viewports, vp):
-    """v2.2.9 PvP 敌方玩家位置揭示：
-    - 周期揭示：开局 3s + 每 45s 闪 3s（只给方位，不给距离）
-    - v2.5.6 主动探测：脉冲式扫描（每 30s 自动 3s / V 键手动），扫描窗口内才显示
-      近距离敌人的方位与距离。**不再常驻暴露**（v2.5.5 的 400 半径常驻标记已移除）
+    """v2.9.32 战术扫描的敌方玩家标记：
+    - 只在「战术扫描」释放瞬间记录位置，之后**不跟随、不实时更新**（红色箭头停在扫描时的位置）
+    - 扫描持续时间内显示，超时自动消失
     """
     try:
         if not getattr(game.config, "pvp_enabled", False):
             return
+        _marks = getattr(game, "scan_player_marks", None) or []
+        if not _marks:
+            return
         sw = vp.rect.width
         sh = vp.rect.height
-        me = vp.player
-        _periodic = bool(getattr(game, "pvp_reveal_active", False))
-        # v2.5.6：探测脉冲窗口（非常驻）
-        _scan_on = getattr(game, "pvp_scan_active", 0) > 0
-        _scan_r = float(getattr(game, "PVP_SCAN_RADIUS", 500.0))
-        for other in viewports:
-            if other is vp or other.player is None:
-                continue
-            op = other.player
-            if getattr(me, "team_id", 0) == getattr(op, "team_id", 1):
-                continue  # 队友不标红
-            sx, sy = _screen_pos_of(op.x, op.y, vp.camera, game.scale)
-            _in_view = (0 <= sx <= sw and 0 <= sy <= sh)
-            _wdist = math.hypot(op.x - me.x, op.y - me.y)
-            if _scan_on and _wdist <= _scan_r:
-                # 探测脉冲内：近距离敌人显示方位 + 距离
-                _mx, _my = int(sx), int(sy)
-                if _in_view:
-                    _mr = max(8, int(10 * game.scale))
-                    pygame.draw.polygon(renderer.screen, (255, 60, 60),
-                                        [(_mx, _my - _mr), (_mx + _mr, _my), (_mx, _my + _mr), (_mx - _mr, _my)])
-                    pygame.draw.polygon(renderer.screen, (255, 200, 200),
-                                        [(_mx, _my - _mr + 2), (_mx + _mr - 2, _my), (_mx, _my + _mr - 2), (_mx - _mr + 2, _my)], 1)
-                    _dt = game.font_small.render(f"{int(_wdist)}", True, (255, 120, 120))
-                    renderer.screen.blit(_dt, (_mx - _dt.get_width() // 2, _my + _mr + 2))
-                continue
-            if not _periodic:
-                continue
+        for _m in _marks:
+            sx, sy = _screen_pos_of(_m["x"], _m["y"], vp.camera, game.scale)
+            _in_view = (10 <= sx <= sw - 10 and 10 <= sy <= sh - 10)
             if _in_view:
-                # 视口内敌人本身可见，不再画常驻红圈（位置揭示只针对屏幕外）
-                pass
+                _mr = max(8, int(10 * game.scale))
+                pygame.draw.polygon(renderer.screen, (255, 60, 60),
+                                    [(sx, sy - _mr), (sx + _mr, sy), (sx, sy + _mr), (sx - _mr, sy)])
+                pygame.draw.polygon(renderer.screen, (255, 200, 200),
+                                    [(sx, sy - _mr + 2), (sx + _mr - 2, sy),
+                                     (sx, sy + _mr - 2), (sx - _mr + 2, sy)], 1)
             else:
-                # 屏幕外：边缘红色箭头（只给方位，不给距离）
+                # 屏幕外：边缘红色箭头，只指示扫描时的方位
                 cx, cy = sw // 2, sh // 2
-                ang = math.atan2(op.y - me.y, op.x - me.x)
-                ex = max(16, min(sw - 16, cx + math.cos(ang) * (sw * 0.42)))
-                ey = max(16, min(sh - 16, cy + math.sin(ang) * (sh * 0.42)))
-                _a1 = ang + 2.6
-                _a2 = ang - 2.6
-                # v2.5.8 放大敌方箭头
+                dx, dy = sx - cx, sy - cy
+                _ang = math.atan2(dy, dx)
+                _rx = min(cx, cy) * 0.88
+                _ax = cx + math.cos(_ang) * _rx
+                _ay = cy + math.sin(_ang) * _rx
+                _mr = max(7, int(9 * game.scale))
                 pygame.draw.polygon(renderer.screen, (255, 60, 60), [
-                    (ex + math.cos(ang) * 18, ey + math.sin(ang) * 18),
-                    (ex + math.cos(_a1) * 12, ey + math.sin(_a1) * 12),
-                    (ex + math.cos(_a2) * 12, ey + math.sin(_a2) * 12)])
+                    (_ax + math.cos(_ang) * _mr, _ay + math.sin(_ang) * _mr),
+                    (_ax + math.cos(_ang + 2.3) * _mr, _ay + math.sin(_ang + 2.3) * _mr),
+                    (_ax + math.cos(_ang - 2.3) * _mr, _ay + math.sin(_ang - 2.3) * _mr)])
     except Exception:
         pass
 

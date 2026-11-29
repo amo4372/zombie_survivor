@@ -919,6 +919,11 @@ class PlayingMixin:
                             break
             except Exception:
                 pass
+            # v2.9.32：全屏地图打开时，世界操控（摇杆/射击/技能）全部冻结，
+            # 触控只留给地图按钮（已由 _update_map_input 处理）
+            if getattr(self, "map_open", False):
+                self.joystick.active = False
+                _tev = []
             self.joystick.handle_touch(_tev, self.scale, self._active_touch_ids)
             # Windows 触控一体机（班班通等）的触摸以鼠标事件合成为主，up 可能被系统手势/驱动吞掉：
             # 用 mouse.get_pressed 兜底释放"鼠标手指(id=-1)"，防止摇杆/攻击按钮卡在按下态
@@ -1248,6 +1253,8 @@ class PlayingMixin:
                 if self.scan_reveal_timer <= 0.0:
                     self.scan_reveal_radius = 0.0
                     self.scan_targets = []
+                    self.scan_player_marks = []
+                    self.scan_mini_marks = []
         except Exception:
             pass
         # v2.9.31：护甲耐久归零 → 爆甲提示
@@ -1389,15 +1396,21 @@ class PlayingMixin:
         # 自动射击 / 盾肘击【修改】
         auto_shoot = False
         # v2.1.3：P1 升级选卡暂停射击/肘击（触控模式下 P1 输入也已暂停）
-        if not bool(getattr(self.player, 'upgrade_paused', False)):
+        if (not bool(getattr(self.player, 'upgrade_paused', False))
+                and not getattr(self, 'map_open', False)):
             if self.config.control_mode == ControlMode.KEYBOARD:
                 mouse_left = pygame.mouse.get_pressed()[0]
                 # 装备防爆套装，鼠标左键执行肘击，不再开火
                 # v2.8.8：无畏冲锋期间禁用肘击（冲锋只能靠摇杆/方向键转向）
                 if mouse_left and self.player.can_act() and \
                         not getattr(self.player, 'fearless_charge_active', False):
-                    if self.player.riot_gear.equipped and self.riot_anim_state == "idle":
-                        self._perform_bash(math.degrees(mouse_angle))
+                    # v2.9.32：只要装备了防爆套装，左键永远是肘击——
+                    # 不再看 riot_anim_state（旧逻辑装备动画未结束时被吞掉，
+                    # 于是 AWM 等 hold_charge 武器反而进入了长按蓄力/拉远视野）
+                    if self.player.riot_gear.equipped:
+                        if self.player.riot_gear.can_bash():
+                            self._perform_bash(math.degrees(mouse_angle))
+                        # 无论能否肘击都**不进入射击/蓄力**，避免"装备时还能开枪/拉远"
                     else:
                         auto_shoot = True
                 elif not getattr(self.player, 'fearless_charge_active', False):
@@ -1420,7 +1433,8 @@ class PlayingMixin:
                 _charge_weapon = self.player.get_current_weapon()
         except Exception:
             _charge_weapon = None
-        if _charge_weapon is not None and getattr(_charge_weapon, "hold_charge", False):
+        if (_charge_weapon is not None and getattr(_charge_weapon, "hold_charge", False)
+                and not self.player.riot_gear.equipped):
             _saved_aim = getattr(self.player, "_awm_saved", None)
             # v2.9.17：P1 触控/键控下 auto_shoot 可能为 False（射击按钮
             # 走的是另一条路径），但蓄力依旧应当进行。用"按住射击"通用
@@ -1428,6 +1442,8 @@ class PlayingMixin:
             try:
                 _holding = bool(auto_shoot or getattr(self.aim_button, 'is_shooting', False)
                                 or getattr(self.aim_button, 'is_aiming', False))
+                if getattr(self, "map_open", False):
+                    _holding = False
                 if _holding and not _p1_paused:
                     if getattr(self.player, '_awm_saved', None) is None:
                         self.player._awm_saved = float(getattr(self.player, 'facing_angle', 0.0) or 0.0)
@@ -2490,8 +2506,9 @@ class PlayingMixin:
                             continue
                         if _res == 'break':
                             try:
-                                _w.obstacles.remove(_o)
-                                _w.invalidate_obs_grid()
+                                # v2.9.32：统一走 destroy_obstacle（标记 dead，修
+                                # "打掉了但碰撞箱还在"的旧空间网格残留）
+                                _w.destroy_obstacle(_o)
                                 self.particles.spawn_explosion(proj.x, proj.y, ORANGE, 8)
                             except Exception:
                                 pass
@@ -2524,8 +2541,9 @@ class PlayingMixin:
                         if _d < proj.explosion_radius:
                             _dmg = proj.damage * (1 - _d / proj.explosion_radius)
                             _pvp_d = self._pvp_dmg_to_player(_dmg, proj)
-                            _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y, bypass_dodge=True, source='player')
-                            self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _pvp_d, color=RED))
+                            _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y, bypass_dodge=True, source='player')
+                            _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
+                            self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
 
             if not proj.alive:
                 self.projectiles.remove(proj)
@@ -2548,10 +2566,21 @@ class PlayingMixin:
                         if len(proj.hits) >= proj.pierce:
                             proj.alive = False
                         _pvp_d = self._pvp_dmg_to_player(proj.damage, proj)
-                        _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
-                                        bypass_dodge=True, source='player',
-                                        incoming_angle=self.incoming_angle_of(proj))
-                        self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _pvp_d, color=RED))
+                        _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
+                                               bypass_dodge=True, source='player',
+                                               incoming_angle=self.incoming_angle_of(proj))
+                        _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
+                        self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
+                        # v2.9.32：命中玩家附加武器 debuff（燃烧/冻结/中毒/标记/腐蚀/流血/眩晕）
+                        try:
+                            _pb = getattr(proj, "player_buff", None)
+                            if _pb:
+                                from buff import BuffType as _BT
+                                _bt = getattr(_BT, str(_pb[0]).upper(), None)
+                                if _bt is not None:
+                                    _pp.buff_manager.add_buff(_bt, duration=float(_pb[1]))
+                        except Exception:
+                            pass
                         self._on_player_hit_by_projectile(_pp, proj)
 
             # v2.9.14 持续光束帧伤（轨道炮）：僵尸 / Boss / 玩家走**完全相同**的

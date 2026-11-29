@@ -348,6 +348,25 @@ class EffectsMixin:
                 if strike["timer"] <= 0:
                     self.airstrikes.remove(strike)
 
+    def _update_blast_fx(self, dt):
+        """v2.9.32 爆炸视觉（火球/冲击波/蘑菇云）推进，超时销毁。"""
+        try:
+            _lst = getattr(self, "blast_fx", None)
+            if not _lst:
+                return
+            for _f in _lst:
+                _f["t"] = _f.get("t", 0.0) + dt
+            self.blast_fx = [_f for _f in _lst
+                             if _f["t"] < float(_f.get("dur", 1.0))]
+            # v2.9.32 导弹全图播报倒计时
+            _bc = getattr(self, "missile_broadcast", None)
+            if _bc:
+                _bc["timer"] = float(_bc.get("timer", 0.0)) - dt
+                if _bc["timer"] <= 0:
+                    self.missile_broadcast = None
+        except Exception:
+            pass
+
     def _update_missiles(self, dt):
         """制导导弹更新（v2.9.30）：延迟点火 → 索敌修正 → 命中爆炸"""
         if not hasattr(self, "missiles") or not self.missiles:
@@ -405,10 +424,41 @@ class EffectsMixin:
         else:
             as_damage = 400
             as_radius = 200
-        explosion_radius = int(as_radius * 2.2 if has_nuke else as_radius)
-        base_damage = int(as_damage * 3.0 if has_nuke else as_damage)
-        shake_intensity = 60 if has_nuke else 25
-        shake_duration = 1.5 if has_nuke else 1.0
+        # v2.9.32：制导导弹打击范围全面放大
+        #  - 普通导弹：不再只有一小圈，约 780（+等级）
+        #  - 核弹：覆盖半张地图（地图 14000 → 半径 6000）
+        _map_size = float(getattr(getattr(self, "world", None), "LIMITED_SIZE", 14000) or 14000)
+        if has_nuke:
+            explosion_radius = int(max(as_radius * 2.2, min(6000.0, _map_size * 0.44)))
+        else:
+            explosion_radius = int(max(as_radius * 2.2, 620.0 + 55.0 * float(as_radius) / 150.0))
+        base_damage = int(as_damage * (1.6 if has_nuke else 1.0))
+        shake_intensity = 90 if has_nuke else 30
+        shake_duration = 2.4 if has_nuke else 1.0
+
+        # v2.9.32 视觉：大火球 + 多层冲击波 + 蘑菇云都进 blast_fx 逐帧渲染
+        try:
+            if not hasattr(self, "blast_fx"):
+                self.blast_fx = []
+            if has_nuke:
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 3.2,
+                                      "r0": 40, "r1": explosion_radius * 0.55, "kind": "fireball"})
+                for _i, _k in enumerate((0.55, 0.85, 1.25, 1.9)):
+                    self.blast_fx.append({"x": x, "y": y, "t": -_i * 0.22, "dur": 1.6 + 0.3 * _i,
+                                          "r0": 40, "r1": explosion_radius * _k, "kind": "ring"})
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 4.5,
+                                      "r0": 80, "r1": explosion_radius * 0.16, "kind": "mushroom"})
+                self.floating_texts.append(FloatingText(x, y - 60, "☢ 核爆！", color=(255, 140, 60), lifetime=3.0))
+            else:
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 1.1,
+                                      "r0": 30, "r1": explosion_radius * 0.55, "kind": "fireball"})
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 0.9,
+                                      "r0": 30, "r1": explosion_radius * 0.9, "kind": "ring"})
+            # 上限保护，避免叠加几十个后掉帧
+            if len(self.blast_fx) > 24:
+                del self.blast_fx[:len(self.blast_fx) - 24]
+        except Exception:
+            pass
 
         self.assets.play_sound("explosion")
         # 核心爆炸粒子
@@ -473,13 +523,15 @@ class EffectsMixin:
         for enemy in self.enemies:
             dist = math.hypot(enemy.x - x, enemy.y - y)
             if dist < explosion_radius:
+                # v2.9.32：掩体只"抵挡一部分"，不再完全免伤（墙后 35% 伤害）
+                _cover_mul = 1.0
                 if _world is not None and not has_nuke:
                     try:
                         if not _world.has_line_of_sight(x, y, enemy.x, enemy.y):
-                            continue
+                            _cover_mul = 0.35
                     except Exception:
-                        pass
-                damage = base_damage * (1 - dist / explosion_radius)
+                        _cover_mul = 1.0
+                damage = base_damage * (1 - dist / explosion_radius) * _cover_mul
                 if dist > 0:
                     push_force = 200 if has_nuke else 100
                     push_x = (enemy.x - x) / dist * push_force
@@ -498,13 +550,24 @@ class EffectsMixin:
                 if not enemy.alive:
                     self._on_enemy_death(enemy)
 
+        # v2.9.32 爆炸清场：范围内的掩体被摧毁（核弹连实体墙一起铲平）
+        try:
+            if _world is not None:
+                _clear_r = explosion_radius * (0.9 if has_nuke else 0.6)
+                self._last_cleared_covers = _world.destroy_obstacles_in_radius(
+                    x, y, _clear_r, keep_solid=not has_nuke)
+        except Exception:
+            pass
+
         # v2.9.12：空袭/手雷爆炸对敌方玩家同样生效（含燃烧/EMP 状态）
+        # v2.9.32：墙后玩家只吃 35%，不再完全免疫
         try:
             self.apply_area_damage(
                 x, y, explosion_radius, base_damage, "explosion", None,
                 players_only=True, scale_by_dist=True,
                 status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
-                status_duration=(5.0 if has_fire else (4.0 if has_nuke else 2.0)))
+                status_duration=(5.0 if has_fire else (4.0 if has_nuke else 2.0)),
+                cover_scale=(1.0 if has_nuke else 0.35), cover_from=(x, y))
         except Exception:
             pass
 

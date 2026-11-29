@@ -286,6 +286,28 @@ class PlayerRegistryMixin:
             pass
         return getattr(self, "skill_caster", None)
 
+    def _skill_circle_radius_for(self, player):
+        """v2.9.32：该玩家当前选中技能的"范围圈半径"（0 = 无圈）。"""
+        try:
+            _sk = getattr(self, "selected_skill", None)
+            if player is getattr(self, "player2", None):
+                _sk = getattr(self, "p2_selected_skill", None) or _sk
+            if _sk is None:
+                return 0.0
+            from config import SkillType
+            _map = {
+                SkillType.GRENADE: 150.0,
+                SkillType.AIRSTRIKE: 190.0,
+                SkillType.SCAN: 1420.0,
+            }
+            for _n, _r in (("BLACKHOLE", 210.0), ("MEDIC_POD", 160.0), ("FEARLESS_CHARGE", 0.0)):
+                _v = getattr(SkillType, _n, None)
+                if _v is not None:
+                    _map[_v] = _r
+            return float(_map.get(_sk, 0.0) or 0.0)
+        except Exception:
+            return 0.0
+
     def update_dynamic_zoom_for(self, cam, player, dt):
         """v2.9.19：只在「主动瞄准」时拉远，其余时刻必定回弹到 1.0。
 
@@ -342,10 +364,25 @@ class PlayerRegistryMixin:
             except Exception:
                 pass
             _aiming = bool(_charge or _skill_d > 0.0)
+            # v2.9.32：技能预瞄时，视野要能装下**整个技能范围圈**，
+            # 不再只按"中心点距离"算 zoom（否则圈总有一半在屏幕外）。
+            _aim_r = 0.0
+            if _casting and _skill_d > 0:
+                try:
+                    _aim_r = self._skill_circle_radius_for(player)
+                except Exception:
+                    _aim_r = 0.0
+            _circle_want = (_skill_d + _aim_r) if (_casting and _aim_r > 0) else 0.0
             if not _aiming:
+                try:
+                    cam._zoom_anchor = None
+                except Exception:
+                    pass
                 _target = _base
             else:
-                _want = max(_skill_d, _wr * (0.35 + 0.65 * _ratio) if _charge else 0.0)
+                _want = max(_circle_want,
+                            _skill_d,
+                            _wr * (0.35 + 0.65 * _ratio) if _charge else 0.0)
                 if _want <= 0:
                     _target = _base
                 else:
@@ -353,6 +390,18 @@ class PlayerRegistryMixin:
                                      float(getattr(self, "scaled_height", 720) or 720))
                     _z = _vis / max(1.0, float(_want))
                     _target = max(0.45, min(_base, _z))
+                # 拉远时的观察锚点：玩家与目标圈中心的中点（而非死盯玩家）
+                try:
+                    if _skill_d > 0 and _casting:
+                        _ang = float(getattr(_caster, "angle", 0.0) or 0.0)
+                        _tx = float(getattr(player, "x", 0.0)) + math.cos(_ang) * _skill_d
+                        _ty = float(getattr(player, "y", 0.0)) + math.sin(_ang) * _skill_d
+                        cam._zoom_anchor = ((float(getattr(player, "x", 0.0)) + _tx) / 2.0,
+                                            (float(getattr(player, "y", 0.0)) + _ty) / 2.0)
+                    else:
+                        cam._zoom_anchor = None
+                except Exception:
+                    cam._zoom_anchor = None
             _cur = float(getattr(cam, "zoom", 1.0) or 1.0)
             _k = 1.0 - pow(0.0001, max(0.0, float(dt)))
             cam.zoom = _cur + (_target - _cur) * _k

@@ -647,17 +647,7 @@ class Player:
         damage = _res.final
         if damage <= 0:
             return 0
-        # ---- v2.9.12：主动格挡（覆盖近战/子弹/技能/AOE 全部一次性伤害） ----
-        _blk = getattr(self, 'block', None)
-        if _blk is not None:
-            _br = _blk.try_block(damage, attack_x, attack_y, damage_type,
-                                 incoming_angle=incoming_angle)
-            if _br.blocked:
-                if _br.perfect:
-                    return 0            # 完美格挡：完全免伤
-                damage = _br.damage     # 正常格挡：按蓄力减免
-                if damage <= 0:
-                    return 0
+        # v2.9.31 格挡系统已删除：不再调用 block.try_block
         # 角色受伤减免（如铁壁）
         dmg_reduce = getattr(self, 'dmg_reduce', 0.0)
         if dmg_reduce > 0:
@@ -696,17 +686,17 @@ class Player:
         # v2.6.5 修复：来自玩家的远程伤害（子弹）跳过无敌帧检查，允许多发子弹连续命中
         _skip_invincible = (source == "player" and damage_type == "ranged")
         if not _skip_invincible and self.invincible_timer > 0:
-            return
+            return 0
 
         # v2.2.0 载具期间：玩家无敌，伤害转移给载具专属血条（不应用回血）
         _veh = getattr(self, 'vehicle', None)
         if _veh is not None and getattr(_veh, 'alive', False):
             _veh.take_damage(damage, damage_type)
-            return
+            return 0
 
         # 闪避检测（PvP 弹道/爆炸/激光命中时 bypass_dodge=True，命中必然扣血，修复"数字有但没扣血"）
         if not bypass_dodge and random.random() < self.dodge_chance:
-            return  # 完全闪避
+            return 0  # 完全闪避
 
         # 钢铁意志减伤
         steel_skill = self.skill_tree.get_skill(SkillType.STEEL_WILL)
@@ -748,6 +738,7 @@ class Player:
         # v2.8.0 死亡详情：登记本次伤害来源（actual_damage 为格挡/护甲后的真实扣血）
         if actual_damage > 0:
             self._log_damage(actual_damage, damage_type, source, attack_x, attack_y)
+        self.last_actual_damage = float(actual_damage)
         # v2.9.9：**删除受伤后的通用无敌帧**。
         # 原逻辑"非玩家远程伤害命中后设置 0.3s 无敌"会让近战类伤害
         # （剑气/吸血斩/肘击/载具撞击/钩爪撞击）在 0.3 秒内完全无效 ——
@@ -763,6 +754,8 @@ class Player:
             self.alive = False
             # v2.8.2：致命一击已记录 → 冻结日志，保住真正的死因数据
             self._damage_log_frozen = True
+        # v2.9.32：返回真实扣血值，供伤害数字/统计使用（修复"数字与实际扣血不符"）
+        return float(actual_damage)
 
     def _log_damage(self, amount, dtype, source, attack_x, attack_y):
         """v2.8.2 死亡详情：登记一条伤害记录（环形缓冲，最多 MAX_DAMAGE_LOG 条）

@@ -1416,6 +1416,13 @@ class GameCore:
             # v2.5.2 敌方位置揭示：新局重置周期（防旧局残留导致开局即处于闪烁窗口"一直显示"）
             self._pvp_reveal_cycle = 0.0
             self.pvp_reveal_active = False
+            # v2.9.32 全屏地图：默认关闭；打开后暂停世界交互只让地图可点
+            self.map_open = False
+            self.map_zoom = 1.0
+            self.map_btn_rect = None
+            self.map_close_rect = None
+            self.map_zoom_in_rect = None
+            self.map_zoom_out_rect = None
             # v2.5.2 多人局数统计（成就 mp_10_games）
             try:
                 if self.is_multiplayer_active() and getattr(self, 'records', None) is not None:
@@ -2322,6 +2329,7 @@ class GameCore:
         self._update_turrets(dt)
         self._update_airstrikes(dt)
         self._update_missiles(dt)
+        self._update_blast_fx(dt)
         self._update_melee_attack(dt)
         self._update_grenades(dt)
         self._update_player_vel_cache(dt)
@@ -2335,19 +2343,9 @@ class GameCore:
             self._ach_check_timer = 0.5
         self._update_black_holes(dt)
         self._update_medic_pods(dt)
-        # v2.2.9 PvP 敌方位置揭示状态机：开局 8s 全显 + 之后每 45s 闪烁 3s
-        try:
-            if getattr(self.config, 'pvp_enabled', False) and self.is_multiplayer_active():
-                if not hasattr(self, '_pvp_reveal_cycle'):
-                    self._pvp_reveal_cycle = 0.0
-                self._pvp_reveal_cycle += dt
-                _c = self._pvp_reveal_cycle
-                # 开局 0-3s 全显；之后 45s 周期内最后 3s 闪烁（v2.5.2 缩短开局全显防"一直显示"观感）
-                self.pvp_reveal_active = _c <= 3.0 or (_c % 20.0) > 17.0  # v2.5.8 缩短周期
-            else:
-                self.pvp_reveal_active = False
-        except Exception:
-            self.pvp_reveal_active = False
+        # v2.9.32：删除旧的周期性"自动扫描/自动揭示"（开局全显 + 每 20s 闪烁 3s）。
+        # 玩家位置只由主动技能「战术扫描」在释放瞬间快照，不再实时/周期暴露。
+        self.pvp_reveal_active = False
         # v2.9.31：原有「30s 自动脉冲扫描」已删除，扫描改为主动技能「战术扫描」。
         # 这里仅保证旧字段归零，避免任何 UI/旧存档把它当成开启状态。
         self.pvp_scan_active = 0.0

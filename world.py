@@ -304,7 +304,8 @@ class GameWorld:
         # v2.9.31：中等数量掩体——增加沙袋/栅栏等可依托的实掩体，密度适中不挡路
         types = ['wall', 'barricade', 'crate', 'debris_pile', 'trash_bin', 'tree',
                  'sandbag', 'fence', 'sandbag', 'barricade']
-        count = random.randint(16, 23)
+        # v2.9.32：掩体刷新量再上调（用户明确要求更多掩体）
+        count = random.randint(30, 42)
         attempts = 0
         placed = 0
         while placed < count and attempts < 60:
@@ -323,6 +324,29 @@ class GameWorld:
             rot = random.choice([0, 90]) if t == 'wall' else 0
             self._add_obs(t, cx, cy, w, h, rot=rot)
             placed += 1
+
+        # v2.9.32：特殊建筑刷新——每个区块有概率出现一座"地标级"实掩体
+        # （大型、solid、挡弹挡视线；爆炸可清除，核弹可铲平）
+        try:
+            if random.random() < 0.45:
+                _specials = {
+                    'reactor': ((120, 160), (100, 140)),
+                    'cooling_tower': ((90, 130), (110, 150)),
+                    'water_tower': ((70, 100), (90, 120)),
+                    'checkpoint': ((140, 190), (50, 70)),
+                    'generator': ((70, 95), (60, 85)),
+                    'shed': ((100, 140), (80, 110)),
+                }
+                _st = random.choice(list(_specials.keys()))
+                _swr, _shr = _specials[_st]
+                _sw = random.randint(*_swr)
+                _sh = random.randint(*_shr)
+                if W - _sw - 40 > 0 and H - _sh - 40 > 0:
+                    _sx = x0 + random.randint(20, int(W) - _sw - 20)
+                    _sy = y0 + random.randint(20, int(H) - _sh - 20)
+                    self._add_obs(_st, _sx, _sy, _sw, _sh)
+        except Exception:
+            pass
 
     def _add_obs(self, otype, x, y, w, h, color=None, rot=0):
         """添加一个障碍物(带碰撞), 与已有障碍物重叠则跳过"""
@@ -441,6 +465,43 @@ class GameWorld:
     def invalidate_obs_grid(self):
         self._obs_grid = None
 
+    # ==================== v2.9.32 障碍物摧毁 / 爆炸清场 ====================
+    def destroy_obstacle(self, obs, debris=True):
+        """摧毁一个障碍物：标记 dead（旧空间网格里仍持有引用，靠 dead 跳过）
+        并从 obstacles 列表移除，避免"明明打掉了却还能挡路/挡子弹"。"""
+        try:
+            if obs is None or obs.get('dead'):
+                return False
+            obs['dead'] = True
+            try:
+                self.obstacles.remove(obs)
+            except ValueError:
+                pass
+            # 旧网格（_grid）与子弹网格（_obs_grid）都会因为 dead 标记而失效
+            self._obs_grid = None
+            return True
+        except Exception:
+            return False
+
+    def destroy_obstacles_in_radius(self, x, y, radius, keep_solid=False, chance=1.0):
+        """爆炸清场：半径内障碍物被清除（solid 可保留给核弹打穿）"""
+        import math as _m, random as _rnd
+        _removed = 0
+        _r2 = float(radius) * float(radius)
+        for _o in list(self.obstacles):
+            _r = _o['rect']
+            _cx = _r.centerx
+            _cy = _r.centery
+            if (_cx - x) ** 2 + (_cy - y) ** 2 > _r2:
+                continue
+            if keep_solid and self.material_of(_o) == 'solid':
+                continue
+            if chance < 1.0 and _rnd.random() > chance:
+                continue
+            if self.destroy_obstacle(_o):
+                _removed += 1
+        return _removed
+
     def obstacle_candidates(self, x0, y0, x1, y1):
         """线段包围盒覆盖的格子里的障碍（去重），避免上千障碍×每颗子弹全表扫描。"""
         _g = self._ensure_obs_grid()
@@ -450,6 +511,8 @@ class GameWorld:
         for _cx in range(int(_minx) // 160, int(_maxx) // 160 + 1):
             for _cy in range(int(_miny) // 160, int(_maxy) // 160 + 1):
                 for _o in _g.get((_cx, _cy), ()):
+                    if _o.get('dead'):
+                        continue
                     _id = id(_o)
                     if _id not in _seen:
                         _seen.add(_id)
@@ -743,7 +806,7 @@ class GameWorld:
         weights = [0.04, 0.16, 0.16, 0.11, 0.09, 0.06, 0.05, 0.035, 0.035, 0.025,
                    0.04, 0.03, 0.025, 0.015, 0.05,
                    # v2.9.31 护甲掉落：1~5 级依次递减；修补常见；升级件稀有
-                   0.022, 0.017, 0.013, 0.009, 0.006, 0.030, 0.004]
+                   0.050, 0.035, 0.028, 0.022, 0.016, 0.050, 0.008]
         types = [ItemType.VACCINE, ItemType.HEALTH_PACK, ItemType.AMMO_BOX, 
                 ItemType.SPEED_BOOST, ItemType.DAMAGE_BOOST, ItemType.SHIELD_REPAIR,
                 ItemType.WEAPON_BOX, ItemType.TREASURE_CHEST,
@@ -813,10 +876,14 @@ class GameWorld:
             for _gx in range(_gx0, _gx1 + 1):
                 for _gy in range(_gy0, _gy1 + 1):
                     for _obs in self._grid.get((_gx, _gy), ()):
+                        if _obs.get('dead'):
+                            continue
                         if rect.colliderect(_obs['rect']):
                             return True
             return False
         for obs in self.obstacles:
+            if obs.get('dead'):
+                continue
             if rect.colliderect(obs['rect']):
                 return True
         return False
@@ -902,6 +969,8 @@ class GameWorld:
         shadow_surf = pygame.Surface((8, 8), pygame.SRCALPHA)
 
         for obs in self.obstacles:
+            if obs.get('dead'):
+                continue
             rect = obs['rect']
             if rect.right < visible_left or rect.left > visible_right or                rect.bottom < visible_top or rect.top > visible_bottom:
                 continue

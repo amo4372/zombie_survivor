@@ -18,7 +18,7 @@ class DevPlayerState:
     """单个玩家的开发者状态（v2.5.8）"""
 
     __slots__ = ("index", "label", "god", "zombie_immune", "panel_open",
-                 "buttons", "tp_target", "disable_zombie_spawn")
+                 "buttons", "tp_target", "disable_zombie_spawn", "skill_pick")
 
     def __init__(self, index=1, label="P1"):
         self.index = index
@@ -29,6 +29,7 @@ class DevPlayerState:
         self.buttons = []           # 该玩家面板按钮（互不共享）
         self.tp_target = 0          # 传送目标玩家序号（0=未选择）
         self.disable_zombie_spawn = False  # v2.6.0：禁用僵尸刷新
+        self.skill_pick = 0                # v2.9.32：开发者面板当前选中的待升级技能下标
 
     # ---------- 显示 ----------
     @property

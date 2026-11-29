@@ -1024,8 +1024,107 @@ class InputMixin:
             out.append((int(x), int(y)))
         return out
 
+    def _map_screen_to_world(self, pos):
+        """v2.9.32：把地图面板上的屏幕坐标换算成世界坐标（导弹选点用）"""
+        try:
+            _tr = getattr(self, "map_transform", None)
+            if not _tr:
+                return None
+            _b = getattr(getattr(self, "world", None), "bounds", None)
+            _lo = float(_b[0]) if _b else 0.0
+            _hi = float(_b[1]) if _b else 14000.0
+            _wx = (float(pos[0]) - float(_tr["offx"])) / max(1e-6, float(_tr["k"]))
+            _wy = (float(pos[1]) - float(_tr["offy"])) / max(1e-6, float(_tr["k"]))
+            return (max(_lo, min(_hi, _wx)), max(_lo, min(_hi, _wy)))
+        except Exception:
+            return None
+
+    def _update_map_input(self, touches=None):
+        """v2.9.32 地图按钮 / 地图面板 / 导弹选点的点击处理。
+
+        - 关闭态：点击右下地图按钮 → 打开
+        - 打开态：✕ / + / - 可用
+        - 导弹选点态：地图上按住 ≥0.4s 再松手 → 发射
+        """
+        try:
+            if self.state != GameState.PLAYING:
+                return
+            _rects = {}
+            for _name in ("map_btn_rect", "map_close_rect",
+                          "map_zoom_in_rect", "map_zoom_out_rect"):
+                _r = getattr(self, _name, None)
+                if _r is not None:
+                    _rects[_name] = _r
+            if not _rects:
+                return
+            for _ev in (touches or []):
+                _etype = _ev.get("type")
+                if _etype not in ("down", "up"):
+                    continue
+                _pos = _ev.get("pos", (0, 0))
+                _open = bool(getattr(self, "map_open", False))
+                # ---- 导弹选点：长按地面 ----
+                if _open and getattr(self, "missile_target_mode", False):
+                    _cr0 = _rects.get("map_close_rect")
+                    if _cr0 is not None and _cr0.collidepoint(_pos):
+                        if _etype == "down":
+                            self.missile_target_mode = False
+                            self.missile_target = None
+                            self.map_open = False
+                            return
+                        continue
+                    if _etype == "down":
+                        self._missile_press_pos = _pos
+                        import time as _tm
+                        self._missile_press_at = _tm.time()
+                        _mt = self._map_screen_to_world(_pos)
+                        if _mt is not None:
+                            self.missile_target = _mt
+                        continue
+                    if _etype == "up":
+                        import time as _tm
+                        _held = _tm.time() - float(getattr(self, "_missile_press_at", 0.0) or 0.0)
+                        _target = self._map_screen_to_world(_pos) or getattr(self, "missile_target", None)
+                        self._missile_press_pos = None
+                        if _held >= 0.4 and _target is not None:
+                            self.missile_target = _target
+                            self._skill_airstrike(_target)
+                        else:
+                            self.floating_texts.append(FloatingText(
+                                getattr(self.player, "x", 0), getattr(self.player, "y", 0) - 50,
+                                "按住地图 0.4 秒再松开才能发射",
+                                color=(255, 180, 120), lifetime=1.2))
+                        continue
+                if _etype != "down":
+                    continue
+                if _open:
+                    _cr = _rects.get("map_close_rect")
+                    if _cr is not None and _cr.collidepoint(_pos):
+                        self.map_open = False
+                        return
+                    _zi = _rects.get("map_zoom_in_rect")
+                    if _zi is not None and _zi.collidepoint(_pos):
+                        self.map_zoom = min(3.0, float(getattr(self, "map_zoom", 1.0) or 1.0) + 0.5)
+                        return
+                    _zo = _rects.get("map_zoom_out_rect")
+                    if _zo is not None and _zo.collidepoint(_pos):
+                        self.map_zoom = max(1.0, float(getattr(self, "map_zoom", 1.0) or 1.0) - 0.5)
+                        return
+                else:
+                    _br = _rects.get("map_btn_rect")
+                    if _br is not None and _br.collidepoint(_pos):
+                        self.map_open = True
+                        self.map_zoom = 1.0
+                        return
+        except Exception:
+            pass
+
     def _update_dev_panel(self, mouse_pos, mouse_pressed, touch_events, scale):
         """局内调试面板：按钮点击检测与功能执行（逐玩家独立面板）"""
+        try:
+            self._update_map_input(touch_events)
+        except Exception:
+            pass
         if not self.dev_mode:
             return
         for idx in (1, 2, 3, 4):
@@ -1250,8 +1349,22 @@ class InputMixin:
             elif key == pygame.K_v:
                 # v2.9.31：旧 V 键脉冲扫描已删除，扫描并入主动技能「战术扫描」
                 pass
+            elif key == pygame.K_m:
+                # v2.9.32：M 打开/关闭全屏地图
+                self.map_open = not bool(getattr(self, "map_open", False))
+                if self.map_open:
+                    self.map_zoom = 1.0
+            elif key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+                if getattr(self, "map_open", False):
+                    self.map_zoom = min(3.0, float(getattr(self, "map_zoom", 1.0) or 1.0) + 0.25)
+            elif key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                if getattr(self, "map_open", False):
+                    self.map_zoom = max(1.0, float(getattr(self, "map_zoom", 1.0) or 1.0) - 0.25)
             elif key == pygame.K_ESCAPE:
-                self.state = GameState.PAUSED
+                if getattr(self, "map_open", False):
+                    self.map_open = False
+                else:
+                    self.state = GameState.PAUSED
         elif self.state == GameState.PAUSED:
             if key == pygame.K_ESCAPE:
                 self.state = GameState.PLAYING

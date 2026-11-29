@@ -54,7 +54,8 @@ class TargetMixin:
                           angle=None, half_arc=None, scale_by_dist=False,
                           include_enemies=True, players_only=False,
                           status_kind=None, status_duration=None,
-                          freeze=0.0, stun=0.0, damage_numbers=True):
+                          freeze=0.0, stun=0.0, damage_numbers=True,
+                          cover_scale=None, cover_from=None):
         """圆形/扇形范围内统一结算。返回命中目标数。"""
         try:
             radius = float(radius)
@@ -92,7 +93,17 @@ class TargetMixin:
                     continue
                 if not self._in_arc(x, y, t.x, t.y, angle, half_arc):
                     continue
-                dmg = base * (1.0 - min(0.9, dist / radius)) if scale_by_dist else base
+                # v2.9.32：掩体抵挡爆炸 —— 被墙体/车辆挡住的目标只吃基础伤害的一部分
+                _cover_mul = 1.0
+                if cover_scale is not None and cover_from is not None:
+                    try:
+                        _w = getattr(self, "world", None)
+                        if _w is not None and not _w.has_line_of_sight(
+                                cover_from[0], cover_from[1], t.x, t.y):
+                            _cover_mul = float(cover_scale)
+                    except Exception:
+                        _cover_mul = 1.0
+                dmg = (base * (1.0 - min(0.9, dist / radius)) if scale_by_dist else base) * _cover_mul
                 is_player = hasattr(t, "take_damage") and hasattr(t, "skill_tree")
                 if dmg > 0 and is_player:
                     # v2.9.23：技能 AOE 对玩家走独立倍率 + 独立抗性系数
@@ -100,11 +111,17 @@ class TargetMixin:
                         dmg = self._pvp_dmg_to_player(dmg, None, kind="skill")
                     except Exception:
                         dmg *= 0.75
-                    # 玩家：带攻击来源坐标（供格挡方向判定）+ 不可闪避
-                    t.take_damage(dmg, damage_type=dtype, from_front=False,
-                                  attack_x=float(x), attack_y=float(y),
-                                  bypass_dodge=True, source="player",
-                                  resist_scale=SOURCE_RESIST_SCALE.get("skill", 0.45))
+                    # 玩家：带攻击来源坐标 + 不可闪避
+                    _ret = t.take_damage(dmg, damage_type=dtype, from_front=False,
+                                         attack_x=float(x), attack_y=float(y),
+                                         bypass_dodge=True, source="player",
+                                         resist_scale=SOURCE_RESIST_SCALE.get("skill", 0.45))
+                    # v2.9.32：数字改用真实扣血值（护甲/抗性之后）
+                    try:
+                        if isinstance(_ret, (int, float)):
+                            dmg = float(_ret)
+                    except Exception:
+                        pass
                 elif dmg > 0:
                     t.take_damage(dmg, damage_type=dtype)
                 # 结构化状态（两者都挂了 EntityStatus）

@@ -417,8 +417,11 @@ class ReplayMixin:
     def load_saved_replay(self, path):
         """从回放列表打开一个已保存的录像"""
         try:
-            from replay import ReplayData
-            _d = ReplayData.load(path)
+            # v2.9.32 修复：ReplayData 根本没有 .load() classmethod → 旧代码
+            # 抛 AttributeError 被 except 吞掉，表现为「点播放毫无反应」。
+            # 必须使用模块级 load_replay()。
+            from replay import load_replay
+            _d = load_replay(path)
             if _d is None:
                 return False
             self.replay_data = _d

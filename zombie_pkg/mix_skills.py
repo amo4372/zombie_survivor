@@ -597,29 +597,46 @@ class SkillsMixin:
         self._create_turret_effect(turret_x, turret_y)
         return True
 
-    def _skill_airstrike(self):
-        """制导导弹打击（v2.9.30，原「空袭」）
+    def _skill_airstrike(self, target=None):
+        """制导导弹打击（v2.9.32：改为「地图长按选点」释放）
 
-        旧实现是飞机横扫一条矩形 + 一行炸弹连锁爆炸：伤害锁死在直线上，敌人
-        稍微走位就全空，且完全看不出"我锁了谁"。现在改为自天而降的制导导弹：
-        · 先在落点附近索敌，每枚导弹独立锁定一个目标；
-        · 下落过程中持续修正航向（目标移动也跟着拐），命中判定在 24px 内；
-        · 命中后仍走 _explode_airstrike，燃烧 / EMP / 核爆效果与伤害倍率全部继承。
-
-        等级成长：Lv1 3 枚 → Lv5 7 枚；Lv3 起附燃烧、Lv5 最后一枚核弹头。
+        释放流程：
+          1) 按下技能键（G / 技能按钮）→ 进入地图选点模式（自动打开全屏地图）
+          2) 在地图上**长按**（≥0.4s）选择落点 → 松开即发射
+          3) 发射后全图播报，落点圈在来临的 10s 内显示，之后导弹落地
+        Lv5 = 核弹头（全图红色特殊播报，范围覆盖半张地图）
         """
-        if self.config.control_mode == ControlMode.KEYBOARD:
-            mouse_pos = pygame.mouse.get_pos()
-            aim_x = mouse_pos[0] / self.scale + self.camera.x
-            aim_y = mouse_pos[1] / self.scale + self.camera.y
-        else:
-            angle_rad = math.radians(self.player.facing_angle)
-            aim_x = self.player.x + math.cos(angle_rad) * 500
-            aim_y = self.player.y + math.sin(angle_rad) * 500
-
+        if self.player is None:
+            return False
         airstrike_skill = self.player.skill_tree.get_skill(SkillType.AIRSTRIKE)
-        skill_level = airstrike_skill.current_level if airstrike_skill else 1
-        skill_level = max(1, int(skill_level))
+        skill_level = max(1, int(airstrike_skill.current_level if airstrike_skill else 1))
+
+        if target is None and not getattr(self, "missile_target_mode", False):
+            # 进入地图选点
+            self.missile_target_mode = True
+            self.map_open = True
+            self.map_zoom = max(1.0, float(getattr(self, "map_zoom", 1.0) or 1.0))
+            self.missile_target = None
+            self.missile_press_t = 0.0
+            self.missile_level = skill_level
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 50, "在地图上长按选择导弹落点",
+                color=(255, 180, 80), lifetime=2.4))
+            return True
+
+        if target is None:
+            target = getattr(self, "missile_target", None)
+        self.missile_target_mode = False
+        try:
+            self.map_open = False
+        except Exception:
+            pass
+        if target is None:
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 50, "未选择落点，导弹取消",
+                color=(200, 200, 200), lifetime=1.6))
+            return False
+        aim_x, aim_y = float(target[0]), float(target[1])
 
         effects = ["basic"]
         if skill_level >= 3:
@@ -627,14 +644,12 @@ class SkillsMixin:
         if skill_level >= 5:
             effects.append("emp")
 
-        # v2.9.31：单发高伤制导导弹；Lv5 升级为核弹头（蘑菇云 + 辐射残留）
-        radius = 120 + skill_level * 25              # 落点索敌半径
+        radius = 120 + skill_level * 25
         if not hasattr(self, "missiles"):
             self.missiles = []
 
-        # ---- 索敌：落点半径内取最近的目标作为唯一弹头目标 ----
+        # 索敌：落点附近取最近目标作为制导对象
         tgt = None
-        tx, ty = aim_x, aim_y
         best = None
         try:
             for e in self.enemies:
@@ -646,22 +661,26 @@ class SkillsMixin:
                     tgt = e
         except Exception:
             pass
-        if tgt is not None:
-            tx, ty = tgt.x, tgt.y
+        tx, ty = (tgt.x, tgt.y) if tgt is not None else (aim_x, aim_y)
 
+        _map_size = float(getattr(getattr(self, "world", None), "LIMITED_SIZE", 14000) or 14000)
+        _impact_r = (min(6000.0, _map_size * 0.44) if skill_level >= 5
+                     else max(620.0, radius * 4.2))
         self.missiles.append({
-            "x": tx + 40, "y": ty - 1100,
+            "x": tx + 60, "y": ty - 2600,
             "tx": tx, "ty": ty, "target": tgt,
-            "speed": 620, "delay": 0.0, "t": 0.0,
+            "speed": 700, "delay": 7.2, "t": 0.0,
             "effects": list(effects),
             "is_nuke": bool(skill_level >= 5),
+            "impact_r": _impact_r,
             "trail_t": 0.0, "done": False,
         })
-
-        label = "核弹头已发射!" if skill_level >= 5 else "制导导弹锁定!"
-        label_color = (255, 200, 0) if skill_level >= 5 else RED
-        self.floating_texts.append(FloatingText(
-            aim_x, aim_y - 50, label, color=label_color, lifetime=2.2))
+        # v2.9.32 全图播报（核弹特殊）
+        self.missile_broadcast = {
+            "text": ("☢ 核弹来袭！立即远离红圈！" if skill_level >= 5
+                     else "制导导弹来袭！"),
+            "timer": 10.0, "nuke": bool(skill_level >= 5),
+        }
         return True
 
     # v2.7.0：盾牌肘击技能已从技能池移除，改为防爆套装自带机制（Q / 射击键）
@@ -692,6 +711,26 @@ class SkillsMixin:
             except Exception:
                 continue
         self.scan_targets = _found
+        # v2.9.32：扫描瞬间快照——敌方玩家用红色箭头（非实时），僵尸/Boss 只上小地图
+        self.scan_player_marks = []
+        try:
+            for _p in self._alive_players():
+                if _p is self.player:
+                    continue
+                try:
+                    if getattr(_p, "team_id", 0) == getattr(self.player, "team_id", 1):
+                        continue
+                except Exception:
+                    pass
+                if math.hypot(_p.x - self.player.x, _p.y - self.player.y) <= radius:
+                    self.scan_player_marks.append({"x": _p.x, "y": _p.y,
+                                                  "label": getattr(_p, "label", "P?")})
+        except Exception:
+            pass
+        self.scan_mini_marks = []
+        for _e, _d in _found:
+            self.scan_mini_marks.append((float(_e.x), float(_e.y),
+                                         bool(getattr(_e, "is_boss", False))))
         self.floating_texts.append(FloatingText(
             self.player.x, self.player.y - 52,
             f"战术扫描：发现 {len(_found)} 个目标", color=(90, 220, 255), lifetime=2.2))
