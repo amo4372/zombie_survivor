@@ -412,6 +412,9 @@ class Player:
         # v2.7.0 无畏冲锋：冲锋期间位移完全由冲撞系统接管（玩家只能转向）
         if getattr(self, 'fearless_charge_active', False):
             move_x, move_y = 0.0, 0.0
+        # v2.9.33：被『伪神』处决读取期间完全无法移动
+        if getattr(self, 'execution_locked', False):
+            move_x, move_y = 0.0, 0.0
         new_x = self.x + move_x * self.speed * self.speed_mult * speed_mult * dt * 60
         new_y = self.y + move_y * self.speed * self.speed_mult * speed_mult * dt * 60
 

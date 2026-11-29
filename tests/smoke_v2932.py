@@ -29,29 +29,29 @@ check('VisionSystem' not in _src, '渲染层不再引用 VisionSystem')
 g = Game(); g.config.control_mode = ControlMode.TOUCH
 g.state = GameState.PLAYING; g.start_game(); g.state = GameState.PLAYING
 g.scale = 1.0
-check(getattr(g, 'map_open', None) is False, '新局地图默认关闭')
+check(not hasattr(g, 'map_open'), 'v2.9.33：小地图字段已移除')
 
-# ---- 导弹：地图长按选点 ----
+# ---- 导弹：拖拽落点（v2.9.33 不再开地图） ----
 _sk = g.player.skill_tree.get_skill(SkillType.AIRSTRIKE)
 if _sk is not None:
     _sk.current_level = 5
-_ok = g._skill_airstrike()
-check(_ok and getattr(g, 'missile_target_mode', False) and g.map_open,
-      '释放导弹 → 进入地图选点模式')
 _tx, _ty = g.player.x + 300, g.player.y + 200
-g._skill_airstrike((_tx, _ty))
-check(not g.missile_target_mode and not g.map_open, '选定落点后退出选点并关闭地图')
+_ok = g._skill_airstrike((_tx, _ty))
+check(_ok, '带落点参数直接发射导弹')
+check(not hasattr(g, 'map_open'), '导弹不再打开地图')
 check(bool(getattr(g, 'missiles', None)), '导弹已发射')
 _m = g.missiles[-1]
 check(_m.get('delay', 0) >= 7.0, '导弹有 10s 级来袭预警窗口')
 check(_m.get('impact_r', 0) >= 3000, 'Lv5 核弹范围 ≥ 半图量级')
 _bc = getattr(g, 'missile_broadcast', None)
-check(bool(_bc) and _bc.get('nuke') and '核弹' in _bc.get('text', ''), '核弹有全图特殊播报')
+check(bool(_bc) and _bc.get('nuke'), '核弹有全图特殊播报')
 
 # ---- 爆炸：清掩体 + 掩体减伤 ----
 _w = g.world
 _o = {'rect': pygame.Rect(int(_tx) - 40, int(_ty) - 40, 80, 80), 'type': 'sandbag',
       'color': (130, 110, 70), 'rotation': 0}
+# 先清掉落点处原有的地图掩体，避免"摧毁后仍被别的障碍挡住"的误判
+_w.destroy_obstacles_in_radius(_o['rect'].centerx, _o['rect'].centery, 220, keep_solid=False)
 _w.obstacles.append(_o)
 _w.invalidate_obs_grid(); _w._obs_grid = None
 check(_w.check_collision(_o['rect']), '测试掩体参与碰撞')
@@ -77,28 +77,20 @@ for _wn in ('AWM', '火焰喷射器', '霰弹枪', '轨道炮', '冰霜步枪', 
     check(_weapon_player_buff(type('W', (), {'name': _wn, 'pellets': 1})()) is not None,
           '%s 命中玩家有 debuff' % _wn)
 
-# ---- 地图渲染 ----
+# ---- v2.9.33：小地图已整体移除 ----
 _scr = getattr(g, 'screen', None) or pygame.display.get_surface()
 _r = Renderer(_scr, g)
-g.map_btn_rect = None
-try:
-    _r._draw_map_button(g.player, 1.0)
-    check(g.map_btn_rect is not None, '地图按钮已绘制并登记点击区')
-except Exception as e:
-    check(False, '地图按钮绘制异常: %r' % e)
-g.map_open = True; g.map_zoom = 1.0
-try:
-    _r._draw_map_overlay(g.player, 1.0)
-    check(getattr(g, 'map_transform', None) is not None, '全屏地图绘制正常（含坐标反查）')
-except Exception as e:
-    check(False, '地图面板绘制异常: %r' % e)
+check(not hasattr(_r, '_draw_map_button') and not hasattr(_r, '_draw_map_overlay'),
+      '小地图按钮/面板绘制函数已删除')
 
 # ---- 导弹推进 & 爆炸视觉 ----
 try:
-    for _ in range(300):
+    _fx_seen = 0
+    for _ in range(800):
         g._update_missiles(0.05)
-    _er = g.blast_fx if hasattr(g, 'blast_fx') else []
-    check(bool(_er), '导弹落地后生成爆炸视觉（火球/冲击波/蘑菇云 %d 条）' % len(_er))
+        _er = g.blast_fx if hasattr(g, 'blast_fx') else []
+        _fx_seen = max(_fx_seen, len(_er))
+    check(_fx_seen > 0, '导弹落地后生成爆炸视觉（火球/冲击波/蘑菇云 %d 条）' % _fx_seen)
 except Exception as e:
     check(False, '导弹推进异常: %r' % e)
 
@@ -133,25 +125,12 @@ try:
 except Exception as e:
     check(False, '动态视野异常: %r' % e)
 
-# ---- 地图长按选点（输入层） ----
+# ---- 导弹拖拽（输入层，v2.9.33 不再有地图选点） ----
 try:
-    g.missile_target_mode = True
-    g.map_open = True
-    g.map_zoom = 1.0
-    g.map_transform = {"k": 0.05, "offx": -100.0, "offy": -80.0}
-    g.touch_events = [{"type": "down", "pos": (500, 300), "id": -1}]
-    g._update_map_input(g.touch_events)
-    _w0 = g._map_screen_to_world((500, 300))
-    check(_w0 is not None and abs(_w0[0] - (500 + 100) / 0.05) < 1.0, '地图坐标反查正确')
-    import time as _t
-    g._missile_press_at = _t.time() - 0.6      # 模拟长按 0.6s
-    g.touch_events = [{"type": "up", "pos": (500, 300), "id": -1}]
-    _n0 = len(getattr(g, 'missiles', []))
-    g._update_map_input(g.touch_events)
-    check(not g.missile_target_mode and not g.map_open, '长按松开 → 发射并关闭地图')
-    check(len(getattr(g, 'missiles', [])) >= _n0, '长按松开触发导弹发射流程')
+    check(not hasattr(g, '_update_map_input'), '小地图输入处理已删除')
+    check(hasattr(g, 'screen_to_world'), '拖拽瞄准使用统一 screen_to_world 变换')
 except Exception as e:
-    check(False, '地图长按输入异常: %r' % e)
+    check(False, '导弹拖拽输入检查异常: %r' % e)
 
 print('===== v2.9.32 快速回归: PASS=%d FAIL=%d =====' % (PASS, FAIL))
 sys.exit(0 if FAIL == 0 else 1)

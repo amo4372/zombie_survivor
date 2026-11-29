@@ -582,7 +582,9 @@ class PlayingMixin:
                 if _cd > 0:
                     _e._frost_cd = _cd
                     continue
-                _e._frost_cd = 5.2 + (hash(str(getattr(_e, 'id', id(_e)))) % 17) / 10.0
+                # v2.9.33：投罐节奏大幅放缓（并带明显抬手前摇，不再是连环砸）
+                _e._frost_cd = 9.5 + (hash(str(getattr(_e, 'id', id(_e)))) % 21) / 10.0
+                _e._frost_windup = 0.55
                 # 目标：最近玩家，带 0.35s 提前量（用位置差分更稳）
                 _tg = min(_players, key=lambda q: (q.x - _e.x) ** 2 + (q.y - _e.y) ** 2)
                 _tvx = float(getattr(_tg, '_last_vel_x', 0) or 0)
@@ -593,7 +595,7 @@ class PlayingMixin:
                     "x": float(_e.x), "y": float(_e.y),
                     "sx": float(_e.x), "sy": float(_e.y),
                     "tx": _tx, "ty": _ty,
-                    "t": 0.0, "dur": 0.65,
+                    "t": 0.0, "dur": 1.35,
                     "radius": 96.0, "duration": 4.6,
                 })
                 try:
@@ -843,8 +845,11 @@ class PlayingMixin:
                 move_x = 1
             # 疾跑检测（Ctrl键）
             sprinting = (keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL])
-            player_screen_x = (self.player.x - self.camera.x) * self.scale
-            player_screen_y = (self.player.y - self.camera.y) * self.scale
+            # v2.9.33：鼠标朝向必须用本帧有效变换（含 zoom），否则拉远视野后
+            # 玩家屏幕坐标算错 → 技能/投掷预瞄方向整体歪掉
+            _camx, _camy, _vsc = self.view_params_for(self.player)
+            player_screen_x = (self.player.x - _camx) * _vsc
+            player_screen_y = (self.player.y - _camy) * _vsc
             mouse_pos = pygame.mouse.get_pos()
             mouse_angle = math.atan2(mouse_pos[1] - player_screen_y, mouse_pos[0] - player_screen_x)
             self.mouse_angle = mouse_angle
@@ -861,13 +866,19 @@ class PlayingMixin:
                 if self.g_aim_started:
                     self.player.riot_gear.update_aim(self.mouse_angle, dt)
                     # 填充skill_caster，复用触控全部数据
-                    self.skill_caster.set_player_pos(self.player.x, self.player.y, self.camera.x, self.camera.y)
+                    self.skill_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
                     max_dist = self._get_skill_max_distance(self.selected_skill)
                     self.skill_caster.set_max_distance(max_dist)
                     self.skill_caster.set_aim_angle(self.mouse_angle)
+                    # v2.9.33：制导导弹 = 鼠标位置即落点（不再靠方向+比例）
+                    if self.selected_skill == SkillType.AIRSTRIKE:
+                        _mw = self.screen_to_world(mouse_pos[0], mouse_pos[1], self.player)
+                        self.skill_caster.direct_target = _mw
+                    else:
+                        self.skill_caster.direct_target = None
                     # 根据鼠标到玩家的屏幕距离动态计算距离比例（范围圈跟随鼠标）
                     mouse_screen_dist = math.hypot(mouse_pos[0] - player_screen_x, mouse_pos[1] - player_screen_y)
-                    max_screen_dist = max_dist * self.scale
+                    max_screen_dist = max_dist * _vsc
                     distance_ratio = min(1.0, max(0.1, mouse_screen_dist / max_screen_dist)) if max_screen_dist > 0 else 1.0
                     self.skill_caster.set_distance_ratio(distance_ratio)
             else:
@@ -881,12 +892,13 @@ class PlayingMixin:
                     self.throwable_caster.is_aiming = True
 
                 if self.q_aim_started:
-                    self.throwable_caster.set_player_pos(self.player.x, self.player.y, self.camera.x, self.camera.y)
+                    _camx, _camy, _vsc = self.view_params_for(self.player)
+                    self.throwable_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
                     self.throwable_caster.set_max_distance(self.throwable_max_dist)
                     self.throwable_caster.set_aim_angle(self.mouse_angle)
                     # 范围圈跟随鼠标：根据鼠标到玩家的屏幕距离计算距离比例
                     mouse_screen_dist = math.hypot(mouse_pos[0] - player_screen_x, mouse_pos[1] - player_screen_y)
-                    max_screen_dist = self.throwable_max_dist * self.scale
+                    max_screen_dist = self.throwable_max_dist * _vsc
                     distance_ratio = min(1.0, max(0.1, mouse_screen_dist / max_screen_dist)) if max_screen_dist > 0 else 1.0
                     self.throwable_caster.set_distance_ratio(distance_ratio)
             else:
@@ -918,14 +930,13 @@ class PlayingMixin:
                     for _e2 in _tev:
                         if _e2.get("type") == "down":
                             _sx, _sy = _e2.get("pos", (0, 0))
-                            self.player.qte_break_tap = (
-                                self.camera.x + _sx / self.scale,
-                                self.camera.y + _sy / self.scale)
+                            _wx, _wy = self.screen_to_world(_sx, _sy, self.player)
+                            self.player.qte_break_tap = (_wx, _wy)
                             break
             except Exception:
                 pass
             # v2.9.32：全屏地图打开时，世界操控（摇杆/射击/技能）全部冻结，
-            # 触控只留给地图按钮（已由 _update_map_input 处理）
+            # v2.9.33：小地图已删除，触控不再有地图按钮分支
             if getattr(self, "map_open", False):
                 self.joystick.active = False
                 _tev = []
@@ -1038,10 +1049,19 @@ class PlayingMixin:
                     _rg_aim.grapple_locked_target = None
 
             # 技能释放按钮 - 支持拖拽改变方向和距离
-            self.skill_caster.set_player_pos(self.player.x, self.player.y, self.camera.x, self.camera.y)
+            _camx, _camy, _vsc = self.view_params_for(self.player)
+            self.skill_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
             self.skill_caster.set_max_distance(self._get_skill_max_distance(self.selected_skill))
             # 保存释放前的瞄准状态（handle_touch会在up时重置is_aiming）
             cast_result = self.skill_caster.handle_touch(_tev, self.scale)
+            # v2.9.33：制导导弹长按拖拽——手指所在处即落点（松手发射）
+            try:
+                if self.selected_skill == SkillType.AIRSTRIKE:
+                    if getattr(self.skill_caster, "pressed", False) and self.skill_caster.last_pos is not None:
+                        self.skill_caster.direct_target = self.screen_to_world(
+                            self.skill_caster.last_pos[0], self.skill_caster.last_pos[1], self.player)
+            except Exception:
+                pass
             # v2.2.9 触控长按瞄准：钩爪锁定圈同步更新（修复触控端锁定圈完全失效/中心错位）
             try:
                 _rg_t = self.player.riot_gear
@@ -1095,7 +1115,7 @@ class PlayingMixin:
                     self._use_skill(self.selected_skill)
 
             # 投掷物释放按钮 - 支持短按快投、长按瞄准
-            self.throwable_caster.set_player_pos(self.player.x, self.player.y, self.camera.x, self.camera.y)
+            self.throwable_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
             self.throwable_caster.set_max_distance(self.throwable_max_dist)
             throw_result = self.throwable_caster.handle_touch(_tev, self.scale)
             if throw_result:
@@ -1712,7 +1732,8 @@ class PlayingMixin:
             # 长期分叉。现在一律以 world 的统一池为准（内含 32 种全部类型），
             # 地图权重只作为**额外加权候选**，不再替换类型。
             boss_types = (EnemyType.BOSS_LONG, EnemyType.BOSS_XIANG, EnemyType.BOSS_MUTANT,
-                         EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG)
+                         EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
+                         EnemyType.BOSS_FALSEGOD)
             if spawn_type not in boss_types:
                 _weights = self.map_config.get("enemy_weights", {})
                 if _weights and random.random() < 0.35:
@@ -1763,6 +1784,13 @@ class PlayingMixin:
                     pass
             except Exception:
                 pass
+            # v2.9.33：伪神登场 → 同步生成 4 位使徒（王车易位/处决体系）
+            if spawn_type == EnemyType.BOSS_FALSEGOD:
+                try:
+                    from zombie_pkg.mix_falsegod import spawn_falsegod_encounter
+                    spawn_falsegod_encounter(self, enemy)
+                except Exception as _e:
+                    logger.log_exception(_e)
             if getattr(enemy, "is_boss", False):
                 # v2.4.0 boss 软性限制圈：中心=生成点，半径随波次增大（出圈减速拉回，不硬阻挡）
                 try:
@@ -2381,7 +2409,7 @@ class PlayingMixin:
                     self.enemy_projectiles.append(proj)
 
             # 怪物与障碍物碰撞
-            if self.world.check_collision(enemy.get_rect()):
+            if self.world.check_collision_for_enemy(enemy.get_rect()):
                 enemy.x -= enemy.speed * dt * 60 * 0.5
                 enemy.y -= enemy.speed * dt * 60 * 0.5
 

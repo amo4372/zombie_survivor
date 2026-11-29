@@ -286,25 +286,42 @@ class PlayerRegistryMixin:
             pass
         return getattr(self, "skill_caster", None)
 
+    def skill_effect_radius(self, skill_type, player=None):
+        """v2.9.33：技能**真实**范围圈半径（随等级变化，不再写死）。
+
+        以 skills.py 的 base_radius + radius_per_level 为准，叠加技能自身
+        的特殊倍率（手雷满级核弹 +50%、制导导弹按弹头类型放大）。
+        """
+        pl = player if player is not None else getattr(self, "player", None)
+        if pl is None or skill_type is None:
+            return 0.0
+        try:
+            from config import SkillType
+            sk = pl.skill_tree.get_skill(skill_type) if hasattr(pl, "skill_tree") else None
+            lv = max(1, int(getattr(sk, "current_level", 1) or 1)) if sk else 1
+            base = float(sk.get_effective_radius()) if sk else 0.0
+            if skill_type == SkillType.GRENADE:
+                # 满级核弹附魔：范围 +50%
+                return (base or 180.0 + 20.0 * lv) * (1.5 if lv >= 5 else 1.0)
+            if skill_type == SkillType.AIRSTRIKE:
+                from zombie_pkg.mix_skills import missile_impact_radius
+                return missile_impact_radius(lv)
+            if skill_type == SkillType.SCAN:
+                return 520.0 + 180.0 * lv
+            return base
+        except Exception:
+            return 0.0
+
     def _skill_circle_radius_for(self, player):
-        """v2.9.32：该玩家当前选中技能的"范围圈半径"（0 = 无圈）。"""
+        """该玩家当前选中技能的"范围圈半径"（0 = 无圈）。"""
         try:
             _sk = getattr(self, "selected_skill", None)
-            if player is getattr(self, "player2", None):
-                _sk = getattr(self, "p2_selected_skill", None) or _sk
+            _i = self._slot_i(player) if hasattr(self, "_slot_i") else 0
+            if _i > 0:
+                _sk = getattr(self, self.SKILL_ATTRS[_i], None) or _sk
             if _sk is None:
                 return 0.0
-            from config import SkillType
-            _map = {
-                SkillType.GRENADE: 150.0,
-                SkillType.AIRSTRIKE: 190.0,
-                SkillType.SCAN: 1420.0,
-            }
-            for _n, _r in (("BLACKHOLE", 210.0), ("MEDIC_POD", 160.0), ("FEARLESS_CHARGE", 0.0)):
-                _v = getattr(SkillType, _n, None)
-                if _v is not None:
-                    _map[_v] = _r
-            return float(_map.get(_sk, 0.0) or 0.0)
+            return float(self.skill_effect_radius(_sk, player) or 0.0)
         except Exception:
             return 0.0
 
@@ -372,7 +389,6 @@ class PlayerRegistryMixin:
                     _aim_r = self._skill_circle_radius_for(player)
                 except Exception:
                     _aim_r = 0.0
-            _circle_want = (_skill_d + _aim_r) if (_casting and _aim_r > 0) else 0.0
             if not _aiming:
                 try:
                     cam._zoom_anchor = None
@@ -380,16 +396,27 @@ class PlayerRegistryMixin:
                     pass
                 _target = _base
             else:
-                _want = max(_circle_want,
-                            _skill_d,
+                _want = max(_skill_d,
                             _wr * (0.35 + 0.65 * _ratio) if _charge else 0.0)
-                if _want <= 0:
+                if _want <= 0 and _aim_r <= 0:
                     _target = _base
                 else:
-                    _vis = 0.5 * min(float(getattr(self, "scaled_width", 1280) or 1280),
-                                     float(getattr(self, "scaled_height", 720) or 720))
-                    _z = _vis / max(1.0, float(_want))
-                    _target = max(0.45, min(_base, _z))
+                    # v2.9.33：视野必须完整装下「目标中心 + 半径」。
+                    # 旧版用 scaled_width（全屏）计算 split 视口，P2 只按左半屏
+                    # 宽高算 → 圈必然溢出；现在用**该视口自身**的世界像素尺寸。
+                    try:
+                        _vw = float(getattr(cam, "width", 0) or 0) * float(getattr(self, "scale", 1.0) or 1.0)
+                        _vh = float(getattr(cam, "height", 0) or 0) * float(getattr(self, "scale", 1.0) or 1.0)
+                    except Exception:
+                        _vw = float(getattr(self, "scaled_width", 1280) or 1280)
+                        _vh = float(getattr(self, "scaled_height", 720) or 720)
+                    if _vw <= 0 or _vh <= 0:
+                        _vw, _vh = 1280.0, 720.0
+                    _margin = 36.0
+                    _need = float(_want + _aim_r)
+                    _z = (0.5 * min(_vw, _vh) - _margin) / max(1.0, _need)
+                    # 允许缩到 0.30（与 camera_view / compute_zoom_cam 的钳制一致）
+                    _target = max(0.30, min(_base, _z))
                 # 拉远时的观察锚点：玩家与目标圈中心的中点（而非死盯玩家）
                 try:
                     if _skill_d > 0 and _casting:
@@ -533,6 +560,48 @@ class PlayerRegistryMixin:
 
     def ensure_camera(self, player_or_tag):
         return self.camera_for(player_or_tag)
+
+    # ============ v2.9.33 统一视口变换（世界 ↔ 屏幕） ============
+    def viewport_rect_for(self, player=None):
+        """该玩家视口在全屏中的 (x, y, w, h)。单人 = 全屏，分屏 = 左右半屏。"""
+        pl = player if player is not None else getattr(self, "player", None)
+        try:
+            _humans = [p for p in self.registered_players()
+                       if p is not None and not getattr(p, "is_bot", False)]
+        except Exception:
+            _humans = [p for p in (getattr(self, "player", None),
+                                   getattr(self, "player2", None)) if p is not None]
+        if not _humans:
+            _humans = [pl] if pl is not None else []
+        if len(_humans) <= 1 or pl is None:
+            return 0, 0, int(getattr(self, "scaled_width", 1280) or 1280), \
+                int(getattr(self, "scaled_height", 720) or 720)
+        try:
+            _i = _humans.index(pl)
+        except ValueError:
+            _i = 0
+        _w = int(getattr(self, "scaled_width", 1280) or 1280) // len(_humans)
+        _h = int(getattr(self, "scaled_height", 720) or 720)
+        return _i * _w, 0, _w, _h
+
+    def view_params_for(self, player=None):
+        """(cam_x, cam_y, scale) —— 与渲染完全同口径（含 zoom/分屏/震动）。"""
+        from renderer_pkg.view_transform import camera_view
+        pl = player if player is not None else getattr(self, "player", None)
+        cam = self.camera_for(pl) if pl is not None else getattr(self, "camera", None)
+        return camera_view(cam, pl, float(getattr(self, "scale", 1.0) or 1.0))
+
+    def world_to_screen(self, wx, wy, player=None):
+        from renderer_pkg.view_transform import world_to_screen
+        cam_x, cam_y, sc = self.view_params_for(player)
+        ox, oy, _, _ = self.viewport_rect_for(player)
+        return world_to_screen(wx, wy, cam_x, cam_y, sc, ox, oy)
+
+    def screen_to_world(self, sx, sy, player=None):
+        from renderer_pkg.view_transform import screen_to_world
+        cam_x, cam_y, sc = self.view_params_for(player)
+        ox, oy, _, _ = self.viewport_rect_for(player)
+        return screen_to_world(sx, sy, cam_x, cam_y, sc, ox, oy)
 
     def controls_for(self, player):
         """玩家的控件集合（P1 的控件由 UI 层装配；其余槽位惰性建空字典）"""

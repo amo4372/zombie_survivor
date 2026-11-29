@@ -952,7 +952,7 @@ class InputMixin:
         # v2.9.31 开发者模式：指定升级哪个技能（循环切换目标技能 + 技能+1）
         player = self._dev_player_entity(index)
         try:
-            _tgts = self._dev_skill_targets()
+            _tgts = self._dev_skill_targets(player)
             _cur_sk = None
             if player is not None and _tgts:
                 _pick_t = _tgts[int(getattr(st, "skill_pick", 0)) % len(_tgts)]
@@ -983,10 +983,24 @@ class InputMixin:
         st.buttons = btns
         return btns
 
-    def _dev_skill_targets(self):
-        """开发者面板可指定升级的主动技能列表"""
+    def _dev_skill_targets(self, player=None):
+        """开发者面板可指定升级的技能列表。
+
+        v2.9.33：改为直接遍历该玩家技能树里的**全部技能（含被动）**，
+        旧版只列 22 个主动技能名，被动技能（生命/伤害/射速/护甲…）无法升级。
+        """
         from config import SkillType as _ST
-        _names = ("DASH", "GRENADE", "AIRSTRIKE", "TURRET", "GRAPPLE_PULL",
+        _pl = player if player is not None else getattr(self, "player", None)
+        try:
+            _skills = list(getattr(_pl.skill_tree, "skills", []) or [])
+            if _skills:
+                return [s.skill_type for s in _skills]
+        except Exception:
+            pass
+        _names = ("HEALTH_UP", "SPEED_UP", "DAMAGE_UP", "FIRE_RATE_UP", "RELOAD_UP",
+                  "CRIT_CHANCE_UP", "CRIT_DAMAGE_UP", "LIFE_STEAL", "ARMOR_UP",
+                  "PICKUP_RANGE", "EXP_BOOST", "COOLDOWN_REDUCTION",
+                  "DASH", "GRENADE", "AIRSTRIKE", "TURRET", "GRAPPLE_PULL",
                   "TIME_SLOW", "OVERLOAD", "BLINK", "BLACK_HOLE", "ICE_NOVA",
                   "CHAIN_LIGHTNING", "BERSERK", "PHANTOM_STRIKE", "MEDIC_POD",
                   "FEARLESS_CHARGE", "WAR_CRY", "PURIFY", "RIOT_GEAR",
@@ -1024,107 +1038,8 @@ class InputMixin:
             out.append((int(x), int(y)))
         return out
 
-    def _map_screen_to_world(self, pos):
-        """v2.9.32：把地图面板上的屏幕坐标换算成世界坐标（导弹选点用）"""
-        try:
-            _tr = getattr(self, "map_transform", None)
-            if not _tr:
-                return None
-            _b = getattr(getattr(self, "world", None), "bounds", None)
-            _lo = float(_b[0]) if _b else 0.0
-            _hi = float(_b[1]) if _b else 14000.0
-            _wx = (float(pos[0]) - float(_tr["offx"])) / max(1e-6, float(_tr["k"]))
-            _wy = (float(pos[1]) - float(_tr["offy"])) / max(1e-6, float(_tr["k"]))
-            return (max(_lo, min(_hi, _wx)), max(_lo, min(_hi, _wy)))
-        except Exception:
-            return None
-
-    def _update_map_input(self, touches=None):
-        """v2.9.32 地图按钮 / 地图面板 / 导弹选点的点击处理。
-
-        - 关闭态：点击右下地图按钮 → 打开
-        - 打开态：✕ / + / - 可用
-        - 导弹选点态：地图上按住 ≥0.4s 再松手 → 发射
-        """
-        try:
-            if self.state != GameState.PLAYING:
-                return
-            _rects = {}
-            for _name in ("map_btn_rect", "map_close_rect",
-                          "map_zoom_in_rect", "map_zoom_out_rect"):
-                _r = getattr(self, _name, None)
-                if _r is not None:
-                    _rects[_name] = _r
-            if not _rects:
-                return
-            for _ev in (touches or []):
-                _etype = _ev.get("type")
-                if _etype not in ("down", "up"):
-                    continue
-                _pos = _ev.get("pos", (0, 0))
-                _open = bool(getattr(self, "map_open", False))
-                # ---- 导弹选点：长按地面 ----
-                if _open and getattr(self, "missile_target_mode", False):
-                    _cr0 = _rects.get("map_close_rect")
-                    if _cr0 is not None and _cr0.collidepoint(_pos):
-                        if _etype == "down":
-                            self.missile_target_mode = False
-                            self.missile_target = None
-                            self.map_open = False
-                            return
-                        continue
-                    if _etype == "down":
-                        self._missile_press_pos = _pos
-                        import time as _tm
-                        self._missile_press_at = _tm.time()
-                        _mt = self._map_screen_to_world(_pos)
-                        if _mt is not None:
-                            self.missile_target = _mt
-                        continue
-                    if _etype == "up":
-                        import time as _tm
-                        _held = _tm.time() - float(getattr(self, "_missile_press_at", 0.0) or 0.0)
-                        _target = self._map_screen_to_world(_pos) or getattr(self, "missile_target", None)
-                        self._missile_press_pos = None
-                        if _held >= 0.4 and _target is not None:
-                            self.missile_target = _target
-                            self._skill_airstrike(_target)
-                        else:
-                            self.floating_texts.append(FloatingText(
-                                getattr(self.player, "x", 0), getattr(self.player, "y", 0) - 50,
-                                "按住地图 0.4 秒再松开才能发射",
-                                color=(255, 180, 120), lifetime=1.2))
-                        continue
-                if _etype != "down":
-                    continue
-                if _open:
-                    _cr = _rects.get("map_close_rect")
-                    if _cr is not None and _cr.collidepoint(_pos):
-                        self.map_open = False
-                        return
-                    _zi = _rects.get("map_zoom_in_rect")
-                    if _zi is not None and _zi.collidepoint(_pos):
-                        self.map_zoom = min(3.0, float(getattr(self, "map_zoom", 1.0) or 1.0) + 0.5)
-                        return
-                    _zo = _rects.get("map_zoom_out_rect")
-                    if _zo is not None and _zo.collidepoint(_pos):
-                        self.map_zoom = max(1.0, float(getattr(self, "map_zoom", 1.0) or 1.0) - 0.5)
-                        return
-                else:
-                    _br = _rects.get("map_btn_rect")
-                    if _br is not None and _br.collidepoint(_pos):
-                        self.map_open = True
-                        self.map_zoom = 1.0
-                        return
-        except Exception:
-            pass
-
     def _update_dev_panel(self, mouse_pos, mouse_pressed, touch_events, scale):
         """局内调试面板：按钮点击检测与功能执行（逐玩家独立面板）"""
-        try:
-            self._update_map_input(touch_events)
-        except Exception:
-            pass
         if not self.dev_mode:
             return
         for idx in (1, 2, 3, 4):
@@ -1172,12 +1087,12 @@ class InputMixin:
             st.disable_zombie_spawn = not st.disable_zombie_spawn
             self._dev_notify(idx, f"{st.label} 禁刷怪:{'开' if st.disable_zombie_spawn else '关'}", (180, 140, 200))
         elif action == "skill_cycle":
-            _tgts = self._dev_skill_targets()
+            _tgts = self._dev_skill_targets(player)
             if _tgts:
                 st.skill_pick = (int(getattr(st, "skill_pick", 0)) + 1) % len(_tgts)
                 self._rebuild_dev_buttons(idx)
         elif action == "skill_up":
-            _tgts = self._dev_skill_targets()
+            _tgts = self._dev_skill_targets(player)
             if _tgts and player is not None:
                 _t = _tgts[int(getattr(st, "skill_pick", 0)) % len(_tgts)]
                 _sk = player.skill_tree.get_skill(_t)
@@ -1349,22 +1264,8 @@ class InputMixin:
             elif key == pygame.K_v:
                 # v2.9.31：旧 V 键脉冲扫描已删除，扫描并入主动技能「战术扫描」
                 pass
-            elif key == pygame.K_m:
-                # v2.9.32：M 打开/关闭全屏地图
-                self.map_open = not bool(getattr(self, "map_open", False))
-                if self.map_open:
-                    self.map_zoom = 1.0
-            elif key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
-                if getattr(self, "map_open", False):
-                    self.map_zoom = min(3.0, float(getattr(self, "map_zoom", 1.0) or 1.0) + 0.25)
-            elif key in (pygame.K_MINUS, pygame.K_KP_MINUS):
-                if getattr(self, "map_open", False):
-                    self.map_zoom = max(1.0, float(getattr(self, "map_zoom", 1.0) or 1.0) - 0.25)
             elif key == pygame.K_ESCAPE:
-                if getattr(self, "map_open", False):
-                    self.map_open = False
-                else:
-                    self.state = GameState.PAUSED
+                self.state = GameState.PAUSED
         elif self.state == GameState.PAUSED:
             if key == pygame.K_ESCAPE:
                 self.state = GameState.PLAYING

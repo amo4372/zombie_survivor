@@ -264,6 +264,8 @@ class EnemyType(Enum):
     BOSS_QUEEN = auto()       # 尸潮女王 - 召唤+控制
     BOSS_TITAN = auto()       # 泰坦 - 巨型坦克Boss
     BOSS_WANG = auto()        # 王某 - 枪械+死神镰刀双形态，极强
+    BOSS_FALSEGOD = auto()    # 伪神 - 时间/空间之主，王车易位（v2.9.33）
+    APOSTLE_FALSEGOD = auto() # 伪神的使徒 - 只有处决攻击（v2.9.33）
     # === 精英怪 ===
     ELITE_BRUTE = auto()      # 精英蛮兵 - 高血量重击
     ELITE_ASSASSIN = auto()   # 精英刺客 - 高速高爆
@@ -777,7 +779,7 @@ SKILL_COOLDOWNS = {
     SkillType.DASH: 5.0,
     SkillType.GRENADE: 8.0,
     SkillType.TURRET: 15.0,
-    SkillType.AIRSTRIKE: 20.0,
+    SkillType.AIRSTRIKE: 35.0,   # v2.9.33 前摇/CD 拉长（导弹改为拖拽选点）
     SkillType.GRAPPLE_PULL: 2.0,
     SkillType.TIME_SLOW: 25.0,
     SkillType.OVERLOAD: 30.0,

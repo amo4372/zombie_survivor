@@ -1042,6 +1042,14 @@ class GameCore:
                     _c.reset_zoom()
         except Exception:
             pass
+        # v2.9.33：技能卡权重按模式刷新（单人下调战术扫描）
+        try:
+            for _p in self.registered_players():
+                _pt = getattr(_p, "skill_tree", None)
+                if _pt is not None and hasattr(_pt, "set_multiplayer"):
+                    _pt.set_multiplayer(self.is_multiplayer_active())
+        except Exception:
+            pass
         # 播放游戏音乐
         # 播放地图专属音乐（争分夺秒模式优先用 race_urgency.ogg，缺文件自动回退）
         map_music = self._resolve_map_music()
@@ -1099,6 +1107,10 @@ class GameCore:
             self.start_replay_recording()
             # v2.5.6 结算页标题（争分夺秒：挑战完成/挑战失败）
             self.result_title = None
+            # v2.9.33：新局清空伪神体系状态
+            self.falsegod = None
+            self.falsegod_executed = False
+            self.falsegod_exec_reason = None
             self._team_race_inited = False
             # v2.0.13/14：可选加载 .zmap 二进制大地图（默认空=原随机地图；缺失/损坏自动回退并提示）
             _mf = getattr(self.config, "MAP_FILE", "")
@@ -1388,13 +1400,6 @@ class GameCore:
                 pass
             # v2.9.32 自动扫描已彻底移除：不再有揭示周期，只有战术扫描快照
             self.pvp_reveal_active = False
-            # v2.9.32 全屏地图：默认关闭；打开后暂停世界交互只让地图可点
-            self.map_open = False
-            self.map_zoom = 1.0
-            self.map_btn_rect = None
-            self.map_close_rect = None
-            self.map_zoom_in_rect = None
-            self.map_zoom_out_rect = None
             # v2.5.2 多人局数统计（成就 mp_10_games）
             try:
                 if self.is_multiplayer_active() and getattr(self, 'records', None) is not None:
@@ -2320,6 +2325,13 @@ class GameCore:
         self.pvp_reveal_active = False
         # v2.9.31：原有「30s 自动脉冲扫描」已删除，扫描改为主动技能「战术扫描」。
         # 这里仅保证旧字段归零，避免任何 UI/旧存档把它当成开启状态。
+        # v2.9.33：伪神/使徒 Boss 逻辑（领域圈、处决读条、王车易位、抗性）
+        try:
+            from zombie_pkg.mix_falsegod import update_falsegod
+            update_falsegod(self, dt)
+        except Exception as _e:
+            logger.log_exception(_e)
+
         # 双人救援：每帧结算倒地/救援（全倒地时在此结束游戏）
         # v2.8.1：与 mix_playing 保持一致——先给死亡反应时间，不立刻结算
         if self.is_multiplayer_active() and self._update_rescue(dt):

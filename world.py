@@ -362,7 +362,10 @@ class GameWorld:
                 return
         if color is None:
             color = self._obs_color(otype)
-        self.obstacles.append({'rect': r, 'type': otype, 'color': color, 'rotation': rot})
+        _sp = otype in ('reactor', 'cooling_tower', 'water_tower', 'checkpoint',
+                        'generator', 'shed', 'building', 'house')
+        self.obstacles.append({'rect': r, 'type': otype, 'color': color,
+                               'rotation': rot, 'special': _sp})
 
     # ==================== v2.9.21 障碍物材质 / 弹道 / 视线 ====================
     # 六类材质，与 _obs_color 的 otype 一一对应：
@@ -463,7 +466,10 @@ class GameWorld:
         return _g
 
     def invalidate_obs_grid(self):
-        self._obs_grid = None
+        # v2.9.33 修复：此前误写成 self._obs_grid（不存在），网格永远不重建，
+        # 运行期新增/摧毁的障碍在碰撞里始终按旧网格算。
+        self._grid = {}
+        self._grid_built = False
 
     # ==================== v2.9.32 障碍物摧毁 / 爆炸清场 ====================
     def destroy_obstacle(self, obs, debris=True):
@@ -889,6 +895,32 @@ class GameWorld:
         return False
 
 
+    @staticmethod
+    def blocks_enemy(obs):
+        """v2.9.33：普通僵尸**可以穿过**掩体（沙袋/栅栏/箱子/车辆…），
+        只有地标级特殊建筑与大建筑（标记 special）真正阻挡它们。"""
+        if not obs:
+            return False
+        if obs.get('dead'):
+            return False
+        return bool(obs.get('special'))
+
+    def check_collision_for_enemy(self, rect):
+        """僵尸专用碰撞：只与 special 障碍判定（普通掩体可穿过）。"""
+        if len(self.obstacles) > 60:
+            self._ensure_grid()
+            _c = self._grid_cell
+            for _gx in range(rect.left // _c, rect.right // _c + 1):
+                for _gy in range(rect.top // _c, rect.bottom // _c + 1):
+                    for _obs in self._grid.get((_gx, _gy), ()):
+                        if self.blocks_enemy(_obs) and rect.colliderect(_obs['rect']):
+                            return True
+            return False
+        for obs in self.obstacles:
+            if self.blocks_enemy(obs) and rect.colliderect(obs['rect']):
+                return True
+        return False
+
     def is_position_safe(self, x, y, size):
         """检查位置是否安全（不在障碍物内）"""
         test_rect = pygame.Rect(x - size, y - size, size * 2, size * 2)
@@ -1225,6 +1257,8 @@ class HordeManager:
             EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
         ]
         random.shuffle(self.boss_queue)
+        # v2.9.33：伪神永远是最后的 Boss（最强，不参与随机序）
+        self.boss_queue.append(EnemyType.BOSS_FALSEGOD)
 
         # 故事/限时模式：确保至少刷一个Boss且其中一个爆疫苗
         self.story_boss_guaranteed = game_mode in (GameMode.STORY, GameMode.TIMED)

@@ -208,6 +208,16 @@ class Enemy:
                 "is_boss": True, "name": "泰坦",
                 "is_titan": True, "stomp_damage": 200, "stomp_radius": 150,
             },
+            EnemyType.BOSS_FALSEGOD: {
+                "hp": 46000, "speed": 0.55, "damage": 140, "size": 52,
+                "color": (196, 198, 214), "exp": 6000, "score": 9999,
+                "is_boss": True, "name": "伪神", "is_falsegod": True,
+            },
+            EnemyType.APOSTLE_FALSEGOD: {
+                "hp": 7200, "speed": 2.9, "damage": 0, "size": 26,
+                "color": (150, 96, 168), "exp": 1200, "score": 1800,
+                "is_boss": True, "name": "伪神使徒", "is_apostle": True,
+            },
             EnemyType.BOSS_WANG: {
                 "hp": 10000, "speed": 1.6, "damage": 70, "size": 36,
                 "color": (70, 70, 80), "exp": 1200, "score": 2500,
@@ -1496,6 +1506,8 @@ class Enemy:
 
         # Buff系统受伤倍率（燃烧加深伤害等）
         damage *= self.buff_manager.get_damage_taken_mult()
+        # v2.9.33：外部减伤/免疫钩子（伪神的使徒抗性走这里）
+        damage *= float(getattr(self, 'extra_damage_taken_mult', 1.0) or 0.0)
         # Mod 钩子：伤害结算，可修改最终伤害
         try:
             import mod_loader

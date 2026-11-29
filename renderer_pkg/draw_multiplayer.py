@@ -30,14 +30,15 @@ class SplitViewport:
     index: int          # 视口序号（从 0 开始，用于分隔线/标签定位）
 
 
-def _screen_pos_of(wx, wy, camera, scale, shake=True):
-    """世界坐标 → 视口局部屏幕坐标（与 _draw_playing_core 同口径）"""
-    if shake and hasattr(camera, "shake_x"):
-        cam_x = camera.x - getattr(camera, "shake_x", 0)
-        cam_y = camera.y - getattr(camera, "shake_y", 0)
-    else:
-        cam_x, cam_y = camera.x, camera.y
-    return (wx - cam_x) * scale, (wy - cam_y) * scale
+def _screen_pos_of(wx, wy, camera, scale, shake=True, player=None):
+    """世界坐标 → 视口局部屏幕坐标（与 _draw_playing_core 同口径）。
+
+    v2.9.33：必须走 view_transform（含 zoom），旧实现只用 camera.x + scale，
+    拉远视野后队友/敌人箭头、扫描标记全部偏移。
+    """
+    from renderer_pkg.view_transform import camera_view
+    cam_x, cam_y, sc = camera_view(camera, player, scale)
+    return (wx - cam_x) * sc, (wy - cam_y) * sc
 
 
 def draw_teammate_arrow(surface, vw, vh, sx, sy, label, downed,
@@ -105,7 +106,7 @@ def draw_teammate_indicators(renderer, game, viewports, vp):
             continue
         if _pvp and getattr(other.player, "team_id", 0) != _my_team:
             continue  # PvP 异阵营 = 敌人，不画队友绿箭头
-        sx, sy = _screen_pos_of(other.player.x, other.player.y, vp.camera, game.scale)
+        sx, sy = _screen_pos_of(other.player.x, other.player.y, vp.camera, game.scale, player=vp.player)
         dx, dy = other.player.x - vp.player.x, other.player.y - vp.player.y
         dist_m = math.hypot(dx, dy)
         draw_teammate_arrow(renderer.screen, sw, sh, sx, sy, other.label,
@@ -127,7 +128,7 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
         sw = vp.rect.width
         sh = vp.rect.height
         for _m in _marks:
-            sx, sy = _screen_pos_of(_m["x"], _m["y"], vp.camera, game.scale)
+            sx, sy = _screen_pos_of(_m["x"], _m["y"], vp.camera, game.scale, player=vp.player)
             _in_view = (10 <= sx <= sw - 10 and 10 <= sy <= sh - 10)
             if _in_view:
                 _mr = max(8, int(10 * game.scale))

@@ -4038,10 +4038,51 @@ class UiMixin:
 
         pygame.display.flip()
 
+    def _draw_falsegod_gameover(self):
+        """伪神处决专用结算底图：黑日 / 眼 / 空间裂纹，与普通死亡页明显区分。"""
+        import math as _m
+        sw, sh = self.game.scaled_width, self.game.scaled_height
+        cx, cy = sw // 2, int(sh * 0.38)
+        _bg = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        # 深红径向底色
+        for _i in range(9, 0, -1):
+            _r = int(min(sw, sh) * 0.16 * _i)
+            _a = int(10 + 12 * (9 - _i))
+            _s = pygame.Surface((_r * 2, _r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(_s, (60 + _i * 4, 6, 14, _a), (_r, _r), _r)
+            _bg.blit(_s, (cx - _r, cy - _r))
+        # 黑日
+        _R = int(min(sw, sh) * 0.22)
+        pygame.draw.circle(_bg, (10, 7, 14, 235), (cx, cy), _R)
+        pygame.draw.circle(_bg, (150, 24, 40, 200), (cx, cy), _R, 3)
+        # 文字/语法式的同心环（时间与空间）
+        for _k in range(3):
+            _rr = _R + 16 + _k * 22
+            _rect = pygame.Rect(cx - _rr, cy - _rr, _rr * 2, _rr * 2)
+            pygame.draw.arc(_bg, (210, 200, 240, 90), _rect, 0.3 + _k, 2.4 + _k, 2)
+        # 空间裂纹
+        for _ang in range(0, 360, 24):
+            _a = _m.radians(_ang)
+            _x1, _y1 = cx + _m.cos(_a) * (_R - 6), cy + _m.sin(_a) * (_R - 6)
+            _x2, _y2 = cx + _m.cos(_a) * (_R + 90), cy + _m.sin(_a) * (_R + 90)
+            pygame.draw.line(_bg, (120, 30, 44, 90), (_x1, _y1), (_x2, _y2), 1)
+        self.screen.blit(_bg, (0, 0))
+        try:
+            _t = self.game.font_title.render("伪 神 处 决", True, (240, 210, 214))
+            self.screen.blit(_t, _t.get_rect(center=(cx, cy + _R + int(52 * self.game.scale))))
+            _s2 = self.game.font.render("你未能逃出祂的领域 · 时间与空间在此终结", True,
+                                        (196, 186, 210))
+            self.screen.blit(_s2, _s2.get_rect(center=(cx, cy + _R + int(92 * self.game.scale))))
+        except Exception:
+            pass
+
     def _draw_game_over(self):
         overlay = pygame.Surface((self.game.scaled_width, self.game.scaled_height), pygame.SRCALPHA)
         overlay.fill((*VOID_BLACK[:3], 220))
         self.screen.blit(overlay, (0, 0))
+        # === v2.9.33：伪神处决的特殊结算画面 ===
+        if getattr(self.game, 'falsegod_executed', False):
+            self._draw_falsegod_gameover()
         scale = self.game.scale
         sw = self.game.scaled_width
         sh = self.game.scaled_height

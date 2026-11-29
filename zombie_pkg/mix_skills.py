@@ -434,10 +434,19 @@ class SkillsMixin:
             self._throw_skill_grenade(target_x, target_y)
             success = True
         elif skill_type == SkillType.AIRSTRIKE:
-            target_x = self.player.x + math.cos(angle) * actual_dist
-            target_y = self.player.y + math.sin(angle) * actual_dist
-            self._call_airstrike_at(target_x, target_y)
-            success = True
+            # v2.9.33：优先使用玩家在屏幕上拖出的真实落点（不再走小地图）
+            _dt = getattr(self._caster_for_player(self.player), "direct_target", None) \
+                if hasattr(self, "_caster_for_player") else None
+            if _dt is not None:
+                target_x, target_y = float(_dt[0]), float(_dt[1])
+            else:
+                target_x = self.player.x + math.cos(angle) * actual_dist
+                target_y = self.player.y + math.sin(angle) * actual_dist
+            success = self._skill_airstrike(target=(target_x, target_y))
+            try:
+                self._caster_for_player(self.player).direct_target = None
+            except Exception:
+                pass
         elif skill_type == SkillType.DASH:
             self.player.facing_angle = math.degrees(angle)
             # 冲刺距离也受 distance_ratio 影响
@@ -598,45 +607,24 @@ class SkillsMixin:
         return True
 
     def _skill_airstrike(self, target=None):
-        """制导导弹打击（v2.9.32：改为「地图长按选点」释放）
+        """制导导弹打击（v2.9.33：屏幕长按拖拽选点，不再打开小地图/全景地图）。
 
-        释放流程：
-          1) 按下技能键（G / 技能按钮）→ 进入地图选点模式（自动打开全屏地图）
-          2) 在地图上**长按**（≥0.4s）选择落点 → 松开即发射
-          3) 发射后全图播报，落点圈在来临的 10s 内显示，之后导弹落地
-        Lv5 = 核弹头（全图红色特殊播报，范围覆盖半张地图）
+        流程：长按技能键 → 手指（或鼠标）在画面上拖出落点圈 → 松手即发射；
+        蓄力期间全图播报，落点圈只在来袭前 N 秒显示；Lv5 = 核弹头。
         """
         if self.player is None:
             return False
         airstrike_skill = self.player.skill_tree.get_skill(SkillType.AIRSTRIKE)
         skill_level = max(1, int(airstrike_skill.current_level if airstrike_skill else 1))
 
-        if target is None and not getattr(self, "missile_target_mode", False):
-            # 进入地图选点
-            self.missile_target_mode = True
-            self.map_open = True
-            self.map_zoom = max(1.0, float(getattr(self, "map_zoom", 1.0) or 1.0))
-            self.missile_target = None
-            self.missile_press_t = 0.0
-            self.missile_level = skill_level
-            self.floating_texts.append(FloatingText(
-                self.player.x, self.player.y - 50, "在地图上长按选择导弹落点",
-                color=(255, 180, 80), lifetime=2.4))
-            return True
-
         if target is None:
-            target = getattr(self, "missile_target", None)
-        self.missile_target_mode = False
-        try:
-            self.map_open = False
-        except Exception:
-            pass
-        if target is None:
-            self.floating_texts.append(FloatingText(
-                self.player.x, self.player.y - 50, "未选择落点，导弹取消",
-                color=(200, 200, 200), lifetime=1.6))
-            return False
+            # 兼容短按：沿当前朝向前方落点（不再进入选点态/开地图）
+            _ang = math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0))
+            _d = float(self._get_skill_max_distance(SkillType.AIRSTRIKE) or 500.0)
+            target = (self.player.x + math.cos(_ang) * _d,
+                      self.player.y + math.sin(_ang) * _d)
         aim_x, aim_y = float(target[0]), float(target[1])
+        self.missile_target_mode = False
 
         effects = ["basic"]
         if skill_level >= 3:
@@ -644,7 +632,7 @@ class SkillsMixin:
         if skill_level >= 5:
             effects.append("emp")
 
-        radius = 120 + skill_level * 25
+        _impact_r = missile_impact_radius(skill_level)
         if not hasattr(self, "missiles"):
             self.missiles = []
 
@@ -656,30 +644,29 @@ class SkillsMixin:
                 if not getattr(e, "alive", False):
                     continue
                 d = math.hypot(e.x - aim_x, e.y - aim_y)
-                if d <= radius * 3 and (best is None or d < best):
+                if d <= _impact_r * 0.6 and (best is None or d < best):
                     best = d
                     tgt = e
         except Exception:
             pass
         tx, ty = (tgt.x, tgt.y) if tgt is not None else (aim_x, aim_y)
 
-        _map_size = float(getattr(getattr(self, "world", None), "LIMITED_SIZE", 14000) or 14000)
-        _impact_r = (min(6000.0, _map_size * 0.44) if skill_level >= 5
-                     else max(620.0, radius * 4.2))
+        # v2.9.33：前摇拉长（普通 11.5s / 核弹 14s）；导弹从更高处、更慢下落
+        _delay = 14.0 if skill_level >= 5 else 11.5
         self.missiles.append({
-            "x": tx + 60, "y": ty - 2600,
+            "x": tx + 60, "y": ty - 3600,
             "tx": tx, "ty": ty, "target": tgt,
-            "speed": 700, "delay": 7.2, "t": 0.0,
+            "speed": 520, "delay": _delay, "t": 0.0,
             "effects": list(effects),
             "is_nuke": bool(skill_level >= 5),
             "impact_r": _impact_r,
+            "level": skill_level,
             "trail_t": 0.0, "done": False,
         })
-        # v2.9.32 全图播报（核弹特殊）
         self.missile_broadcast = {
             "text": ("☢ 核弹来袭！立即远离红圈！" if skill_level >= 5
                      else "制导导弹来袭！"),
-            "timer": 10.0, "nuke": bool(skill_level >= 5),
+            "timer": _delay, "nuke": bool(skill_level >= 5),
         }
         return True
 
@@ -1796,6 +1783,18 @@ class SkillsMixin:
                         velocity_range=(-60, 60), lifetime_range=(0.2, 0.4))
         except Exception:
             pass
+
+def missile_impact_radius(skill_level):
+    """v2.9.33 制导导弹真实爆炸半径（也是预瞄圈半径）。
+
+    - 普通弹头：1200 + 160*等级（Lv1 1360 → Lv4 1840）
+    - Lv5 核弹头：7000（约半张图，覆盖绝大多数战场）
+    """
+    lv = max(1, int(skill_level or 1))
+    if lv >= 5:
+        return 7000.0
+    return float(1200 + 160 * lv)
+
 
 
     # v2.9.11：这里原先还有一份**同名** `_apply_skill_card(self, skill)`

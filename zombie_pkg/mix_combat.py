@@ -232,8 +232,9 @@ class CombatMixin:
             alpha = int(220 - i * 25)
             shock_surf = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
             pygame.draw.circle(shock_surf, (255, 255, 255, alpha), (radius, radius), radius, max(2, int(4 - i * 0.4)))
-            self.screen.blit(shock_surf, (int((target_x - self.camera.x) * self.scale) - radius,
-                                         int((target_y - self.camera.y) * self.scale) - radius))
+            _camx, _camy, _vsc = self.view_params_for(self.player)
+            self.screen.blit(shock_surf, (int((target_x - _camx) * _vsc) - radius,
+                                         int((target_y - _camy) * _vsc) - radius))
 
         # 烟雾 - 大量
         for _ in range(35):
@@ -340,8 +341,7 @@ class CombatMixin:
         # 计算投掷方向
         if self.config.control_mode == ControlMode.KEYBOARD:
             mouse_pos = pygame.mouse.get_pos()
-            target_x = mouse_pos[0] / self.scale + self.camera.x
-            target_y = mouse_pos[1] / self.scale + self.camera.y
+            target_x, target_y = self.screen_to_world(mouse_pos[0], mouse_pos[1], self.player)
         else:
             angle_rad = math.radians(self.player.facing_angle)
             target_x = self.player.x + math.cos(angle_rad) * 300

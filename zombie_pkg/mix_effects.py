@@ -441,22 +441,24 @@ class EffectsMixin:
             if not hasattr(self, "blast_fx"):
                 self.blast_fx = []
             if has_nuke:
-                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 3.2,
-                                      "r0": 40, "r1": explosion_radius * 0.55, "kind": "fireball"})
-                for _i, _k in enumerate((0.55, 0.85, 1.25, 1.9)):
-                    self.blast_fx.append({"x": x, "y": y, "t": -_i * 0.22, "dur": 1.6 + 0.3 * _i,
+                # v2.9.33：更慢更持久的大火球 + 5 层慢速冲击波 + 缓慢升起的蘑菇云
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 6.5,
+                                      "r0": 60, "r1": explosion_radius * 0.5, "kind": "fireball"})
+                for _i, _k in enumerate((0.45, 0.7, 1.0, 1.35, 1.8)):
+                    self.blast_fx.append({"x": x, "y": y, "t": -_i * 0.55,
+                                          "dur": 3.4 + 0.7 * _i,
                                           "r0": 40, "r1": explosion_radius * _k, "kind": "ring"})
-                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 4.5,
-                                      "r0": 80, "r1": explosion_radius * 0.16, "kind": "mushroom"})
-                self.floating_texts.append(FloatingText(x, y - 60, "☢ 核爆！", color=(255, 140, 60), lifetime=3.0))
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 8.0,
+                                      "r0": 90, "r1": explosion_radius * 0.22, "kind": "mushroom"})
+                self.floating_texts.append(FloatingText(x, y - 60, "☢ 核爆！", color=(255, 140, 60), lifetime=4.0))
             else:
-                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 1.1,
-                                      "r0": 30, "r1": explosion_radius * 0.55, "kind": "fireball"})
-                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 0.9,
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 2.4,
+                                      "r0": 30, "r1": explosion_radius * 0.5, "kind": "fireball"})
+                self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 2.2,
                                       "r0": 30, "r1": explosion_radius * 0.9, "kind": "ring"})
             # 上限保护，避免叠加几十个后掉帧
-            if len(self.blast_fx) > 24:
-                del self.blast_fx[:len(self.blast_fx) - 24]
+            if len(self.blast_fx) > 30:
+                del self.blast_fx[:len(self.blast_fx) - 30]
         except Exception:
             pass
 

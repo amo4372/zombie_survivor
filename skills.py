@@ -161,6 +161,8 @@ class SkillTree:
         # 最近升级的被动技能（倾向性）：升级某被动后，后续几次技能卡更倾向再次出现它
         self._last_upgraded_passive = None
         self._passive_boost_remaining = 0
+        # v2.9.33：单人模式「战术扫描」权重下调（多人模式维持原权重）
+        self.solo_mode = True
 
     def _apply_tuning(self):
         """平衡调整：被动技能最高3级；减弱技能间前置依赖"""
@@ -522,6 +524,10 @@ class SkillTree:
                 available.append(skill)
         return available
 
+    def set_multiplayer(self, on):
+        """v2.9.33：多人模式下恢复战术扫描正常权重。"""
+        self.solo_mode = not bool(on)
+
     def get_random_skill_cards(self, count=3, current_weapon=None):
         """随机获取技能卡供选择（基于技能权重的归一化爆率系统）
         
@@ -548,6 +554,13 @@ class SkillTree:
         weights = []
         for skill in available:
             w = skill.weight
+            # v2.9.33：单人模式战术扫描出现率下调（多人里它才有团队价值）
+            try:
+                if getattr(self, "solo_mode", True) and \
+                        getattr(skill, "skill_type", None) == SkillType.SCAN:
+                    w *= 0.35
+            except Exception:
+                pass
             if not skill.is_active and 0 < skill.current_level < skill.max_level:
                 w *= 4.0  # 已拥有未满级的被动技能：倾向继续强化（高权重更易再次出现）
             elif skill.current_level == 0 and not skill.is_active:

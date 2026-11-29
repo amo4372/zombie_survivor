@@ -124,6 +124,11 @@ class SkillCaster:
         self.reload_progress = 0
         self.is_reloading = False
         self.max_skill_distance = 500  # 默认最大技能距离
+        # v2.9.33：范围圈半径改由技能真实数据驱动（随等级变化），
+        # 以及「屏幕直指目标」（导弹拖拽落点）支持
+        self.aim_radius = 0.0
+        self.direct_target = None
+        self.last_pos = None
 
     def get_scaled_pos(self, scale=1.0):
         return (self.base_x * scale, self.base_y * scale, self.base_radius * scale)
@@ -183,6 +188,7 @@ class SkillCaster:
         return self.just_released
 
     def _update_aim(self, tx, ty, bx, by, scale):
+        self.last_pos = (tx, ty)   # v2.9.33：导弹拖拽选点需要手指真实屏幕坐标
         dx = tx - bx
         dy = ty - by
         dist = math.hypot(dx, dy)
@@ -259,7 +265,7 @@ class SkillCaster:
             screen.blit(cd_bg, (cd_rect.x - 4, cd_rect.y - 2))
             screen.blit(cd_text, cd_rect)
 
-    def _draw_aim_preview(self, screen, skill_type, scale, cam_x=None, cam_y=None, player=None):
+    def _draw_aim_preview(self, screen, skill_type, scale, cam_x=None, cam_y=None, player=None, ox=0, oy=0):
         # v2.9.32：必须用「当前帧实际用于世界绘制的摄像机与缩放」，
         # 否则摄像机跟随/拉远（瞄准 zoom）时会残留上一帧位置 →
         # 预瞄线起点不在玩家身上、范围圈整体偏移。
@@ -267,13 +273,26 @@ class SkillCaster:
         _py_world = player.y if player is not None else self.player_y
         _camx = cam_x if cam_x is not None else self.camera_x
         _camy = cam_y if cam_y is not None else self.camera_y
-        px = int((_px_world - _camx) * scale)
-        py = int((_py_world - _camy) * scale)
+        # v2.9.33：scale 可能是「原始 scale * zoom」的有效缩放，cam 也是本帧
+        # 实际使用的相机；两者同口径 → 预瞄必然从玩家身上射出。
+        # v2.9.33 修复：分屏时视口有 ox 偏移。旧版不传 ox/oy，P2 的预瞄起点
+        # 会被整体画到左半屏（看起来"线不是从玩家身上出来"）。
+        px = int(ox + (_px_world - _camx) * scale)
+        py = int(oy + (_py_world - _camy) * scale)
 
         # 使用distance_ratio计算实际距离
         dist = self.max_skill_distance * self.distance_ratio
-        target_x = px + math.cos(self.angle) * dist * scale
-        target_y = py + math.sin(self.angle) * dist * scale
+        # v2.9.33：屏幕直指目标（导弹在地面/屏幕拖拽选点）优先
+        _dt = getattr(self, "direct_target", None)
+        if _dt is not None:
+            target_x = int(ox + (float(_dt[0]) - _camx) * scale)
+            target_y = int(oy + (float(_dt[1]) - _camy) * scale)
+        else:
+            target_x = px + math.cos(self.angle) * dist * scale
+            target_y = py + math.sin(self.angle) * dist * scale
+        # 真实范围圈半径（世界单位 → 屏幕像素）
+        _rw = float(getattr(self, "aim_radius", 0.0) or 0.0)
+        _R = int(_rw * scale) if _rw > 0 else 0
 
         if skill_type == SkillType.GRENADE:
             points = []
@@ -284,22 +303,27 @@ class SkillCaster:
                 points.append((arc_x, arc_y))
             if len(points) >= 2:
                 pygame.draw.lines(screen, ORANGE, False, points, max(1, int(2 * scale)))
-            range_surf = pygame.Surface((int(300 * scale), int(300 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*ORANGE[:3], 40), (int(150 * scale), int(150 * scale)), int(150 * scale))
-            screen.blit(range_surf, (int(target_x - 150 * scale), int(target_y - 150 * scale)))
-            pygame.draw.circle(screen, ORANGE, (int(target_x), int(target_y)), int(150 * scale), max(1, int(2 * scale)))
+            _gr = _R if _R > 0 else int(180 * scale)
+            range_surf = pygame.Surface((max(2, _gr * 2), max(2, _gr * 2)), pygame.SRCALPHA)
+            pygame.draw.circle(range_surf, (*ORANGE[:3], 40), (_gr, _gr), _gr)
+            screen.blit(range_surf, (int(target_x - _gr), int(target_y - _gr)))
+            pygame.draw.circle(screen, ORANGE, (int(target_x), int(target_y)), _gr, max(1, int(2 * scale)))
             # 距离指示
             dist_text = f"{int(dist)}m"
             dt_surf = pygame.font.SysFont("arial", 12).render(dist_text, True, ORANGE)
             screen.blit(dt_surf, (int(target_x) + 10, int(target_y) - 20))
         elif skill_type == SkillType.AIRSTRIKE:
             # v2.9.30「制导导弹」：瞄准框改成导弹落点锁定环
+            # v2.9.33：落点圈 = 导弹真实爆炸半径（随等级/核弹变化）
+            _ar = _R if _R > 0 else int(900 * scale)
             draw_dashed_line(screen, RED, (px, py), (target_x, target_y),
                            dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(2 * scale)))
-            range_surf = pygame.Surface((int(260 * scale), int(260 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*RED[:3], 30), (int(130 * scale), int(130 * scale)), int(120 * scale))
-            screen.blit(range_surf, (int(target_x - 130 * scale), int(target_y - 130 * scale)))
-            pygame.draw.circle(screen, RED, (int(target_x), int(target_y)), int(120 * scale), max(1, int(2 * scale)))
+            range_surf = pygame.Surface((max(2, _ar * 2), max(2, _ar * 2)), pygame.SRCALPHA)
+            pygame.draw.circle(range_surf, (*RED[:3], 26), (_ar, _ar), _ar)
+            pygame.draw.circle(range_surf, (255, 80, 60, 90), (_ar, _ar), max(2, _ar // 2), max(1, int(2 * scale)))
+            screen.blit(range_surf, (int(target_x - _ar), int(target_y - _ar)))
+            pygame.draw.circle(screen, RED, (int(target_x), int(target_y)), _ar, max(2, int(3 * scale)))
+            pygame.draw.circle(screen, (255, 200, 140), (int(target_x), int(target_y)), _ar, max(1, int(1 * scale)))
             cs = int(15 * scale)
             pygame.draw.line(screen, RED, (int(target_x) - cs, int(target_y)), (int(target_x) + cs, int(target_y)), 2)
             pygame.draw.line(screen, RED, (int(target_x), int(target_y) - cs), (int(target_x), int(target_y) + cs), 2)
@@ -375,20 +399,22 @@ class SkillCaster:
         elif skill_type == SkillType.BLACK_HOLE:
             draw_dashed_line(screen, PURPLE, (px, py), (target_x, target_y),
                            dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(2 * scale)))
-            range_surf = pygame.Surface((int(300 * scale), int(300 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*PURPLE[:3], 50), (int(150 * scale), int(150 * scale)), int(150 * scale))
-            screen.blit(range_surf, (int(target_x - 150 * scale), int(target_y - 150 * scale)))
-            pygame.draw.circle(screen, PURPLE, (int(target_x), int(target_y)), int(150 * scale), max(1, int(2 * scale)))
+            _br = _R if _R > 0 else int(150 * scale)
+            range_surf = pygame.Surface((max(2, _br * 2), max(2, _br * 2)), pygame.SRCALPHA)
+            pygame.draw.circle(range_surf, (*PURPLE[:3], 50), (_br, _br), _br)
+            screen.blit(range_surf, (int(target_x - _br), int(target_y - _br)))
+            pygame.draw.circle(screen, PURPLE, (int(target_x), int(target_y)), _br, max(1, int(2 * scale)))
             for i in range(3):
                 swirl_r = int((50 + i * 30) * scale)
                 pygame.draw.arc(screen, PURPLE, 
                               (int(target_x - swirl_r), int(target_y - swirl_r), swirl_r * 2, swirl_r * 2),
                               0, math.pi * 1.5, max(1, int(2 * scale)))
         elif skill_type == SkillType.ICE_NOVA:
-            range_surf = pygame.Surface((int(400 * scale), int(400 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*BLUE[:3], 50), (int(200 * scale), int(200 * scale)), int(200 * scale))
-            screen.blit(range_surf, (px - int(200 * scale), py - int(200 * scale)))
-            pygame.draw.circle(screen, BLUE, (px, py), int(200 * scale), max(1, int(2 * scale)))
+            _ir = _R if _R > 0 else int(200 * scale)
+            range_surf = pygame.Surface((max(2, _ir * 2), max(2, _ir * 2)), pygame.SRCALPHA)
+            pygame.draw.circle(range_surf, (*BLUE[:3], 50), (_ir, _ir), _ir)
+            screen.blit(range_surf, (px - _ir, py - _ir))
+            pygame.draw.circle(screen, BLUE, (px, py), _ir, max(1, int(2 * scale)))
             for i in range(8):
                 rad = math.radians(i * 45)
                 ex = px + math.cos(rad) * 200 * scale
@@ -415,10 +441,11 @@ class SkillCaster:
         elif skill_type == SkillType.MEDIC_POD:
             draw_dashed_line(screen, GREEN, (px, py), (target_x, target_y),
                            dash_length=10 * scale, gap_length=5 * scale, width=max(1, int(2 * scale)))
-            range_surf = pygame.Surface((int(200 * scale), int(200 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*GREEN[:3], 50), (int(100 * scale), int(100 * scale)), int(100 * scale))
-            screen.blit(range_surf, (int(target_x - 100 * scale), int(target_y - 100 * scale)))
-            pygame.draw.circle(screen, GREEN, (int(target_x), int(target_y)), int(100 * scale), max(1, int(2 * scale)))
+            _mr = _R if _R > 0 else int(100 * scale)
+            range_surf = pygame.Surface((max(2, _mr * 2), max(2, _mr * 2)), pygame.SRCALPHA)
+            pygame.draw.circle(range_surf, (*GREEN[:3], 50), (_mr, _mr), _mr)
+            screen.blit(range_surf, (int(target_x - _mr), int(target_y - _mr)))
+            pygame.draw.circle(screen, GREEN, (int(target_x), int(target_y)), _mr, max(1, int(2 * scale)))
             cs = int(10 * scale)
             pygame.draw.line(screen, GREEN, (int(target_x) - cs, int(target_y)), (int(target_x) + cs, int(target_y)), 2)
             pygame.draw.line(screen, GREEN, (int(target_x), int(target_y) - cs), (int(target_x), int(target_y) + cs), 2)

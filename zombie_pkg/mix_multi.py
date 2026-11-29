@@ -829,6 +829,16 @@ class MultiplayerMixin:
             ty = p2.y + math.sin(angle) * actual_dist
             self._throw_skill_grenade_p2(tx, ty, p2)
             ok = True
+        elif skill_type == SkillType.AIRSTRIKE:
+            # v2.9.33：P2 同样支持拖拽落点（此前 P2 没有该分支 → 多人导弹失效）
+            actual_dist = self._get_skill_max_distance(SkillType.AIRSTRIKE) * max(0.1, distance_ratio)
+            tx = p2.x + math.cos(angle) * actual_dist
+            ty = p2.y + math.sin(angle) * actual_dist
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_airstrike((tx, ty)))
+            except Exception:
+                ok = False
         elif skill_type == SkillType.RAILGUN_ANNIHILATION:
             lv = self._legendary_skill_level(SkillType.RAILGUN_ANNIHILATION, p2)
             width = {1: 40, 2: 40, 3: 55, 4: 70, 5: 85}[lv]
