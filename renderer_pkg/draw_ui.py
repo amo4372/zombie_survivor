@@ -4067,12 +4067,16 @@ class UiMixin:
             _x2, _y2 = cx + _m.cos(_a) * (_R + 90), cy + _m.sin(_a) * (_R + 90)
             pygame.draw.line(_bg, (120, 30, 44, 90), (_x1, _y1), (_x2, _y2), 1)
         self.screen.blit(_bg, (0, 0))
+        # v2.9.37：专用页标题固定在普通结算标题位（y=200），副标题紧随其下，
+        # 避免旧版 cy+R+52 与下方统计行（280 起、每行 45）重叠。
+        _scale = self.game.scale
+        _sw = self.game.scaled_width
         try:
-            _t = self.game.font_title.render("伪 神 处 决", True, (240, 210, 214))
-            self.screen.blit(_t, _t.get_rect(center=(cx, cy + _R + int(52 * self.game.scale))))
-            _s2 = self.game.font.render("你未能逃出祂的领域 · 时间与空间在此终结", True,
+            _t = self.game.font_title.render("伪神处决", True, (240, 210, 214))
+            self.screen.blit(_t, _t.get_rect(center=(_sw // 2, int(200 * _scale))))
+            _s2 = self.game.font.render("你未能逃出祂的领域，时间与空间在此终结", True,
                                         (196, 186, 210))
-            self.screen.blit(_s2, _s2.get_rect(center=(cx, cy + _R + int(92 * self.game.scale))))
+            self.screen.blit(_s2, _s2.get_rect(center=(_sw // 2, int(247 * _scale))))
         except Exception:
             pass
 
@@ -4081,7 +4085,8 @@ class UiMixin:
         overlay.fill((*VOID_BLACK[:3], 220))
         self.screen.blit(overlay, (0, 0))
         # === v2.9.33：伪神处决的特殊结算画面 ===
-        if getattr(self.game, 'falsegod_executed', False):
+        _falsegod_ui = bool(getattr(self.game, 'falsegod_executed', False))
+        if _falsegod_ui:
             self._draw_falsegod_gameover()
         scale = self.game.scale
         sw = self.game.scaled_width
@@ -4101,7 +4106,9 @@ class UiMixin:
             else:
                 title = self.game.font_title.render("游戏结束", True, RED)
         title_rect = title.get_rect(center=(sw // 2, int(200 * scale)))
-        self.screen.blit(title, title_rect)
+        # 伪神专用页已画「伪神处决」标题，不再叠加 result_title，防止重影。
+        if not _falsegod_ui:
+            self.screen.blit(title, title_rect)
 
         summary = self.game.records.get_summary()
         # 【修复】统一基准y，逐行向下累加，不再写死固定坐标

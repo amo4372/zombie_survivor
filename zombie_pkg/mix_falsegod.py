@@ -84,9 +84,18 @@ def spawn_falsegod_encounter(game, god):
         game.records.unlock_achievement("falsegod_witness")
     except Exception:
         pass
+    # v2.9.37：伪神本体固定原地（速度归零 + 每帧回到出生点）；
+    # 使徒保留正常移速。
+    try:
+        god.speed = 0.0
+        god.spawn_x, god.spawn_y = float(god.x), float(god.y)
+    except Exception:
+        pass
     game.falsegod = {
         "god": god,
+        "god_home": (float(god.x), float(god.y)),
         "apostles": apostles,
+        "next_exec_t": 1.2,
         "cast_t": random.uniform(1.0, 2.5),
         "castling_t": GOD_CASTLING_CD,
         "circles": [],           # 伪神领域圈
@@ -160,6 +169,13 @@ def update_falsegod(game, dt):
     _update_god_circles(game, st, god, apostles, players, dt)
     _update_outer_damage(game, st, players, dt)
     _update_fx(st, dt)
+    # v2.9.37：伪神本体不允许自主移动（王车易位/击退也只影响使徒）。
+    _home = st.get("god_home")
+    if _home is not None:
+        try:
+            god.x, god.y = float(_home[0]), float(_home[1])
+        except Exception:
+            pass
 
 
 def _update_castling(game, st, god, apostles, dt):
@@ -168,16 +184,8 @@ def _update_castling(game, st, god, apostles, dt):
         return
     st["castling_t"] = GOD_CASTLING_CD + random.uniform(-1.5, 2.5)
     if not apostles:
-        # 没有使徒：改为与空间撕裂（短距离位移）
-        ang = random.uniform(0, math.pi * 2)
-        nx, ny = god.x + math.cos(ang) * 520, god.y + math.sin(ang) * 520
-        try:
-            nx, ny = game.world.clamp_position(nx, ny, 40)
-        except Exception:
-            pass
+        # v2.9.37：伪神本体固定原地，没有使徒时只播放空间撕裂，不再位移。
         st["fx"].append({"kind": "rift", "x": god.x, "y": god.y, "t": 0.0})
-        god.x, god.y = nx, ny
-        st["fx"].append({"kind": "rift", "x": nx, "y": ny, "t": 0.0})
         return
     # 王车易位：伪神 ↔ 随机使徒
     a = random.choice(apostles)
@@ -193,35 +201,44 @@ def _update_castling(game, st, god, apostles, dt):
 
 
 def _update_apostle_zones(game, st, apostles, players, dt):
+    """v2.9.37：全局同时只允许 **1 个**使徒处决读条。
+
+    旧版每个使徒各凭 _exe_cd 开圈，四个圈可能同时压上来，玩家没有
+    足够的反应/走位空间。现在改为「全局单读条 + 2.2 秒间隔」：
+    场上有圈时任何使徒都不再开新圈；圈结算后统一等冷却再轮到下一位。
+    """
     zones = [z for z in st.get("zones", []) if getattr(z.get('e'), 'alive', False)]
     st["zones"] = zones
     if not players:
         return
+    # 所有使徒的个体冷却都照常推进（不因为没轮到就停止恢复）
     for a in apostles:
         a._exe_cd = float(getattr(a, '_exe_cd', random.uniform(1.0, 4.0)))
         a._exe_cd -= dt
-        # 已经拥有读条圈就不再开新的
-        if any(z['e'] is a for z in zones):
-            continue
-        if a._exe_cd > 0:
-            continue
-        a._exe_cd = APOSTLE_ZONE_CD
-        # 优先以最近的玩家为中心
-        tg = min(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
-        zx, zy = float(tg.x), float(tg.y)
-        zones.append({
-            "e": a, "x": zx, "y": zy, "r": APOSTLE_ZONE_R,
-            "t": 0.0, "warn": APOSTLE_WARN,
-            "vx": random.uniform(-26, 26), "vy": random.uniform(-26, 26),
-        })
-        try:
-            game.replay_event("boss", "使徒·处决读条", zx, zy, 0, tag="apostle")
-        except Exception:
-            pass
+    st["next_exec_t"] = max(0.0, float(st.get("next_exec_t", 0.0)) - dt)
+
+    # 场上已有读条：锁定，不再开第二个
+    if not zones and st["next_exec_t"] <= 0.0:
+        _ready = [a for a in apostles if float(getattr(a, '_exe_cd', 0.0)) <= 0.0]
+        if _ready:
+            # 选离目标玩家最近的使徒，避免"远处使徒隔空处决"的突兀感
+            def _near_player(a):
+                return min(_dist2(a.x, a.y, p.x, p.y) for p in players)
+            a = min(_ready, key=_near_player)
+            a._exe_cd = APOSTLE_ZONE_CD
+            tg = min(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
+            zones.append({
+                "e": a, "x": float(tg.x), "y": float(tg.y), "r": APOSTLE_ZONE_R,
+                "t": 0.0, "warn": APOSTLE_WARN,
+                "vx": random.uniform(-18, 18), "vy": random.uniform(-18, 18),
+            })
+            try:
+                game.replay_event("boss", "使徒-处决读条", tg.x, tg.y, 0, tag="apostle")
+            except Exception:
+                pass
 
     for z in list(zones):
         z["t"] += dt
-        # 圈心缓慢漂移
         z["x"] += z["vx"] * dt
         z["y"] += z["vy"] * dt
         if z["t"] >= z["warn"]:
@@ -230,12 +247,13 @@ def _update_apostle_zones(game, st, apostles, players, dt):
                 zones.remove(z)
             except ValueError:
                 pass
-
+            # 一次处决结束后给玩家 2.2 秒喘息，再轮到下一位使徒
+            st["next_exec_t"] = 2.2
 
 def _resolve_apostle_zone(game, st, z, players):
     for p in players:
         if _dist2(p.x, p.y, z["x"], z["y"]) <= (z["r"] + 14) ** 2:
-            begin_execution(game, st, p, "使徒·处决")
+            begin_execution(game, st, p, "使徒-处决")
 
 
 def _update_god_circles(game, st, god, apostles, players, dt):
@@ -263,11 +281,15 @@ def _update_god_circles(game, st, god, apostles, players, dt):
     if st["cast_t"] > 0:
         return
     st["cast_t"] = GOD_CAST_CD
-    n = random.randint(1, 3)
-    for _ in range(n):
-        base = random.choice(players)
-        ang = random.uniform(0, math.pi * 2)
-        off = random.uniform(60, 340)
+    # v2.9.37：最多 2 个领域圈，并让它们分居目标两侧，避免叠在一起变成
+    # 「必死合圈」。单圈难度也同步下降。
+    n = random.randint(1, 2)
+    _base = random.choice(players)
+    _ang0 = random.uniform(0, math.pi * 2)
+    for _i in range(n):
+        base = _base
+        ang = _ang0 + (math.pi if (_i == 1 and n == 2) else 0.0)
+        off = random.uniform(180, 430)
         x, y = base.x + math.cos(ang) * off, base.y + math.sin(ang) * off
         r = random.uniform(GOD_CIRCLE_R_MIN, GOD_CIRCLE_R_MAX)
         st["circles"].append({
@@ -286,7 +308,7 @@ def _resolve_god_circle(game, st, c, players, apostles_alive):
     if c.get("exec"):
         for p in players:
             if id(p) in inside:
-                begin_execution(game, st, p, "伪神·处决领域")
+                begin_execution(game, st, p, "伪神-处决领域")
         return
     if c.get("state") == "green":
         for p in players:
@@ -374,7 +396,7 @@ def _kill_executed(game, st, p, reason):
     try:
         game.falsegod_executed = True
         game.falsegod_exec_reason = reason
-        game.result_title = "你已被『伪神』处决"
+        game.result_title = "你已被伪神处决"
         if hasattr(game, '_begin_death_reaction'):
             game._begin_death_reaction()
     except Exception:
@@ -449,7 +471,7 @@ def draw_falsegod(game, surface, player=None):
             for i in range(n):
                 a0 = -math.pi / 2 + i * (math.pi * 2 / 4)
                 _arc_seg(surface, (232, 226, 255), gx, gy, gr, a0, a0 + math.pi * 1.9 / 4)
-        _text(surface, f"使徒 {n}/4 · 抗性 {int(25 * n)}%", gx, gy - gr - 16,
+        _text(surface, f"使徒 {n}/4 - 抗性 {int(25 * n)}%", gx, gy - gr - 16,
               (226, 228, 244), 14)
         # 王车易位前兆
         if st["castling_t"] < 1.2:
