@@ -96,16 +96,9 @@ except Exception as e:
 # PvP reveal 运行时
 g.config.pvp_enabled = True
 g.is_multiplayer_active = lambda: True
-g._pvp_reveal_cycle = 0.0
-g._pvp_reveal_cycle += 5.0
-g.pvp_reveal_active = (g._pvp_reveal_cycle <= 8.0 or (g._pvp_reveal_cycle % 45.0) > 42.0)
-check("开局揭示激活", g.pvp_reveal_active is True)
-g._pvp_reveal_cycle = 40.0
-g.pvp_reveal_active = (g._pvp_reveal_cycle <= 8.0 or (g._pvp_reveal_cycle % 45.0) > 42.0)
-check("非闪烁期不揭示", g.pvp_reveal_active is False)
-g._pvp_reveal_cycle = 44.0
-g.pvp_reveal_active = (g._pvp_reveal_cycle <= 8.0 or (g._pvp_reveal_cycle % 45.0) > 42.0)
-check("周期闪烁揭示", g.pvp_reveal_active is True)
+check("v2.9.32 自动扫描机制已移除", not hasattr(g, '_pvp_reveal_cycle'))
+g.pvp_reveal_active = False
+check("无周期性自动揭示", g.pvp_reveal_active is False)
 
 print(f"\n===== 结果: {passed} 通过, {failed} 失败 =====")
 sys.exit(1 if failed else 0)

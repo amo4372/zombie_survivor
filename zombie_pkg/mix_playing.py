@@ -298,6 +298,11 @@ class PlayingMixin:
                 p.alive = True
                 p.permanently_dead = False
                 p._rescue_cd_hint = 0.0
+                try:
+                    if self.is_multiplayer_active():
+                        self.records.add_mp_stat("mp_rescues")
+                except Exception:
+                    pass
                 p.hp = int(p.max_hp * 0.5)
                 # v2.9.20：毒圈可能已收缩，倒地位置在圈外 → 复活瞬间又死。
                 # 统一把复活点拉回当前圈内安全区。

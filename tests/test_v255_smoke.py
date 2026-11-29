@@ -65,7 +65,7 @@ check("QTE渲染打断提示", "点击绳索打断" in dp and "绳索已打断�
 
 print("== #139 P2 钩爪勾取 P1 + 锁定玩家 ==")
 check("P2 短按勾取倒地队友", "_downed_teammates_of(p2)" in mm)
-check("P2 短按勾取敌对玩家", "self._enemy_players_of(p2)" in mm and "pvp_enabled" in mm)
+check("P2 短按勾取敌对玩家", "players_enemy=self._enemy_players_of(p2)" in mm)
 check("锁定优先级玩家>僵尸", "players_enemy" in ge and "players_down" in ge)
 
 print("== #140 载具贴合车体碰撞箱 ==")
@@ -94,10 +94,10 @@ print("== #143 空气墙边界线 ==")
 check("有限地图边界线绘制", "空气墙边界线" in wl)
 
 print("== #144 PvP 周期暴露 + 主动探测 + 出生点随机 ==")
-check("PvP 周期暴露保留", "pvp_reveal_active = _c <= 3.0" in gc)
-# v2.5.6：常驻近距离暴露已移除，改为脉冲式扫描（详见 tests/test_v256_batch.py）
-check("主动探测改为脉冲式（非常驻暴露）",
-      "_scan_r = 400.0" not in dm and "pvp_scan_active" in dm)
+check("PvP 自动扫描周期已移除", "pvp_reveal_active = _c <= 3.0" not in gc and "_pvp_reveal_cycle" not in gc)
+# v2.9.32：自动/脉冲扫描彻底删除，只剩战术扫描快照
+check("旧脉冲扫描彻底删除",
+      "_scan_r = 400.0" not in dm and "_trigger_pvp_scan_legacy" not in gc)
 check("出生点随机化(非固定角)", "_pvp_spawn_pool" in gc and "3000" in gc)
 
 print("== #145 错误静默完善 ==")

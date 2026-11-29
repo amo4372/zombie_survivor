@@ -44,8 +44,7 @@ check("挥砍开始时重置 melee_hit_players", "self.melee_hit_players = set()
 check("PvP 命中判定沿用集合", "id(_pp) in getattr(self, 'melee_hit_players', set())" in src_mc)
 
 print("== #119 敌方位置常显修复 ==")
-check("进入 PLAYING 重置揭示周期", src_gc.count("self._pvp_reveal_cycle = 0.0") >= 1 and "self.pvp_reveal_active = False" in src_gc)
-check("全显收短为 3s / 45s 周期末 3s", "_c <= 3.0 or (_c % 45.0) > 42.0" in src_gc)
+check("自动扫描状态机已删除", "_pvp_reveal_cycle" not in src_gc and "self.pvp_reveal_active = False" in src_gc)
 check("屏幕外红箭头受状态机控制", src_dm.count("draw_enemy_player_indicators") >= 1)
 
 print("== #120 钩爪锁定玩家+倒地队友 ==")

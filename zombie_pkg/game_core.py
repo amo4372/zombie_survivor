@@ -960,38 +960,11 @@ class GameCore:
     UPGRADE_GRACE_TIME = 2.0      # 选卡开始后的免伤+脱锁保护时长（秒）
     UPGRADE_AUTO_PICK_TIME = 10.0  # 选卡超时自动选卡（秒），防止无限等待
 
-    # ==================== v2.5.6 PvP 主动探测（防位置持续暴露）====================
-    PVP_SCAN_DURATION = 3.0        # 单次扫描持续时间（秒）
-    PVP_SCAN_RADIUS = 500.0        # 扫描半径（世界单位）
-    PVP_SCAN_COOLDOWN = 10.0       # 手动扫描冷却（秒）v2.5.8 缩短冷却
-    PVP_SCAN_AUTO_INTERVAL = 15.0  # 自动脉冲间隔（秒）v2.5.8 缩短检测间隔
 
     def _trigger_pvp_scan(self, auto=False):
         """v2.9.31 已废弃：旧的自动/按键脉冲扫描由主动技能「战术扫描」取代。
         保留空实现仅为兼容旧测试与外部调用，恒返回 False。"""
         return False
-
-    def _trigger_pvp_scan_legacy(self, auto=False):
-        """v2.5.6 触发一次 PvP 主动探测（脉冲式暴露敌对玩家位置，非持续暴露）"""
-        try:
-            if not (getattr(self.config, 'pvp_enabled', False) and self.is_multiplayer_active()):
-                return False
-            if getattr(self, 'pvp_scan_active', 0) > 0:
-                return False
-            if not auto and getattr(self, 'pvp_scan_cd', 0.0) > 0:
-                return False
-            self.pvp_scan_active = self.PVP_SCAN_DURATION
-            self.pvp_scan_cd = self.PVP_SCAN_COOLDOWN
-            _txt = "敌方信号扫描中..." if auto else "主动扫描！"
-            for _p in self._alive_players():
-                try:
-                    self.floating_texts.append(FloatingText(
-                        _p.x, _p.y - 60, _txt, color=(120, 220, 255), lifetime=1.4))
-                except Exception:
-                    pass
-            return True
-        except Exception:
-            return False
 
     def _player_is_protected(self, player):
         """玩家当前是否处于「受保护」状态（怪物不锁定、伤害免疫）
@@ -1413,8 +1386,7 @@ class GameCore:
                     logger.warning("出生点分散失败: %s" % _se)
             except Exception:
                 pass
-            # v2.5.2 敌方位置揭示：新局重置周期（防旧局残留导致开局即处于闪烁窗口"一直显示"）
-            self._pvp_reveal_cycle = 0.0
+            # v2.9.32 自动扫描已彻底移除：不再有揭示周期，只有战术扫描快照
             self.pvp_reveal_active = False
             # v2.9.32 全屏地图：默认关闭；打开后暂停世界交互只让地图可点
             self.map_open = False
@@ -2348,8 +2320,6 @@ class GameCore:
         self.pvp_reveal_active = False
         # v2.9.31：原有「30s 自动脉冲扫描」已删除，扫描改为主动技能「战术扫描」。
         # 这里仅保证旧字段归零，避免任何 UI/旧存档把它当成开启状态。
-        self.pvp_scan_active = 0.0
-        self.pvp_scan_cd = 0.0
         # 双人救援：每帧结算倒地/救援（全倒地时在此结束游戏）
         # v2.8.1：与 mix_playing 保持一致——先给死亡反应时间，不立刻结算
         if self.is_multiplayer_active() and self._update_rescue(dt):
