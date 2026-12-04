@@ -141,6 +141,32 @@ def _ring_outline(screen, color, cx, cy, r, width=2):
                        min(r, _lim), max(1, int(width)))
 
 
+# v2.9.41：技能预瞄里的中文标签必须用带中文字形的字体。
+# 旧版 `pygame.font.SysFont("arial", 12)` 是西文字体，"死亡轮回""湮灭射线"
+# 在安卓上全是豆腐块乱码框。统一走 FontManager（assets/fonts/custom.ttf）。
+_CJK_FONT_CACHE = {}
+
+
+def _cjk_font(size):
+    _key = int(size)
+    _f = _CJK_FONT_CACHE.get(_key)
+    if _f is not None:
+        return _f
+    _f = None
+    try:
+        from ui_pkg.base import FontManager
+        _f = FontManager.get(max(10, _key))
+    except Exception:
+        _f = None
+    if _f is None:
+        try:
+            _f = pygame.font.Font(None, max(10, _key * 2))
+        except Exception:
+            _f = None
+    _CJK_FONT_CACHE[_key] = _f
+    return _f
+
+
 class SkillCaster:
     """技能释放按钮 - 支持长按瞄准+拖拽改变方向和距离"""
     def __init__(self, x, y, radius=55):
@@ -539,7 +565,7 @@ class SkillCaster:
                 _ey = py + math.sin(_rad) * _sr
                 pygame.draw.line(screen, (*LIME[:3], 110), (int(px), int(py)),
                                  (int(_ex), int(_ey)), max(1, int(1 * scale)))
-            _tt = pygame.font.SysFont("arial", 12).render("死亡轮回", True, LIME)
+            _tt = _cjk_font(max(12, int(14 * scale))).render("死亡轮回", True, LIME)
             screen.blit(_tt, (int(px) + 6, int(py) - _sr - _tt.get_height()))
         elif skill_type == SkillType.RAILGUN_ANNIHILATION:
             # v2.5.7：湮灭射线预瞄线（方向即释放方向——此前释放恒定朝向前方）
@@ -551,7 +577,7 @@ class SkillCaster:
                              max(1, int(3 * scale)))
             pygame.draw.circle(screen, (140, 200, 245), (int(_ex), int(_ey)), int(12 * scale),
                                max(1, int(2 * scale)))
-            _tt2 = pygame.font.SysFont("arial", 12).render("湮灭射线", True, (170, 220, 255))
+            _tt2 = _cjk_font(max(12, int(14 * scale))).render("湮灭射线", True, (170, 220, 255))
             screen.blit(_tt2, (int(_ex) + 10, int(_ey) - 20))
 
 
@@ -691,7 +717,7 @@ class SkillCardSelector:
             for k in sorted(lds.keys()):
                 txt = lds[k]
                 if k == lv + 1:
-                    lines.append((f"▶ Lv.{k}（本次升级）{txt}", GREEN, 0, False))
+                    lines.append((f"＞ Lv.{k}（本次升级）{txt}", GREEN, 0, False))
                 elif k <= lv:
                     lines.append((f"· Lv.{k} {txt}", GRAY, 0, False))
                 else:
@@ -839,7 +865,7 @@ class SkillCardSelector:
             nm = skill.name
             nt = font.render(nm, True, WHITE if selected else LIGHT_GRAY)
             if nt.get_width() > rect.width - int(10 * scale):
-                small = pygame.font.Font(None, max(11, int(15 * scale)))
+                small = _cjk_font(max(11, int(15 * scale)))
                 nt = small.render(nm, True, WHITE if selected else LIGHT_GRAY)
             screen.blit(nt, (rect.x + (rect.width - nt.get_width()) // 2,
                              rect.y + rect.height - int(21 * scale)))

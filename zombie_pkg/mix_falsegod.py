@@ -32,9 +32,20 @@ GOD_GRAY_TIME = 2.0             # 灰色阶段
 GOD_CIRCLE_R_MIN, GOD_CIRCLE_R_MAX = 130.0, 300.0
 GOD_CASTLING_CD = 12.0
 
-OUTER_TICK = 0.3                # 圈外帧伤判定间隔
-OUTER_PCT = 0.18                # 每跳扣最大生命 18%（3s 内必死，等同处决）
+# v2.9.41：圈外扣血大幅下调。旧值 0.18/0.3s × 3s = 扣 180% 最大生命
+# （也就是 3 秒内必死，实际等同处决）—— 一旦没踩进圈就直接判死，太狠。
+# 现在 0.025/0.6s × 3s = 约 12.5% 最大生命，只是"提醒你该进圈了"。
+OUTER_TICK = 0.6                # 圈外帧伤判定间隔
+OUTER_PCT = 0.025               # 每跳扣最大生命 2.5%
 OUTER_DURATION = 3.0
+
+# v2.9.41：每次刷圈至少保证 1 个绿色（安全/回血）圈 —— 否则灰圈全变红时
+# 玩家在场上找不到任何可以站的安全区，只能硬吃伤害。
+GREEN_GUARANTEED = 1
+
+# v2.9.41：使徒处决圈与伪神领域圈之间的最小间隙（世界单位）。
+# 处决圈落在领域圈里 = 玩家既要逃处决又要站在领域圈内，等于没有生路。
+CIRCLE_CLEARANCE = 30.0
 
 COL_GRAY = (150, 150, 158)
 COL_GREEN = (86, 214, 128)
@@ -53,6 +64,46 @@ def _players(game):
 
 def _dist2(ax, ay, bx, by):
     return (ax - bx) ** 2 + (ay - by) ** 2
+
+
+def _push_out_of_circles(x, y, r, circles, clearance=CIRCLE_CLEARANCE, passes=3):
+    """把半径 r、圆心 (x, y) 的圈推到不与 circles 里任何一个圈重叠的位置。
+
+    v2.9.41：使徒处决圈不能落在伪神领域圈内 —— 否则玩家一边躲处决一边
+    还得站在领域圈里，等于没有生路。反向同理（领域圈也不能盖住处决圈）。
+    Returns: (x, y, ok)
+    """
+    _x, _y = float(x), float(y)
+    for _ in range(max(1, passes)):
+        _moved = False
+        for c in circles or []:
+            try:
+                _cr = float(c.get("r", 0.0))
+            except (TypeError, ValueError):
+                continue
+            _need = _cr + float(r) + float(clearance)
+            _dx, _dy = _x - float(c["x"]), _y - float(c["y"])
+            _d = math.hypot(_dx, _dy)
+            if _d >= _need:
+                continue
+            if _d < 1e-3:
+                _ang = random.uniform(0, math.pi * 2)
+            else:
+                _ang = math.atan2(_dy, _dx)
+            _x = float(c["x"]) + math.cos(_ang) * _need
+            _y = float(c["y"]) + math.sin(_ang) * _need
+            _moved = True
+        if not _moved:
+            return _x, _y, True
+    # 兜底复核：仍然重叠就当失败，调用方改期再试
+    for c in circles or []:
+        try:
+            _need = float(c.get("r", 0.0)) + float(r) + float(clearance)
+        except (TypeError, ValueError):
+            continue
+        if math.hypot(_x - float(c["x"]), _y - float(c["y"])) < _need - 0.5:
+            return _x, _y, False
+    return _x, _y, True
 
 
 # ---------------------------------------------------------------- 生成
@@ -108,7 +159,7 @@ def spawn_falsegod_encounter(game, god):
     try:
         game.replay_event("boss", "伪神降临", god.x, god.y, 0, tag="falsegod")
         game.floating_texts.append(__import__('entities_pkg.effects', fromlist=['FloatingText'])
-                                   .FloatingText(god.x, god.y - 90, "伪 神 降 临",
+                                   .FloatingText(god.x, god.y - 90, "伪神降临",
                                                  color=(224, 226, 240), lifetime=3.0))
     except Exception:
         pass
@@ -240,22 +291,39 @@ def _update_apostle_zones(game, st, apostles, players, dt):
             def _near_player(a):
                 return min(_dist2(a.x, a.y, p.x, p.y) for p in players)
             a = min(_ready, key=_near_player)
-            a._exe_cd = APOSTLE_ZONE_CD
             tg = min(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
-            zones.append({
-                "e": a, "x": float(tg.x), "y": float(tg.y), "r": APOSTLE_ZONE_R,
-                "t": 0.0, "warn": APOSTLE_WARN,
-                "vx": random.uniform(-18, 18), "vy": random.uniform(-18, 18),
-            })
-            try:
-                game.replay_event("boss", "使徒-处决读条", tg.x, tg.y, 0, tag="apostle")
-            except Exception:
-                pass
+            # v2.9.41：处决圈禁止与伪神领域圈重叠。先尝试把圈心沿
+            # 「领域圈心 → 玩家」方向推到圈外；推不开（被多个圈夹住）
+            # 就放弃这次读条，0.7 秒后再找机会，避免出现"无解合圈"。
+            _zx, _zy, _ok = _push_out_of_circles(tg.x, tg.y, APOSTLE_ZONE_R,
+                                                 st.get("circles", []))
+            if not _ok:
+                st["next_exec_t"] = 0.7
+                a._exe_cd = min(float(getattr(a, '_exe_cd', 0.0)), 1.2)
+            else:
+                a._exe_cd = APOSTLE_ZONE_CD
+                zones.append({
+                    "e": a, "x": float(_zx), "y": float(_zy), "r": APOSTLE_ZONE_R,
+                    "t": 0.0, "warn": APOSTLE_WARN,
+                    "vx": random.uniform(-18, 18), "vy": random.uniform(-18, 18),
+                })
+                try:
+                    game.replay_event("boss", "使徒-处决读条", _zx, _zy, 0, tag="apostle")
+                except Exception:
+                    pass
 
     for z in list(zones):
         z["t"] += dt
         z["x"] += z["vx"] * dt
         z["y"] += z["vy"] * dt
+        # v2.9.41：处决圈漂移时同样不许漂进领域圈
+        _z2x, _z2y, _z2ok = _push_out_of_circles(z["x"], z["y"], z["r"],
+                                                 st.get("circles", []), passes=2)
+        if _z2ok:
+            z["x"], z["y"] = _z2x, _z2y
+        else:
+            z["vx"] = -float(z.get("vx", 0.0))
+            z["vy"] = -float(z.get("vy", 0.0))
         if z["t"] >= z["warn"]:
             _resolve_apostle_zone(game, st, z, players)
             try:
@@ -279,8 +347,20 @@ def _update_god_circles(game, st, god, apostles, players, dt):
         c["t"] += dt
         c["x"] += c.get("vx", 0) * dt
         c["y"] += c.get("vy", 0) * dt
+        # v2.9.41：漂移过程中也要维持「领域圈不压处决圈」—— 4 秒漂移足够
+        # 把一个圈推进处决圈里，之前的避让就白做了。
+        _zx2, _zy2, _ok2 = _push_out_of_circles(c["x"], c["y"], c["r"],
+                                                st.get("zones", []), passes=2)
+        if _ok2:
+            c["x"], c["y"] = _zx2, _zy2
+        else:
+            c["vx"] = -float(c.get("vx", 0.0))
+            c["vy"] = -float(c.get("vy", 0.0))
         if c.get("state") == "gray" and c["t"] >= GOD_GRAY_TIME:
-            c["state"] = "green" if random.random() < 0.34 else "red"
+            # v2.9.41：颜色在刷圈时就已经定好（plan），这里只负责到点揭晓。
+            # 旧版每圈独立 34% 概率变绿 —— 会出现"一次刷 2 个圈全变红"，
+            # 玩家在场上找不到任何安全区。
+            c["state"] = c.get("plan") or ("green" if random.random() < 0.45 else "red")
             c["vx"] = random.uniform(-24, 24)
             c["vy"] = random.uniform(-24, 24)
         if c["t"] >= GOD_CIRCLE_LIFE and not c.get("resolved"):
@@ -299,20 +379,52 @@ def _update_god_circles(game, st, god, apostles, players, dt):
     # v2.9.37：最多 2 个领域圈，并让它们分居目标两侧，避免叠在一起变成
     # 「必死合圈」。单圈难度也同步下降。
     n = random.randint(1, 2)
+    # v2.9.41：每次刷新**至少 1 个绿圈**（安全/回血），否则灰圈全变红时
+    # 场上没有任何能站的地方。第 0 个固定绿，其余按概率绿/红。
+    _plans = ["green"] * min(GREEN_GUARANTEED, n)
+    while len(_plans) < n:
+        _plans.append("green" if random.random() < 0.45 else "red")
+    random.shuffle(_plans)
     _base = random.choice(players)
     _ang0 = random.uniform(0, math.pi * 2)
+    # 绿圈离玩家更近（110~260），保证灰色阶段 2 秒内跑得进去；
+    # 红圈可以远一点（180~430），是"逼你动起来"的威胁而不是送死。
+    _zone_list = list(st.get("zones", []))
     for _i in range(n):
+        _plan = _plans[_i]
         base = _base
         ang = _ang0 + (math.pi if (_i == 1 and n == 2) else 0.0)
-        off = random.uniform(180, 430)
-        x, y = base.x + math.cos(ang) * off, base.y + math.sin(ang) * off
         r = random.uniform(GOD_CIRCLE_R_MIN, GOD_CIRCLE_R_MAX)
+        _placed = None
+        for _try in range(6):
+            if _plan == "green":
+                off = random.uniform(110, 260)
+            else:
+                off = random.uniform(180, 430)
+            _a = ang + (_try * math.pi / 3.0)
+            x, y = base.x + math.cos(_a) * off, base.y + math.sin(_a) * off
+            # v2.9.41：领域圈也不能盖住使徒处决圈（双向避让）
+            _x, _y, _ok = _push_out_of_circles(x, y, r, _zone_list)
+            if _ok:
+                _placed = (_x, _y)
+                break
+        if _placed is None:
+            continue
         st["circles"].append({
-            "x": x, "y": y, "r": r, "t": 0.0,
+            "x": _placed[0], "y": _placed[1], "r": r, "t": 0.0,
             "state": ("exec" if not apostles else "gray"),
+            "plan": _plan,
             "vx": random.uniform(-18, 18), "vy": random.uniform(-18, 18),
             "exec": not apostles,
         })
+    # 兜底：绿圈可能因为避让处决圈被整批跳过 —— 把刚刷出来的某个灰圈
+    # 改成绿，保证"每次刷新必有绿圈"这条硬规则永远成立。
+    if apostles and not any(c.get("plan") == "green" for c in st["circles"]):
+        for c in st["circles"]:
+            if not c.get("exec"):
+                c["plan"] = "green"
+                c["r"] = min(float(c["r"]), 240.0)
+                break
 
 
 def _resolve_god_circle(game, st, c, players, apostles_alive):
@@ -381,7 +493,7 @@ def begin_execution(game, st, player, reason):
     st["executions"].append({"p": player, "t": 0.0, "reason": reason})
     try:
         game.replay_event("boss", reason, player.x, player.y, 0, tag="execute")
-        game.floating_texts.append(_float(player.x, player.y - 60, "处 决", COL_EXEC))
+        game.floating_texts.append(_float(player.x, player.y - 60, "处决", COL_EXEC))
     except Exception:
         pass
 
@@ -486,7 +598,7 @@ def draw_falsegod(game, surface, player=None):
             for i in range(n):
                 a0 = -math.pi / 2 + i * (math.pi * 2 / 4)
                 _arc_seg(surface, (232, 226, 255), gx, gy, gr, a0, a0 + math.pi * 1.9 / 4)
-        _text(surface, f"使徒 {n}/4 - 抗性 {int(25 * n)}%", gx, gy - gr - 16,
+        _text(surface, f"使徒 {n}/4（抗性 {int(25 * n)}%）", gx, gy - gr - 16,
               (226, 228, 244), 14)
         # 王车易位前兆
         if st["castling_t"] < 1.2:
@@ -505,7 +617,7 @@ def draw_falsegod(game, surface, player=None):
             surface.blit(_surf, (px - rr, py - rr))
         except Exception:
             pass
-        _text(surface, "处 决", px, py - 70, (255, 220, 220), 22)
+        _text(surface, "处决", px, py - 70, (255, 220, 220), 22)
 
     # ---- 特效
     for fx in st.get("fx", []):
@@ -599,12 +711,37 @@ def _draw_dashed_line(surface, a, b, col, dash=8, gap=5):
 _FONT_CACHE = {}
 
 
+def _font(size):
+    """v2.9.41：伪神所有文字改用游戏内置中文字体。
+
+    旧版用 `pygame.font.Font(None, ...)` —— 那是 pygame 自带的西文字体
+    （freesansbold），**没有汉字字形**，中文全部渲染成"豆腐块"乱码框。
+    现在优先走 FontManager（assets/fonts/custom.ttf，含完整中文）。
+    """
+    _key = int(size)
+    _f = _FONT_CACHE.get(_key)
+    if _f is not None:
+        return _f
+    _f = None
+    try:
+        from ui_pkg.base import FontManager
+        _f = FontManager.get(max(10, int(size * 1.6)))
+    except Exception:
+        _f = None
+    if _f is None:
+        try:
+            _f = pygame.font.Font(None, max(10, int(size * 2)))
+        except Exception:
+            _f = None
+    _FONT_CACHE[_key] = _f
+    return _f
+
+
 def _text(surface, text, x, y, col, size):
     try:
-        f = _FONT_CACHE.get(size)
+        f = _font(size)
         if f is None:
-            f = pygame.font.Font(None, int(size * 2))
-            _FONT_CACHE[size] = f
+            return
         surf = f.render(str(text), True, col)
         rect = surf.get_rect(center=(int(x), int(y)))
         surface.blit(surf, rect)

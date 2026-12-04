@@ -548,7 +548,7 @@ class PlayMixin:
                     pygame.draw.rect(_bvs, (255, 40, 40, _a), (0, 0, _vw, _vh), max(2, int(5 * scale)))
                     self.screen.blit(_bvs, (0, 0))
                     if _ed < _pd * 0.6:
-                        _bt = self.game.font_small.render("⚠ 地图边界", True, (255, 90, 90))
+                        _bt = self.game.font_small.render("【警告】地图边界", True, (255, 90, 90))
                         self.screen.blit(_bt, _bt.get_rect(midtop=(_vw // 2, int(30 * scale))))
         except Exception:
             pass
@@ -1468,7 +1468,11 @@ class PlayMixin:
                                                        (255, 230, 120) if _nu else (255, 150, 130))
                     _bw = _txt.get_width() + int(48 * scale)
                     _bh = _txt.get_height() + int(18 * scale)
-                    _bx = self.game.scaled_width // 2 - _bw // 2
+                    # v2.9.41：按**当前绘制表面**（单机=全屏，分屏=本视口 subsurface）
+                    # 居中。旧版写 scaled_width // 2 —— 分屏时那是物理屏幕中线，
+                    # P1/P2 的警示框会一起怼到两块视口的接缝上，等于"不随视口变"。
+                    _sw_cur, _sh_cur = self.screen.get_size()
+                    _bx = max(0, _sw_cur // 2 - _bw // 2)
                     _by = int(64 * scale)
                     _bs = pygame.Surface((_bw, _bh), pygame.SRCALPHA)
                     _bs.fill((120, 10, 10, 210) if _nu else (50, 10, 10, 180))
@@ -2681,13 +2685,22 @@ class PlayMixin:
             _rr = int(min(_ir * scale, _diag * 1.2))
             if _rr > 2:
                 _pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 180.0)
-                _zs = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
-                _na = 255 if m.get("is_nuke") else 210
-                pygame.draw.circle(_zs, (255, 60, 60, int(30 + 35 * _pulse)), (_rr, _rr), _rr)
-                pygame.draw.circle(_zs,
-                                   (255, (90 if m.get("is_nuke") else 60), 60, _na),
-                                   (_rr, _rr), _rr, max(2, int((3 if m.get("is_nuke") else 2) * scale)))
-                self.screen.blit(_zs, (tx - _rr, ty - _rr))
+                # v2.9.41：旧版每帧为落点圈分配一张 (2r)^2 的 SRCALPHA 面 ——
+                # 核弹 _rr 能到 1500+，单帧就是 3000x3000x4 ≈ 36MB 的分配 +
+                # 全屏合成，14 秒倒计时里每帧都来一次，安卓直接卡成幻灯片。
+                # 现在走 skills_ui 的统一绘制：半径过大自动降级为只描边。
+                try:
+                    from ui_pkg.skills_ui import _ring_fill, _ring_outline
+                    _ring_fill(self.screen, (255, 60, 60), tx, ty, _rr,
+                               int(30 + 35 * _pulse))
+                    _ring_outline(self.screen,
+                                  (255, (90 if m.get("is_nuke") else 60), 60), tx, ty, _rr,
+                                  max(2, int((3 if m.get("is_nuke") else 2) * scale)))
+                except Exception:
+                    pygame.draw.circle(self.screen,
+                                       (255, (90 if m.get("is_nuke") else 60), 60),
+                                       (tx, ty), _rr,
+                                       max(2, int((3 if m.get("is_nuke") else 2) * scale)))
             pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
                               max(2, int(4 * scale)))
             if m.get("delay", 0) > 0:

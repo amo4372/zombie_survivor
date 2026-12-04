@@ -2075,7 +2075,7 @@ class PlayingMixin:
                         break
                 if _tgt is not None:
                     self.boss_lock_marks.append([enemy, _tgt, 0.9])
-                    self.floating_texts.append(FloatingText(_tgt.x, _tgt.y - 50, "⚠ 已被锁定!", color=(255, 50, 50), lifetime=0.9))
+                    self.floating_texts.append(FloatingText(_tgt.x, _tgt.y - 50, "【锁定】已被锁定!", color=(255, 50, 50), lifetime=0.9))
                     if hasattr(self, "assets"):
                         self.assets.play_sound("curse_cast")
 

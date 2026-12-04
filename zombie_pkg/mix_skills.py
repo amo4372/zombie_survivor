@@ -678,7 +678,7 @@ class SkillsMixin:
             "trail_t": 0.0, "done": False,
         })
         self.missile_broadcast = {
-            "text": ("☢ 核弹来袭！立即远离红圈！" if skill_level >= 5
+            "text": ("※ 核弹来袭！立即远离红圈！" if skill_level >= 5
                      else "制导导弹来袭！"),
             "timer": _delay, "nuke": bool(skill_level >= 5),
         }
