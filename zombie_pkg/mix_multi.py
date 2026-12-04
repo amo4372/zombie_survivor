@@ -23,6 +23,7 @@ from codex import MONSTER_CODEX, WEAPON_CODEX, MONSTER_CATEGORIES, WEAPON_CATEGO
 from skill_tree_view import SkillTreeRenderer, skill_tree_unlock_manager
 from mod_loader import (load_all_mods, trigger_hook, HOOK_GAME_START, HOOK_GAME_TICK, HOOK_ENEMY_SPAWN, HOOK_ENEMY_DEATH, HOOK_PLAYER_DAMAGE, HOOK_KEYDOWN, HOOK_RENDER_HUD, HOOK_GAME_OVER, HOOK_WAVE_COMPLETE, HOOK_TOUCH_EVENT, HOOK_PLAYER_MOVE, HOOK_PLAYER_FIRE, HOOK_SKILL_USE, HOOK_ENEMY_UPDATE, HOOK_DAMAGE_DEALT)
 from logger import GameLogger
+from zombie_pkg.grenade_math import flight_velocity, clamp_to_range
 import updater
 
 # ============ 存档加密工具（内联，避免加密打包后外部依赖） ============
@@ -305,8 +306,9 @@ class MultiplayerMixin:
                     for _e2 in self.touch_events:
                         if _e2.get("type") == "down" and _e2.get("pos", (0, 0))[0] >= self.scaled_width // 2:
                             _sx, _sy = _e2["pos"]
-                            p2.qte_break_tap = (self.camera2.x + (_sx - self.scaled_width // 2) / self.scale,
-                                                self.camera2.y + _sy / self.scale)
+                            # v2.9.39：QTE 打断点也是"屏幕 → 世界"，必须走本帧 zoom 变换
+                            # （旧版直接 camera2.x + 屏差/scale，镜头一缩放就点不到绳索）
+                            p2.qte_break_tap = self.screen_to_world(_sx, _sy, p2)
                             break
             except Exception:
                 pass
@@ -321,11 +323,12 @@ class MultiplayerMixin:
                 and getattr(self, 'key_u_held', False) and self.p2_controls):
             hold_t = time.time() - getattr(self, 'key_u_press_start', 0)
             c2 = self.p2_controls
-            c2["skill_caster"].set_player_pos(p2.x, p2.y, self.camera2.x, self.camera2.y)
+            _c2x, _c2y, _ = self.view_params_for(p2)
+            c2["skill_caster"].set_player_pos(p2.x, p2.y, _c2x, _c2y)
             c2["skill_caster"].set_max_distance(self._get_skill_max_distance(self.p2_selected_skill or SkillType.GRENADE))
             # v2.2.9 P2 投掷预瞄：同样以 P2 位置/视口填充（修复渲染点不在 P2 上）
             try:
-                c2["throwable_caster"].set_player_pos(p2.x, p2.y, self.camera2.x, self.camera2.y)
+                c2["throwable_caster"].set_player_pos(p2.x, p2.y, _c2x, _c2y)
                 c2["throwable_caster"].set_max_distance(getattr(self, 'throwable_max_dist', 450))
             except Exception:
                 pass
@@ -362,12 +365,13 @@ class MultiplayerMixin:
                 sprint = True
             # 填充 P2 技能释放控件数据（长按/拖拽预瞄用）
             c2sc = self.p2_controls["skill_caster"]
-            c2sc.set_player_pos(p2.x, p2.y, self.camera2.x, self.camera2.y)
+            _c2x, _c2y, _ = self.view_params_for(p2)
+            c2sc.set_player_pos(p2.x, p2.y, _c2x, _c2y)
             c2sc.set_max_distance(self._get_skill_max_distance(self.p2_selected_skill or SkillType.GRENADE))
             # v2.2.9 P2 投掷预瞄：以 P2 位置/视口填充（修复渲染点不在 P2 上）
             try:
                 c2tc = self.p2_controls["throwable_caster"]
-                c2tc.set_player_pos(p2.x, p2.y, self.camera2.x, self.camera2.y)
+                c2tc.set_player_pos(p2.x, p2.y, _c2x, _c2y)
                 c2tc.set_max_distance(getattr(self, 'throwable_max_dist', 450))
             except Exception:
                 pass
@@ -1014,12 +1018,9 @@ class MultiplayerMixin:
         dx = tx - p2.x
         dy = ty - p2.y
         total_dist = math.hypot(dx, dy)
-        speed = total_dist / 0.26 if total_dist > 0 else 1100
-        if total_dist > 0:
-            vx = dx / total_dist * speed
-            vy = dy / total_dist * speed
-        else:
-            vx, vy = 0, -300
+        # v2.9.39：旧版 speed = dist/0.26 却 timer = 1.1 → 实飞 4.23 倍距离。
+        # 统一由 grenade_math 反推，落点严格等于 (tx, ty)。
+        vx, vy, _timer = flight_velocity(p2.x, p2.y, tx, ty)
         p2.facing_angle = math.degrees(math.atan2(dy, dx)) if total_dist > 0 else p2.facing_angle
         skill = p2.skill_tree.get_skill(SkillType.GRENADE)
         skill_level = skill.current_level if skill else 1
@@ -1038,7 +1039,7 @@ class MultiplayerMixin:
             "owner": p2,
             "x": p2.x, "y": p2.y,
             "vx": vx, "vy": vy,
-            "timer": 1.1,
+            "timer": _timer,
             "target_x": tx, "target_y": ty,
         })
         self.assets.play_sound("grenade_throw")
@@ -1104,12 +1105,9 @@ class MultiplayerMixin:
             _dx = _tx - p2.x
             _dy = _ty - p2.y
             _dd = math.hypot(_dx, _dy)
-            _spd = _dd / 1.2 if _dd > 0 else 300
-            if _dd > 0:
-                _vx = _dx / _dd * _spd
-                _vy = _dy / _dd * _spd
-            else:
-                _vx, _vy = 0, -300
+            # v2.9.39：P2 投掷物改用与 P1 相同的飞行时间（0.42s），
+            # 速度由 grenade_math 反推，落点严格等于预瞄目标点
+            _vx, _vy, _timer = flight_velocity(p2.x, p2.y, _tx, _ty)
             p2.facing_angle = math.degrees(math.atan2(_dy, _dx)) if _dd > 0 else p2.facing_angle
             if not hasattr(self, 'grenades_in_flight'):
                 self.grenades_in_flight = []
@@ -1118,7 +1116,7 @@ class MultiplayerMixin:
                 "owner": p2,
                 "x": p2.x, "y": p2.y,
                 "vx": _vx, "vy": _vy,
-                "timer": 1.2,
+                "timer": _timer,
                 "target_x": _tx, "target_y": _ty,
             })
             try:

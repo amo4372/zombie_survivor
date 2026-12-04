@@ -10,12 +10,49 @@ import time
 from config import *
 
 
+def _rgb(color, default=(200, 200, 200)):
+    """把任意颜色输入规整成 (r, g, b) 整数三元组（v2.9.39）。
+
+    崩溃根因：DeathAura.draw 里 `c * (1.0 - ...)` 假设 color 每通道是数字，
+    但敌人颜色可能来自 mod / 模板 / 外部赋值，实际会是：
+      - 字符串（'red' / '#ff0000' 单字符参与乘法 → TypeError: can't multiply sequence by non-int of type 'float'）
+      - 嵌套序列（((r,g,b), a) 之类，直接 c * float 同样报该错）
+      - 越界或浮点值（pygame.draw 会静默画错/报错）
+    统一在这里兜住，任何输入都返回可用颜色，绝不因一个粒子颜色把整局渲染打断。
+    """
+    try:
+        if color is None:
+            raise ValueError
+        if isinstance(color, str):
+            _c = pygame.Color(color)  # 支持 'red' / '#f00' 等命名颜色
+            return (int(_c.r), int(_c.g), int(_c.b))
+        seq = list(color)
+        # 逐层下钻嵌套序列（最多 3 层），取第一项
+        for _ in range(3):
+            if seq and isinstance(seq[0], (list, tuple, pygame.Color)):
+                seq = list(seq[0])
+            else:
+                break
+        if len(seq) < 3:
+            raise ValueError
+        out = []
+        for v in seq[:3]:
+            iv = int(round(float(v)))
+            out.append(0 if iv < 0 else (255 if iv > 255 else iv))
+        return tuple(out)
+    except Exception:
+        try:
+            return tuple(int(max(0, min(255, v))) for v in default[:3])
+        except Exception:
+            return (200, 200, 200)
+
+
 class DeathAura:
     """敌人死亡光环效果"""
     def __init__(self, x, y, color, max_radius=80, duration=1.5):
         self.x = x
         self.y = y
-        self.color = color
+        self.color = _rgb(color)
         self.max_radius = max_radius
         self.duration = duration
         self.lifetime = duration
@@ -74,11 +111,11 @@ class DamageNumber:
         self.merge_key = None
         # 暴击优先用暴击色
         if is_crit:
-            self.color = self.TYPE_COLORS["crit"]
+            self.color = _rgb(self.TYPE_COLORS["crit"])
         elif color is not None:
-            self.color = color
+            self.color = _rgb(color)
         else:
-            self.color = self.TYPE_COLORS.get(damage_type, WHITE)
+            self.color = _rgb(self.TYPE_COLORS.get(damage_type, WHITE))
         self.lifetime = 1.0
         self.vy = -2
         # 是否为buff持续伤害
@@ -177,7 +214,7 @@ class FloatingText:
         self.x = x
         self.y = y
         self.text = text
-        self.color = color
+        self.color = _rgb(color, YELLOW)
         self.lifetime = lifetime
         self.max_lifetime = lifetime
         self.vy = -1.5
@@ -211,7 +248,7 @@ class SlashArc:
         self.radius = radius        # 最大半径
         self.start_radius = start_radius
         self.end_angle_offset = end_angle_offset  # 弧的结束角偏移（相对主方向）
-        self.color = color
+        self.color = _rgb(color, WHITE)
         self.lifetime = lifetime
         self.max_lifetime = lifetime
         self.kind = kind            # scythe=弧形刀光 / tracer=直线曳光
@@ -260,7 +297,7 @@ class Particle:
     def __init__(self, x, y, color, size, velocity, lifetime):
         self.x = x
         self.y = y
-        self.color = color
+        self.color = _rgb(color)
         self.size = size
         self.vx, self.vy = velocity
         self.lifetime = lifetime

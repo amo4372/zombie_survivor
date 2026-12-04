@@ -587,10 +587,24 @@ class SkillsMixin:
         return True
 
     def _skill_grenade(self):
-        """手雷技能：抛物线投掷，不消耗库存"""
+        """手雷技能：抛物线投掷，不消耗库存
+
+        v2.9.39：短按（未预瞄）也走「玩家实体 → 朝向前方最大射程」，
+        与预瞄圈、长按瞄准同一套距离口径（旧版写死 350，
+        和 _get_skill_max_distance(GRENADE)=400 的预瞄圈对不上）。
+        """
         angle_rad = math.radians(self.player.facing_angle)
-        target_x = self.player.x + math.cos(angle_rad) * 350
-        target_y = self.player.y + math.sin(angle_rad) * 350
+        _d = float(self._get_skill_max_distance(SkillType.GRENADE) or 400.0)
+        # 若技能按钮正在预瞄，则用预瞄的实际方向/距离（严格基于玩家实体位置）
+        try:
+            _c = self._caster_for_player(self.player) if hasattr(self, "_caster_for_player") else None
+            if _c is not None and getattr(_c, "is_aiming", False):
+                angle_rad = float(getattr(_c, "angle", angle_rad) or angle_rad)
+                _d = _d * max(0.1, min(1.0, float(getattr(_c, "distance_ratio", 1.0) or 1.0)))
+        except Exception:
+            pass
+        target_x = self.player.x + math.cos(angle_rad) * _d
+        target_y = self.player.y + math.sin(angle_rad) * _d
         self._throw_skill_grenade(target_x, target_y)
         return True
 

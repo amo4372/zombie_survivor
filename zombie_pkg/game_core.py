@@ -22,6 +22,7 @@ from codex import MONSTER_CODEX, WEAPON_CODEX, MONSTER_CATEGORIES, WEAPON_CATEGO
 from skill_tree_view import SkillTreeRenderer, skill_tree_unlock_manager
 from mod_loader import (load_all_mods, trigger_hook, HOOK_GAME_START, HOOK_GAME_TICK, HOOK_ENEMY_SPAWN, HOOK_ENEMY_DEATH, HOOK_PLAYER_DAMAGE, HOOK_KEYDOWN, HOOK_RENDER_HUD, HOOK_GAME_OVER, HOOK_WAVE_COMPLETE, HOOK_TOUCH_EVENT, HOOK_PLAYER_MOVE, HOOK_PLAYER_FIRE, HOOK_SKILL_USE, HOOK_ENEMY_UPDATE, HOOK_DAMAGE_DEALT)
 from logger import GameLogger
+from zombie_pkg.grenade_math import flight_velocity, clamp_to_range
 import updater
 from dev_state import build_dev_states, DevPlayerState  # v2.5.8 开发者状态（每玩家独立面板）
 
@@ -131,6 +132,15 @@ class Config:
         # v2.5.7 同屏多人房间配置持久化（名字/武器/角色/阵营）：
         #   此前每次进房间配置页都要重选一遍，这里保存到 config.json
         self.mp_room_cfgs = {}  # {"1": {"name": str, "weapon": str, "char": str, "team": int}, ...}
+        # v2.9.39：血条/体力条样式默认值。
+        # 旧版只在 GameCore.__init__ 里补这个字段，Config 自身没有，于是
+        # load() 里 self.hud_bars = data.get(...) 每次都抛 AttributeError，
+        # 被 except 吞成 "[ERROR] 配置加载失败: 'Config' object has no attribute 'hud_bars'"
+        # —— 该行之后的 mp_room_cfgs 读取也一并被跳过（多人房间配置等于丢失）。
+        self.hud_bars = {
+            "hp": {"scale": 1.0, "alpha": 255},
+            "stamina": {"scale": 1.0, "alpha": 255},
+        }
         # v2.0.11：配置文件统一存入 data/ 目录，并迁移旧 config.json
         from .data_io import get_base_dir, get_data_dir, migrate_legacy
         _base_root = get_base_dir()
@@ -176,7 +186,27 @@ class Config:
                     if isinstance(_p2, dict):
                         self.p2_hud_layout = {k: list(v) for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
                     self.hud_layout_version = data.get("hud_layout_version", 0)
-                    self.hud_bars = data.get("hud_bars", self.hud_bars)
+                    # v2.9.39：getattr 兜底 + 结构校验，损坏的 hud_bars 不再拖垮整份配置
+                    _hb = data.get("hud_bars")
+                    if isinstance(_hb, dict):
+                        _hb_def = {"scale": 1.0, "alpha": 255}
+                        self.hud_bars = {}
+                        for _bk in ("hp", "stamina"):
+                            _bv = _hb.get(_bk)
+                            _bv = _bv if isinstance(_bv, dict) else {}
+                            try:
+                                _sc = float(_bv.get("scale", _hb_def["scale"]))
+                            except (TypeError, ValueError):
+                                _sc = _hb_def["scale"]
+                            try:
+                                _al = int(_bv.get("alpha", _hb_def["alpha"]))
+                            except (TypeError, ValueError):
+                                _al = _hb_def["alpha"]
+                            self.hud_bars[_bk] = {"scale": max(0.4, min(3.0, _sc)),
+                                                  "alpha": max(0, min(255, _al))}
+                    elif not isinstance(getattr(self, "hud_bars", None), dict):
+                        self.hud_bars = {"hp": {"scale": 1.0, "alpha": 255},
+                                         "stamina": {"scale": 1.0, "alpha": 255}}
                     # v2.5.7 多人房间配置持久化
                     _mrc = data.get("mp_room_cfgs", {})
                     if isinstance(_mrc, dict):
@@ -2148,16 +2178,9 @@ class GameCore:
         """技能手雷：抛物线投射物，根据技能等级解锁附魔"""
         if not hasattr(self, 'grenades_in_flight'):
             self.grenades_in_flight = []
-        dx = target_x - self.player.x
-        dy = target_y - self.player.y
-        total_dist = math.hypot(dx, dy)
-        # v2.9.23：飞行 1.1s → 0.32s（约 3.4 倍速）
-        speed = total_dist / 0.22 if total_dist > 0 else 1200
-        if total_dist > 0:
-            vx = dx / total_dist * speed
-            vy = dy / total_dist * speed
-        else:
-            vx, vy = 0, -300
+        # v2.9.39：速度与飞行时间统一由 grenade_math 反推（与投掷物入口同一口径），
+        # 保证落点严格等于玩家实体位置 → 目标世界点。
+        vx, vy, _timer = flight_velocity(self.player.x, self.player.y, target_x, target_y)
         
         # 根据手雷技能等级累加附魔效果（高等级保留低等级效果）
         grenade_skill = self.player.skill_tree.get_skill(SkillType.GRENADE)
@@ -2177,7 +2200,7 @@ class GameCore:
             "effects": g_effects,
             "x": self.player.x, "y": self.player.y,
             "vx": vx, "vy": vy,
-            "timer": 0.22,
+            "timer": _timer,
             "target_x": target_x, "target_y": target_y,
         })
         self.assets.play_sound("grenade_throw")

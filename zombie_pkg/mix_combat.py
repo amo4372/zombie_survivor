@@ -23,6 +23,7 @@ from codex import MONSTER_CODEX, WEAPON_CODEX, MONSTER_CATEGORIES, WEAPON_CATEGO
 from skill_tree_view import SkillTreeRenderer, skill_tree_unlock_manager
 from mod_loader import (load_all_mods, trigger_hook, HOOK_GAME_START, HOOK_GAME_TICK, HOOK_ENEMY_SPAWN, HOOK_ENEMY_DEATH, HOOK_PLAYER_DAMAGE, HOOK_KEYDOWN, HOOK_RENDER_HUD, HOOK_GAME_OVER, HOOK_WAVE_COMPLETE, HOOK_TOUCH_EVENT, HOOK_PLAYER_MOVE, HOOK_PLAYER_FIRE, HOOK_SKILL_USE, HOOK_ENEMY_UPDATE, HOOK_DAMAGE_DEALT)
 from logger import GameLogger
+from zombie_pkg.grenade_math import flight_velocity, clamp_to_range
 import updater
 
 # ============ 存档加密工具（内联，避免加密打包后外部依赖） ============
@@ -338,23 +339,23 @@ class CombatMixin:
 
         self.player.throwables[grenade_type] -= 1
 
-        # 计算投掷方向
+        # 计算投掷目标：一律从「玩家实体世界坐标」出发
+        # v2.9.39：旧版键鼠用鼠标世界点、触控用朝向 300，但速度写死 400、timer 0.42
+        # → 无论瞄哪里都只飞 168 单位，与预瞄落点完全不符。
         if self.config.control_mode == ControlMode.KEYBOARD:
             mouse_pos = pygame.mouse.get_pos()
             target_x, target_y = self.screen_to_world(mouse_pos[0], mouse_pos[1], self.player)
+            # 鼠标再远也不超过投掷物最大距离
+            target_x, target_y = clamp_to_range(
+                self.player.x, self.player.y, target_x, target_y,
+                getattr(self, 'throwable_max_dist', 450))
         else:
             angle_rad = math.radians(self.player.facing_angle)
-            target_x = self.player.x + math.cos(angle_rad) * 300
-            target_y = self.player.y + math.sin(angle_rad) * 300
+            _d = min(300.0, float(getattr(self, 'throwable_max_dist', 450) or 450))
+            target_x = self.player.x + math.cos(angle_rad) * _d
+            target_y = self.player.y + math.sin(angle_rad) * _d
 
-        dx = target_x - self.player.x
-        dy = target_y - self.player.y
-        dist = math.hypot(dx, dy)
-        if dist > 0:
-            vx = dx / dist * 400
-            vy = dy / dist * 400
-        else:
-            vx, vy = 0, -400
+        vx, vy, timer = flight_velocity(self.player.x, self.player.y, target_x, target_y)
 
         if not hasattr(self, 'grenades_in_flight'):
             self.grenades_in_flight = []
@@ -365,7 +366,7 @@ class CombatMixin:
             "owner": self.player,
             "x": self.player.x, "y": self.player.y,
             "vx": vx, "vy": vy,
-            "timer": 0.42,  # 飞行时间
+            "timer": timer,
             "target_x": target_x, "target_y": target_y,
         })
         self.assets.play_sound("grenade_throw")
@@ -385,22 +386,14 @@ class CombatMixin:
 
         self.player.throwables[grenade_type] -= 1
 
-        # 根据瞄准角度和距离比例计算目标位置
+        # 根据瞄准角度和距离比例计算目标位置（世界坐标，与预瞄圈同一套公式）
         dist = self.throwable_max_dist * max(0.1, min(1.0, distance_ratio))
         target_x = self.player.x + math.cos(angle) * dist
         target_y = self.player.y + math.sin(angle) * dist
 
-        dx = target_x - self.player.x
-        dy = target_y - self.player.y
-        total_dist = math.hypot(dx, dy)
-        # 飞行速度根据距离调整，保持飞行时间约1.2秒
-        # v2.9.23：投掷物飞行 1.2s → 0.42s
-        speed = total_dist / 0.42 if total_dist > 0 else 700
-        if total_dist > 0:
-            vx = dx / total_dist * speed
-            vy = dy / total_dist * speed
-        else:
-            vx, vy = 0, -300
+        # v2.9.39：速度与飞行时间必须同源。旧版 speed=dist/0.42 但 timer 写成 1.2，
+        # 实飞距离 = dist * 1.2/0.42 = 2.86 倍 —— 松手后手雷远远飞过预瞄圈。
+        vx, vy, timer = flight_velocity(self.player.x, self.player.y, target_x, target_y)
 
         if not hasattr(self, 'grenades_in_flight'):
             self.grenades_in_flight = []
@@ -410,7 +403,7 @@ class CombatMixin:
             "owner": self.player,
             "x": self.player.x, "y": self.player.y,
             "vx": vx, "vy": vy,
-            "timer": 1.2,
+            "timer": timer,
             "target_x": target_x, "target_y": target_y,
         })
         self.assets.play_sound("grenade_throw")

@@ -240,9 +240,12 @@ class SkillCaster:
             pygame.draw.arc(screen, (30, 30, 30), (bx - r + 2, by - r + 2, (r-2)*2, (r-2)*2), 
                           start_angle, end_angle, max(1, int(2*scale)))
 
-        if self.is_aiming and skill_type:
-            self._draw_aim_preview(screen, skill_type, scale)
-
+        # v2.9.39：预瞄线/范围圈一律不再在按钮层绘制。
+        # 按钮画在 HUD 层（分屏时还画在全屏 surface 上），它拿到的只有
+        # 缓存的 camera_x/camera_y（无 zoom、无锚点、无分屏 ox），
+        # 于是 P2 的整条预瞄线会落在左半屏（P1 视口），单人拉远镜头时
+        # 范围圈直接飞出屏幕。预瞄现由 draw_play._draw_playing_core 在
+        # 各视口内用「本帧 cam/scale + 玩家实体世界坐标」绘制（P1/P2 都覆盖）。
         color = tuple(min(255, c + 40) for c in skill_color) if self.pressed else skill_color
         pygame.draw.circle(screen, color, (bx, by), r)
         pygame.draw.circle(screen, WHITE, (bx, by), r, 2)

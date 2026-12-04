@@ -515,6 +515,11 @@ class PlayMixin:
         # 否则 zoom != 1 时会各自偏移。
         from renderer_pkg.view_transform import camera_view
         cam_x, cam_y, scale = camera_view(camera, player, scale)
+        # v2.9.39：世界缩放必须单独留一份。下面 HUD 段落会把局部变量
+        # `scale` 恢复成 _ui_scale，而预瞄/范围圈在 HUD 段落之后绘制，
+        # 一旦误用 UI 缩放，zoom<1 时预瞄圈会按「世界坐标 × 1.0」算屏幕位置
+        # → 整圈飞到屏幕外（表现就是"范围圈直接消失"）。
+        _world_scale = scale
 
         # v2.9.15：主渲染层读取 camera.zoom（此前只有回放页用了）。
         # v2.9.20：锚点由「玩家旧屏幕位置」改为「本视口中心」。
@@ -1351,7 +1356,7 @@ class PlayMixin:
                 except Exception:
                     _sc2.aim_radius = 0.0
                 # 注意：分屏绘制是在 subsurface 局部坐标系里，不能再加全屏 ox
-                _sc2._draw_aim_preview(self.screen, _sk2, scale, cam_x=cam_x, cam_y=cam_y,
+                _sc2._draw_aim_preview(self.screen, _sk2, _world_scale, cam_x=cam_x, cam_y=cam_y,
                                       player=_owner)
             _tc2 = _g.p2_controls.get("throwable_caster")
             if _tc2 is not None and getattr(_tc2, "is_aiming", False):
@@ -1359,16 +1364,20 @@ class PlayMixin:
                     _tc2.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, _owner)
                 except Exception:
                     pass
-                self._draw_throwable_preview(_tc2, scale, cam_x=cam_x, cam_y=cam_y,
+                self._draw_throwable_preview(_tc2, _world_scale, cam_x=cam_x, cam_y=cam_y,
                                                  player=_owner)
         elif _is_p1:
             # v2.5.8 确保只有 P1 的预瞄在此绘制（P2 的预瞄由 aim_owner="P2" 视口负责）
-            if _g.config.control_mode == ControlMode.KEYBOARD and _g.skill_caster.is_aiming:
+            # v2.9.39：不再限制 KEYBOARD —— 触控长按技能同样要在这里画，
+            # 且必须用本视口的 cam_x/cam_y/scale（含 zoom）与玩家实体世界坐标；
+            # 旧版触控 P1 完全依赖 SkillCaster.draw 里那份按缓存摄像机画的
+            # 预瞄，镜头一缩放就整体偏移/看不见。
+            if _g.skill_caster.is_aiming:
                 try:
                     _g.skill_caster.aim_radius = _g.skill_effect_radius(_g.selected_skill, _owner)
                 except Exception:
                     pass
-                _g.skill_caster._draw_aim_preview(self.screen, _g.selected_skill, scale,
+                _g.skill_caster._draw_aim_preview(self.screen, _g.selected_skill, _world_scale,
                                                   cam_x=cam_x, cam_y=cam_y, player=_owner)
             # ========== 投掷物瞄准预览（键鼠长按Q/触控长按投掷均显示） ==========
             if hasattr(_g, 'throwable_caster') and _g.throwable_caster and _g.throwable_caster.is_aiming:
@@ -1376,7 +1385,7 @@ class PlayMixin:
                     _g.throwable_caster.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, _owner)
                 except Exception:
                     pass
-                self._draw_throwable_preview(_g.throwable_caster, scale, cam_x=cam_x, cam_y=cam_y,
+                self._draw_throwable_preview(_g.throwable_caster, _world_scale, cam_x=cam_x, cam_y=cam_y,
                                                  player=_owner)
             
         # =========【v2.0.11 成就/图鉴解锁 toast：徽章式 + 滑入 + 粒子光效】========

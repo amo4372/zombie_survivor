@@ -2833,14 +2833,14 @@ class PlayingMixin:
                             self.particles.spawn_explosion(proj.x, proj.y, WHITE, 25)
                             self.camera.shake(20, 0.8)
 
-                            # 多层冲击波
-                            for i in range(6):
-                                radius = 20 + i * 20
-                                alpha = int(200 - i * 30)
-                                shock_surf = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
-                                pygame.draw.circle(shock_surf, (255, 255, 255, alpha), (radius, radius), radius, max(2, int(4 - i * 0.5)))
-                                self.screen.blit(shock_surf, (int((proj.x - self.camera.x) * self.scale) - radius,
-                                                             int((proj.y - self.camera.y) * self.scale) - radius))
+                            # v2.9.39：这里原来在 update 阶段直接用 self.camera.x/self.scale
+                            # 把 6 层冲击波 blit 到 self.screen —— 既在渲染流程之外（会把上一帧
+                            # 的画面糊掉），又完全绕过 zoom/分屏锚点，摄像机可缩放后位置全错，
+                            # 还要每次爆炸新建 6 个 Surface（低端机掉帧）。改由粒子表现冲击波。
+                            for _i in range(3):
+                                self.particles.spawn(proj.x, proj.y, WHITE, 4,
+                                                     (6 + _i * 6, 10 + _i * 6),
+                                                     (-3, 3), (0.18, 0.30))
 
                             # 烟雾
                             for _ in range(20):
