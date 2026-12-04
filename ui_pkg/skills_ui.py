@@ -717,7 +717,7 @@ class SkillCardSelector:
             for k in sorted(lds.keys()):
                 txt = lds[k]
                 if k == lv + 1:
-                    lines.append((f"＞ Lv.{k}（本次升级）{txt}", GREEN, 0, False))
+                    lines.append((f"▶ Lv.{k}（本次升级）{txt}", GREEN, 0, False))
                 elif k <= lv:
                     lines.append((f"· Lv.{k} {txt}", GRAY, 0, False))
                 else:

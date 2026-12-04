@@ -349,6 +349,22 @@ class BuffManager:
                     if dmg > 0 and getattr(entity, "is_boss", False):
                         _cap = max(1.0, float(getattr(entity, "max_hp", 100)) * 0.002)
                         dmg = min(dmg, _cap * max(1, buff.stacks))
+                    # v2.9.42：核辐射 / 剧毒 / 流血 对**玩家**改为不致死 ——
+                    # 最多把你压到 1 点血，留一口气让你自己走开或吃药。
+                    # 旧版这几条 DOT 能直接把人耗死，而玩家在被辐射区/毒雾
+                    # 裹住时往往已经没得选，等于白给一局。
+                    # 敌人不受影响（否则毒/火流派对僵尸直接失效）。
+                    _nonlethal = btype in (BuffType.RADIATION, BuffType.POISON,
+                                           BuffType.BLEED)
+                    if dmg > 0 and _nonlethal and not (hasattr(entity, "enemy_type")
+                                                     or getattr(entity, "is_enemy", False)):
+                        try:
+                            _hp_now = float(getattr(entity, "hp", 1.0))
+                            dmg = min(float(dmg), max(0.0, _hp_now - 1.0))
+                        except (TypeError, ValueError):
+                            pass
+                        if dmg < 1:
+                            dmg = 0
                     if dmg > 0 and hasattr(entity, 'take_damage'):
                         dmg = max(1, int(dmg + 0.999))  # DOT伤害向上取整至少1点
                         entity.take_damage(dmg, damage_type="dot")

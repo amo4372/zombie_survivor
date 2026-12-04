@@ -318,6 +318,9 @@ class PlayerRegistryMixin:
         except Exception:
             return 0.0
 
+    # v2.9.42：瞄准期间允许的最小缩放（长按不能把镜头拉到"看全图"）
+    AIM_ZOOM_MIN = 0.62
+
     def _skill_circle_radius_for(self, player):
         """该玩家当前选中技能的"范围圈半径"（0 = 无圈）。"""
         try:
@@ -427,32 +430,26 @@ class PlayerRegistryMixin:
                     except Exception:
                         _sel = None
                     from config import SkillType as _ST
-                    # 制导导弹（空袭）是全图技能：直接按地图尺寸算，锚点固定地图中心
-                    _mapwide = (_sel == _ST.AIRSTRIKE)
-                    _b = getattr(getattr(self, "world", None), "bounds", None)
-                    if not _b:
-                        _b = (0.0, 12000.0)
-                    _lo, _hi = float(_b[0]), float(_b[1])
-                    _map_sz = max(1.0, _hi - _lo)
-                    # v2.9.35：摄像机不再锁死。锚点每帧跟随玩家，缩放只负责
-                    # 把技能范围装进视口；玩家移动时镜头照常跟随（不再固定起点）。
-                    cam._zoom_min = 0.02 if _mapwide else 0.30
+                    # v2.9.42（严重）：**长按就能看全图**。
+                    # 旧版瞄准期间按「技能范围」把镜头一路拉远，制导导弹更狠 ——
+                    # 它走 _mapwide 分支直接按地图尺寸算缩放（_zoom_min=0.02），
+                    # 于是只要按住导弹按钮不放，画面真的会缩到整张 12000² 地图，
+                    # 整个地图的地形/敌情一览无余；其他技能则是「圈有多大就缩多远」，
+                    # 程度不同、性质一样 —— 长按 = 免费开图，探索/视野全废。
+                    #
+                    # 现在给瞄准缩放一个**硬地板**：最多缩到 0.62（约 1.6 倍视野），
+                    # 圈装不下就装不下 —— 大圈本来就有整屏边框/边缘箭头兜底提示。
+                    cam._zoom_min = self.AIM_ZOOM_MIN
                     cam._zoom_anchor = (float(getattr(player, "x", 0.0)),
                                         float(getattr(player, "y", 0.0)))
                     try:
                         cam._aim_anchor = None
                     except Exception:
                         pass
-                    if _mapwide:
-                        # 全图视野：整个地图刚好装进视口（并留边）
-                        _target = min(_vw, _vh) * 0.94 / _map_sz
-                        _target = max(float(getattr(cam, "_zoom_min", 0.02) or 0.02),
-                                      min(_base, _target))
-                    else:
-                        _margin = 36.0
-                        _need = float(_want + _aim_r)
-                        _z = (0.5 * min(_vw, _vh) - _margin) / max(1.0, _need)
-                        _target = max(0.30, min(_base, _z))
+                    _margin = 36.0
+                    _need = float(_want + _aim_r)
+                    _z = (0.5 * min(_vw, _vh) - _margin) / max(1.0, _need)
+                    _target = max(self.AIM_ZOOM_MIN, min(_base, _z))
             _cur = float(getattr(cam, "zoom", 1.0) or 1.0)
             if _aiming:
                 # 瞄准帧：缩放立即到位，画面不再随时间漂移

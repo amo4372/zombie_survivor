@@ -453,7 +453,7 @@ class EffectsMixin:
                                           "r0": 40, "r1": explosion_radius * _k, "kind": "ring"})
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 8.0,
                                       "r0": 90, "r1": explosion_radius * 0.22, "kind": "mushroom"})
-                self.floating_texts.append(FloatingText(x, y - 60, "※ 核爆！", color=(255, 140, 60), lifetime=4.0))
+                self.floating_texts.append(FloatingText(x, y - 60, "☢ 核爆！", color=(255, 140, 60), lifetime=4.0))
             else:
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 2.4,
                                       "r0": 30, "r1": explosion_radius * 0.5, "kind": "fireball"})

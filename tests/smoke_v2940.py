@@ -151,6 +151,9 @@ g2.camera.y = g2.player.y - g2.camera.height / 2
 _c2.is_aiming = False
 g2.draw()
 _a = pygame.surfarray.array3d(g2.renderer.screen).copy()
+_sk2 = g2.player.skill_tree.get_skill(SkillType.GRENADE)
+if _sk2 is not None:
+    _sk2.current_level = 1   # v2.9.42：未拥有技能不再画预瞄
 _c2.is_aiming = True
 _c2.set_max_distance(g2._get_skill_max_distance(SkillType.GRENADE))
 _c2.angle = 90.0
@@ -164,8 +167,9 @@ _psx, _psy = g2.world_to_screen(g2.player.x, g2.player.y)
 _has = len(_xs) > 0
 check(_has and int(_d.sum()) > 1500, "窗口 800x600 + zoom 0.55 时预瞄确实绘制")
 if _has:
-    check(abs(int(_xs.min()) - int(_psx)) < 60 or abs(int(_xs.max()) - int(_psx)) < 60,
-          "预瞄横向范围覆盖玩家所在列（未跑到屏幕外）")
+    _cx = float(_xs.mean())
+    check(abs(_cx - int(_psx)) < 90,
+          f"预瞄像素重心落在玩家所在列附近（{_cx:.0f} vs 玩家 {int(_psx)}）")
 
 # ======================================================================
 print("[6] 死亡轮回预瞄圈半径取真实 AoE（不再是最大射程）")

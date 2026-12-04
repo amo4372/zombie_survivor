@@ -240,7 +240,14 @@ class FeedbackMixin:
         try:
             from config import GameMode, GameState
             self.state = GameState.PLAYING   # 结算函数要求当前处于 PLAYING
-            if getattr(self, 'config', None) is not None and \
+            # v2.9.42：PvP 里对面赢了 —— 死亡过渡播完后必须先进「阵营胜利」结算。
+            # 这个判断要放在 TIMED 之前：竞速模式下也照样有阵营胜负，
+            # 旧版先命中 _settle_race_auto，胜者信息被吞掉，结算页不弹 B 阵营获胜。
+            if getattr(self, '_pvp_pending_winner', None) is not None:
+                _w = int(self._pvp_pending_winner)
+                self._pvp_pending_winner = None
+                self._trigger_team_victory(_w)
+            elif getattr(self, 'config', None) is not None and \
                     getattr(self.config, 'game_mode', None) == GameMode.TIMED:
                 if hasattr(self, '_settle_race_auto'):
                     self._settle_race_auto()

@@ -114,6 +114,9 @@ g0.config.control_mode = ControlMode.TOUCH
 g0.player.x, g0.player.y = 1000.0, 1000.0
 g0.camera.zoom = 0.55
 g0.selected_skill = SkillType.GRENADE
+_sk0 = g0.player.skill_tree.get_skill(SkillType.GRENADE)
+if _sk0 is not None:
+    _sk0.current_level = 1   # v2.9.42：未拥有的技能不再画预瞄
 _sc0 = g0.skill_caster
 _sc0.is_aiming = False
 g0.draw()

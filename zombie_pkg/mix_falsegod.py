@@ -22,6 +22,60 @@ from config import EnemyType
 
 # ---------------------------------------------------------------- 常量
 APOSTLE_COUNT = 4
+# ---------------------------------------------------------------- 神性设定 (v2.9.42)
+# 伪神不是"被制造出来的 Boss"，也不是"某种更厉害的僵尸"。
+# 设定上：它是这个世界的「终局」本身 —— 人类在崩塌的最后阶段才终于
+# 看见了它，于是给它起了个自以为是的名字：「伪神」。
+# 所以它对玩家说的不是威胁，而是**宣告**；用的是希腊语（新约与命运女神
+# 的语言），中文只是给凡人看的注解。
+GOD_TONGUE = {
+    "spawn":      ("ΤΕΛΟΣ", "终局"),
+    "castling":   ("ΑΛΛΑΓΗ", "易位"),
+    "circle":     ("ΟΡΟΣ", "界限"),
+    "execution":  ("ΜΟΙΡΑ", "命定"),
+    "apostle":    ("ΑΠΟΣΤΟΛΟΣ", "使徒"),
+    "death":      ("ΤΕΤΕΛΕΣΤΑΙ", "成了"),
+}
+
+# 初次相遇：三句话把它从"怪"抬到"神"。只在第一次遭遇时播一次。
+GOD_LORE_FIRST = [
+    ("ΕΓΩ ΕΙΜΙ ΤΟ ΤΕΛΟΣ", "我不是被造出来的"),
+    ("ΟΥΚ ΕΓΕΝΕΤΟ. ΑΕΙ ΗΝ", "你们只是终于看见了我"),
+    ("ΚΑΛΩΣ ΗΛΘΕΣ, ΤΕΚΝΟΝ", "孩子，你来得正好"),
+]
+
+
+def _lore_dim(game):
+    """初次相遇只播一次（存进 records，跨存档不再重复）。"""
+    try:
+        _d = game.records.data.setdefault("misc", {})
+        if _d.get("falsegod_lore_seen"):
+            return False
+        _d["falsegod_lore_seen"] = True
+        try:
+            game.records._save()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _speak(game, x, y, key, dy=0.0, lifetime=1.8):
+    """让伪神"说话"：希腊原文 + 中文注解，浮在它头顶。"""
+    _gr, _cn = GOD_TONGUE.get(key, ("", ""))
+    try:
+        from entities_pkg.effects import FloatingText
+        if _gr:
+            game.floating_texts.append(FloatingText(
+                x, y - 96 + dy, _gr, color=(238, 232, 255), lifetime=lifetime))
+        if _cn:
+            game.floating_texts.append(FloatingText(
+                x, y - 70 + dy, _cn, color=(196, 186, 214), lifetime=lifetime))
+    except Exception:
+        pass
+
+
 APOSTLE_ZONE_R = 235.0          # 处决圈半径
 APOSTLE_WARN = 6.2              # 处决读条（秒）
 APOSTLE_ZONE_CD = 7.5           # 每个使徒的处决间隔
@@ -46,6 +100,11 @@ GREEN_GUARANTEED = 1
 # v2.9.41：使徒处决圈与伪神领域圈之间的最小间隙（世界单位）。
 # 处决圈落在领域圈里 = 玩家既要逃处决又要站在领域圈内，等于没有生路。
 CIRCLE_CLEARANCE = 30.0
+
+# v2.9.42：使徒绕着伪神的软/硬牵引半径（世界单位）
+APOSTLE_ORBIT_R = 380.0
+APOSTLE_SOFT_LEASH = 520.0
+APOSTLE_HARD_LEASH = 760.0
 
 COL_GRAY = (150, 150, 158)
 COL_GREEN = (86, 214, 128)
@@ -158,9 +217,15 @@ def spawn_falsegod_encounter(game, god):
     }
     try:
         game.replay_event("boss", "伪神降临", god.x, god.y, 0, tag="falsegod")
-        game.floating_texts.append(__import__('entities_pkg.effects', fromlist=['FloatingText'])
-                                   .FloatingText(god.x, god.y - 90, "伪神降临",
-                                                 color=(224, 226, 240), lifetime=3.0))
+        _speak(game, god.x, god.y, "spawn", lifetime=3.2)
+        # v2.9.42：初次相遇的三句话（一辈子只播一次）
+        if _lore_dim(game):
+            from entities_pkg.effects import FloatingText
+            for _i, (_gr, _cn) in enumerate(GOD_LORE_FIRST):
+                game.floating_texts.append(FloatingText(
+                    god.x, god.y - 150 - _i * 30, _gr, color=(240, 236, 255), lifetime=7.0))
+                game.floating_texts.append(FloatingText(
+                    god.x, god.y - 126 - _i * 30, _cn, color=(198, 190, 216), lifetime=7.0))
     except Exception:
         pass
     return game.falsegod
@@ -216,7 +281,9 @@ def update_falsegod(game, dt):
 
     _update_players_execution(game, st, dt)
     _update_apostle_zones(game, st, apostles, players, dt)
+    _update_apostle_follow(game, st, god, apostles, dt)
     _update_castling(game, st, god, apostles, dt)
+    _update_apostle_follow(game, st, god, apostles, dt)
     _update_god_circles(game, st, god, apostles, players, dt)
     _update_outer_damage(game, st, players, dt)
     _update_fx(st, dt)
@@ -232,6 +299,49 @@ def update_falsegod(game, dt):
                 god.x, god.y = float(_home[0]), float(_home[1])
             except Exception:
                 pass
+
+
+def _update_apostle_follow(game, st, god, apostles, dt):
+    """v2.9.42：使徒必须围着伪神转，不能自己跑去追玩家。
+
+    旧版使徒和普通僵尸共用同一套追击 AI，直接朝玩家直线压过去 ——
+    打起来经常出现四个使徒全跑到地图另一头，伪神孤零零站在原地。
+
+    现在给每个使徒一个绕着伪神的轨道角：
+    - 距离 < SOFT_LEASH：完全自由（还能追附近的玩家，保留压迫感）
+    - SOFT_LEASH ~ HARD_LEASH：按比例往回拽
+    - > HARD_LEASH：直接拉回轨道环（伪神易位跑远后立刻归位）
+    """
+    if not apostles:
+        return
+    _gx, _gy = float(god.x), float(god.y)
+    for _i, a in enumerate(apostles):
+        try:
+            _ang = getattr(a, "_orbit_ang", None)
+            if _ang is None:
+                _ang = math.pi * 2 * _i / max(1, len(apostles)) + random.uniform(-0.15, 0.15)
+            _ang += (0.22 if _i % 2 == 0 else -0.22) * dt
+            a._orbit_ang = _ang
+            _dx, _dy = float(a.x) - _gx, float(a.y) - _gy
+            _d = math.hypot(_dx, _dy)
+            if _d <= APOSTLE_SOFT_LEASH:
+                continue
+            _rr = APOSTLE_ORBIT_R
+            _tx, _ty = _gx + math.cos(_ang) * _rr, _gy + math.sin(_ang) * _rr
+            if _d >= APOSTLE_HARD_LEASH:
+                _nx, _ny = _tx, _ty
+            else:
+                _k = (_d - APOSTLE_SOFT_LEASH) / max(1.0, APOSTLE_HARD_LEASH - APOSTLE_SOFT_LEASH)
+                _k = min(1.0, max(0.0, _k)) * min(1.0, 3.2 * dt)
+                _nx = float(a.x) + (_tx - float(a.x)) * _k
+                _ny = float(a.y) + (_ty - float(a.y)) * _k
+            try:
+                _nx, _ny = game.world.clamp_position(_nx, _ny, 24)
+            except Exception:
+                pass
+            a.x, a.y = float(_nx), float(_ny)
+        except Exception:
+            continue
 
 
 def _update_castling(game, st, god, apostles, dt):
@@ -262,6 +372,7 @@ def _update_castling(game, st, god, apostles, dt):
     st["fx"].append({"kind": "castling", "x": god.x, "y": god.y, "t": 0.0})
     try:
         game.replay_event("boss", "王车易位", god.x, god.y, 0, tag="castling")
+        _speak(game, god.x, god.y, "castling")
     except Exception:
         pass
 
@@ -493,7 +604,7 @@ def begin_execution(game, st, player, reason):
     st["executions"].append({"p": player, "t": 0.0, "reason": reason})
     try:
         game.replay_event("boss", reason, player.x, player.y, 0, tag="execute")
-        game.floating_texts.append(_float(player.x, player.y - 60, "处决", COL_EXEC))
+        game.floating_texts.append(_float(player.x, player.y - 60, "ΜΟΙΡΑ 命定", COL_EXEC))
     except Exception:
         pass
 
@@ -568,7 +679,7 @@ def draw_falsegod(game, surface, player=None):
         _ring(surface, (255, 90, 90), sx, sy, rp * (1.0 - _pct))
         _arc(surface, (255, 210, 90), sx, sy, rp + 6, _pct)
         if 0 <= sx <= ox + vw and 0 <= sy <= oy + vh:
-            _text(surface, f"处决 {max(0.0, z['warn'] - z['t']):.1f}", sx, sy - rp - 18,
+            _text(surface, f"ΜΟΙΡΑ {max(0.0, z['warn'] - z['t']):.1f}", sx, sy - rp - 18,
                   (255, 120, 120), 15)
 
     # ---- 伪神领域圈
@@ -598,7 +709,7 @@ def draw_falsegod(game, surface, player=None):
             for i in range(n):
                 a0 = -math.pi / 2 + i * (math.pi * 2 / 4)
                 _arc_seg(surface, (232, 226, 255), gx, gy, gr, a0, a0 + math.pi * 1.9 / 4)
-        _text(surface, f"使徒 {n}/4（抗性 {int(25 * n)}%）", gx, gy - gr - 16,
+        _text(surface, f"ΑΠΟΣΤΟΛΟΙ {n}/4（抗性 {int(25 * n)}%）", gx, gy - gr - 16,
               (226, 228, 244), 14)
         # 王车易位前兆
         if st["castling_t"] < 1.2:
@@ -617,7 +728,7 @@ def draw_falsegod(game, surface, player=None):
             surface.blit(_surf, (px - rr, py - rr))
         except Exception:
             pass
-        _text(surface, "处决", px, py - 70, (255, 220, 220), 22)
+        _text(surface, "ΜΟΙΡΑ 处决", px, py - 70, (255, 220, 220), 20)
 
     # ---- 特效
     for fx in st.get("fx", []):

@@ -44,7 +44,8 @@ g.update_dynamic_zoom_for(_cam, g.player, 0.016)
 _z0 = _cam.zoom
 check(_cam._aim_anchor is None, '瞄准不再锁死固定锚点')
 check(_cam._zoom_anchor == (g.player.x, g.player.y), '全图瞄准时摄像机锚点=玩家')
-check(_z0 < 0.08, '全图视野 zoom 缩到整张地图（<0.08）')
+check(_z0 >= 0.60, '瞄准缩放有地板：不再缩到整图（v2.9.42 起 zoom>=0.60）')
+check(_z0 < 1.0, '大范围技能瞄准时仍会适度拉远（<1.0）')
 _px0, _py0 = g.player.x, g.player.y
 g.player.x += 260; g.player.y += 80
 for _ in range(8):

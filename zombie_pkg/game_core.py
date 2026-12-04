@@ -1029,6 +1029,28 @@ class GameCore:
         sprint = bool(keys[pygame.K_LSHIFT])
         return mx, my, shoot, skill, throw, sprint
 
+    def _reset_hazard_zones(self):
+        """v2.9.42：清空所有"地面持续效果"与在场投射物。
+
+        这些域对象（辐射/火墙/毒雾/霜冻/烟雾/爆炸特效/在飞导弹）都是按
+        "这一局"存在的，但历史上从来没人重置过 —— 上一局核弹炸出来的辐射区
+        （timer 20s）会跨局保留，于是新局开局站在出生点就在掉血；火墙、
+        冰罐的霜冻、烟雾遮蔽同样会残留。
+        """
+        for _attr in ("radiation_zones", "fire_zones", "smoke_zones",
+                      "frost_zones", "poison_zones", "blast_fx",
+                      "missiles", "grenades", "grenades_in_flight"):
+            try:
+                setattr(self, _attr, [])
+            except Exception:
+                pass
+        for _attr in ("missile_broadcast", "airstrike_pending", "strike_warning"):
+            try:
+                if hasattr(self, _attr):
+                    setattr(self, _attr, None)
+            except Exception:
+                pass
+
     def start_game(self):
         logger.info("开始新游戏")
         # v2.9.20 **跨局残留根治**：BotManager 把 AI 注册到 player2..player10，
@@ -1139,6 +1161,7 @@ class GameCore:
             self.world = GameWorld(map_type=self.current_map, limited=True)
             # v2.4.0 新局重置阵营胜负状态
             self.victory_team = None
+            self._pvp_pending_winner = None
             # v2.8.0 全局回放 / 打击反馈：新局重置并立即开始录制
             self._replay_init()
             self._feedback_init()
@@ -1150,6 +1173,10 @@ class GameCore:
             self.falsegod_executed = False
             self.falsegod_exec_reason = None
             self._team_race_inited = False
+            # v2.9.42（严重）：上一局的爆炸/辐射/火墙/毒雾/霜冻/烟雾、在飞导弹
+            # 与爆炸特效全部会带进新一局 —— 上一局落地的核弹，开局站在出生点
+            # 还在吃核辐射。这些域对象从建库起就没人清过，这里统一重置。
+            self._reset_hazard_zones()
             # v2.0.13/14：可选加载 .zmap 二进制大地图（默认空=原随机地图；缺失/损坏自动回退并提示）
             _mf = getattr(self.config, "MAP_FILE", "")
             if _mf:
@@ -2375,7 +2402,14 @@ class GameCore:
                     _wt = self._check_round_end(dt)
                     if _wt is not None:
                         if _wt >= 0:
-                            self._trigger_team_victory(_wt)
+                            # v2.9.42：有人刚被打死时先播「你死亡」过渡
+                            # （慢放 + 镜头 + 死亡提示），过渡结束再结算，
+                            # 结算页标题写「X 阵营胜利」。
+                            if self._pvp_needs_death_reaction(_wt):
+                                self._pvp_pending_winner = int(_wt)
+                                self._begin_death_reaction()
+                            else:
+                                self._trigger_team_victory(_wt)
                         else:
                             # v2.5.6：所有阵营都出局（计时耗尽）→ 挑战失败
                             self._trigger_multiplayer_game_over(

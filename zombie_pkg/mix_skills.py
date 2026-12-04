@@ -235,6 +235,25 @@ class SkillsMixin:
         unlocked = self._get_unlocked_skills()
         return [self.player.skill_tree.get_skill(st) for st in unlocked if self.player.skill_tree.get_skill(st)]
 
+    def player_has_skill(self, player, skill_type):
+        """v2.9.42：该玩家是否**真正拥有**这个技能（等级 > 0）。
+
+        开局技能栏是空的，但 selected_skill 的默认值是 GRENADE —— 旧版
+        直接按 selected_skill 画图标/预瞄，于是"空手"也能拉出手雷的投掷圈，
+        配合瞄准缩放还能白看一片视野。所有"是否允许预瞄/显示"的判断都走这里。
+        """
+        try:
+            if player is None or skill_type is None:
+                return False
+            tree = getattr(player, "skill_tree", None)
+            if tree is None:
+                return False
+            sk = tree.get_skill(skill_type)
+            return bool(sk is not None
+                        and int(getattr(sk, "current_level", 0) or 0) > 0)
+        except Exception:
+            return False
+
     def _get_skill_max_distance(self, skill_type):
         """获取技能的最大瞄准距离"""
         distances = {
@@ -678,7 +697,7 @@ class SkillsMixin:
             "trail_t": 0.0, "done": False,
         })
         self.missile_broadcast = {
-            "text": ("※ 核弹来袭！立即远离红圈！" if skill_level >= 5
+            "text": ("☢ 核弹来袭！立即远离红圈！" if skill_level >= 5
                      else "制导导弹来袭！"),
             "timer": _delay, "nuke": bool(skill_level >= 5),
         }
@@ -694,7 +713,8 @@ class SkillsMixin:
             return False
         skill = self.player.skill_tree.get_skill(SkillType.SCAN)
         lv = max(1, int(skill.current_level)) if skill and skill.current_level > 0 else 1
-        radius = 520 + 180 * lv
+        # v2.9.42：初始半径 700 太小（视野外就是盲区），提到 1060 起步
+        radius = 820 + 240 * lv
         duration = 6.0 + 1.0 * lv
         if lv >= 5:
             duration = 12.0

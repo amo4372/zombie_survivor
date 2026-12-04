@@ -3126,7 +3126,7 @@ class UiMixin:
         if self._clicked(save_r, mouse_pos, mouse_pressed, touches, "hud_save"):
             self.game._save_hud_layout(target)
             self.game.hud_edit_dirty = False
-            self.game.hud_layout_feedback = {"text": f"{target} 布局已保存 √", "expire": pygame.time.get_ticks() + 1800}
+            self.game.hud_layout_feedback = {"text": f"{target} 布局已保存 ✓", "expire": pygame.time.get_ticks() + 1800}
         if self._clicked(reset_r, mouse_pos, mouse_pressed, touches, "hud_reset"):
             self.game._reset_hud_layout(target)
             self._hud_edit_load_target(target)
@@ -3497,7 +3497,7 @@ class UiMixin:
         for _wt in _wlist:
             _onm = Weapon(_wt).name
             if not g.records.is_weapon_owned(_wt.name):
-                _onm = f"【锁】{_onm}（需补给抽取）"
+                _onm = f"🔒 {_onm}（需补给抽取）"
             _wopts.append((_onm, _wt))
         def _pick_weapon(v):
             if g.records.is_weapon_owned(v.name):
@@ -3528,7 +3528,7 @@ class UiMixin:
         for _cnm in _clist:
             if not g.records.is_character_owned(_cnm):
                 _cp = CHARACTERS.get(_cnm, {}).get("price", 0)
-                _copts.append((f"【锁】{_cnm}（{_cp}金币）", _cnm))
+                _copts.append((f"🔒 {_cnm}（{_cp}金币）", _cnm))
             else:
                 _copts.append((_cnm, _cnm))
         def _pick_char(v):
@@ -4076,7 +4076,11 @@ class UiMixin:
             self.screen.blit(_t, _t.get_rect(center=(_sw // 2, int(200 * _scale))))
             _s2 = self.game.font.render("你未能逃出祂的领域，时间与空间在此终结", True,
                                         (196, 186, 210))
-            self.screen.blit(_s2, _s2.get_rect(center=(_sw // 2, int(247 * _scale))))
+            self.screen.blit(_s2, _s2.get_rect(center=(_sw // 2, int(243 * _scale))))
+            # v2.9.42：神谕一行（希腊原文 + 中文），和"伪神"的语汇对齐
+            _s3 = self.game.font_small.render("ΤΕΤΕΛΕΣΤΑΙ  一切已成定局", True,
+                                              (150, 142, 174))
+            self.screen.blit(_s3, _s3.get_rect(center=(_sw // 2, int(268 * _scale))))
         except Exception:
             pass
 

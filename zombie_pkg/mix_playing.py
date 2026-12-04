@@ -2075,7 +2075,7 @@ class PlayingMixin:
                         break
                 if _tgt is not None:
                     self.boss_lock_marks.append([enemy, _tgt, 0.9])
-                    self.floating_texts.append(FloatingText(_tgt.x, _tgt.y - 50, "【锁定】已被锁定!", color=(255, 50, 50), lifetime=0.9))
+                    self.floating_texts.append(FloatingText(_tgt.x, _tgt.y - 50, "⚠ 已被锁定!", color=(255, 50, 50), lifetime=0.9))
                     if hasattr(self, "assets"):
                         self.assets.play_sound("curse_cast")
 
@@ -3319,6 +3319,30 @@ class PlayingMixin:
             if len(_alive_teams) <= 1:
                 return next(iter(_alive_teams), None)
         return None
+
+    def _pvp_needs_death_reaction(self, winner):
+        """v2.9.42：PvP 判定出胜负后，是否需要先播「你死亡」过渡。
+
+        旧版 P1 阵亡当场直接 `_trigger_team_victory` → 画面从对局硬切到
+        结算页，没有慢放/镜头/死亡提示；而且结算标题走的是"游戏结束"，
+        根本看不到"B 阵营胜利"。
+
+        现在：只要有玩家是"死了但还没走过死亡反应"，就先播过渡，
+        过渡结束（_finish_death）再进结算页并写上阵营胜利。
+        """
+        try:
+            if not getattr(self.config, 'pvp_enabled', False):
+                return False
+            if getattr(self, '_pvp_pending_winner', None) is not None:
+                return False
+            for _p in self.registered_players():
+                if getattr(_p, 'alive', True) or getattr(_p, 'downed', False):
+                    continue
+                if int(getattr(_p, 'team_id', 0) or 0) != int(winner):
+                    return True
+        except Exception:
+            pass
+        return False
 
     def _trigger_team_victory(self, team):
         """v2.4.0 阵营胜利结算：显示阵营胜利页面"""

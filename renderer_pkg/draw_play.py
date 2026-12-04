@@ -548,7 +548,7 @@ class PlayMixin:
                     pygame.draw.rect(_bvs, (255, 40, 40, _a), (0, 0, _vw, _vh), max(2, int(5 * scale)))
                     self.screen.blit(_bvs, (0, 0))
                     if _ed < _pd * 0.6:
-                        _bt = self.game.font_small.render("【警告】地图边界", True, (255, 90, 90))
+                        _bt = self.game.font_small.render("⚠ 地图边界", True, (255, 90, 90))
                         self.screen.blit(_bt, _bt.get_rect(midtop=(_vw // 2, int(30 * scale))))
         except Exception:
             pass
@@ -1304,11 +1304,18 @@ class PlayMixin:
                 self.game.skill_selector.draw(self.screen, self.game.font_small, skill_name, skill_color, scale)
 
             if hasattr(self.game, 'skill_caster') and self.game.skill_caster:
-                skill = player.skill_tree.get_skill(self.game.selected_skill)
-                skill_name = skill.name if skill else "空"
-                skill_color = skill.icon_color if skill else ORANGE
-                self.game.skill_caster.draw(self.screen, self.game.font_small, 
-                    self.game.selected_skill, skill_name, skill_color, scale)
+                # v2.9.42：开局技能栏是空的，但 selected_skill 默认值是 GRENADE
+                # → 按钮上画了个手雷图标，长按还能拉出投掷预瞄（等于白送视野）。
+                # 只有真正拥有该技能（current_level > 0）才画图标/允许预瞄。
+                _sk_obj = player.skill_tree.get_skill(self.game.selected_skill) \
+                    if self.game.selected_skill is not None else None
+                _owned = bool(_sk_obj is not None
+                              and int(getattr(_sk_obj, 'current_level', 0) or 0) > 0)
+                skill_name = _sk_obj.name if _owned else "空"
+                skill_color = _sk_obj.icon_color if _owned else ORANGE
+                self.game.skill_caster.draw(self.screen, self.game.font_small,
+                    (self.game.selected_skill if _owned else None),
+                    skill_name, skill_color, scale)
 
             # 投掷物释放按钮（触控端）
             if hasattr(self.game, 'throwable_caster') and self.game.throwable_caster and self.game.throwable_caster.visible:
@@ -1350,14 +1357,16 @@ class PlayMixin:
         if _is_p2 and _g.p2_controls:
             _sc2 = _g.p2_controls.get("skill_caster")
             if _sc2 is not None and getattr(_sc2, "is_aiming", False):
-                _sk2 = _g.p2_selected_skill or SkillType.GRENADE
-                try:
-                    _sc2.aim_radius = _g.skill_effect_radius(_sk2, _owner)
-                except Exception:
-                    _sc2.aim_radius = 0.0
-                # 注意：分屏绘制是在 subsurface 局部坐标系里，不能再加全屏 ox
-                _sc2._draw_aim_preview(self.screen, _sk2, _world_scale, cam_x=cam_x, cam_y=cam_y,
-                                      player=_owner)
+                _sk2 = _g.p2_selected_skill or None
+                # v2.9.42：P2 没这个技能时不许画预瞄（否则等于开局自带视野）
+                if _sk2 is not None and _g.player_has_skill(_owner, _sk2):
+                    try:
+                        _sc2.aim_radius = _g.skill_effect_radius(_sk2, _owner)
+                    except Exception:
+                        _sc2.aim_radius = 0.0
+                    # 注意：分屏绘制是在 subsurface 局部坐标系里，不能再加全屏 ox
+                    _sc2._draw_aim_preview(self.screen, _sk2, _world_scale,
+                                          cam_x=cam_x, cam_y=cam_y, player=_owner)
             _tc2 = _g.p2_controls.get("throwable_caster")
             if _tc2 is not None and getattr(_tc2, "is_aiming", False):
                 try:
@@ -1372,7 +1381,7 @@ class PlayMixin:
             # 且必须用本视口的 cam_x/cam_y/scale（含 zoom）与玩家实体世界坐标；
             # 旧版触控 P1 完全依赖 SkillCaster.draw 里那份按缓存摄像机画的
             # 预瞄，镜头一缩放就整体偏移/看不见。
-            if _g.skill_caster.is_aiming:
+            if _g.skill_caster.is_aiming and _g.player_has_skill(_owner, _g.selected_skill):
                 try:
                     _g.skill_caster.aim_radius = _g.skill_effect_radius(_g.selected_skill, _owner)
                 except Exception:

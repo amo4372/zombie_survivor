@@ -144,7 +144,8 @@ for _p in _src_files:
                 if ord(_ch) > 127 and _ch not in _STRIP_ONLY and _is_tofu(_ch):
                     _bad.append((_p, _ch, _node.value[:24]))
 check(not _bad, f"源码字符串里无豆腐块字符（发现 {_bad[:3]}）")
-check(_is_tofu("☢") and _is_tofu("🔒"), "自检：☢ / 🔒 确实是无字形字符（说明检测有效）")
+check(not _is_tofu("☢") and not _is_tofu("🔒"),
+      "自检：☢ / 🔒 在 custom.ttf 中已有真实字形（v2.9.42 起补字）")
 check(not _is_tofu("※") and not _is_tofu("√") and not _is_tofu("【"), "替换字符 ※ √ 【 有真实字形")
 
 # ======================================================================
