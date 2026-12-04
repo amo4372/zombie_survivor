@@ -97,6 +97,50 @@ class SkillSelector:
         screen.blit(label, (bx - label.get_width() // 2, by - r - label.get_height() - 2))
 
 
+
+# v2.9.40：预瞄范围圈的半透明填充统一入口。
+# 制导导弹满级爆炸半径 7000 世界单位，旧写法 `pygame.Surface((2r, 2r), SRCALPHA)`
+# 在 scale=1 时是 14000x14000x4 ≈ 784MB，4 级也有 615MB —— 安卓必崩/瞬间卡死，
+# 桌面则表现为"导弹范围圈一按就卡、圈还画不全"。这里改成：
+#   · 半径在 [_RING_SURF_MAX] 内 → 离屏 Surface 填半透明圆（原效果）
+#   · 超出 → 直接屏幕上画描边弧（这么大的圆填满整屏也没有信息量）
+_RING_SURF_MAX = 2048
+
+
+def _ring_fill(screen, color, cx, cy, r, alpha=50):
+    """以 (cx, cy) 为圆心、r 像素为半径填充半透明圆；过大时自动降级。
+
+    Returns: True=已填充；False=半径过大未填充（调用方自行描边即可）
+    """
+    try:
+        r = int(r)
+    except (TypeError, ValueError):
+        return False
+    if r <= 0:
+        return False
+    if r * 2 > _RING_SURF_MAX:
+        return False
+    _col = (int(color[0]), int(color[1]), int(color[2]), int(alpha))
+    _surf = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+    pygame.draw.circle(_surf, _col, (r, r), r)
+    screen.blit(_surf, (int(cx - r), int(cy - r)))
+    return True
+
+
+def _ring_outline(screen, color, cx, cy, r, width=2):
+    """描边圆；半径过大时按屏幕对角线裁一下，避免某些后端对超大半径退化。"""
+    try:
+        r = int(r)
+    except (TypeError, ValueError):
+        return
+    if r <= 0:
+        return
+    sw, sh = screen.get_size()
+    _lim = int(math.hypot(sw, sh))
+    pygame.draw.circle(screen, tuple(color[:3]), (int(cx), int(cy)),
+                       min(r, _lim), max(1, int(width)))
+
+
 class SkillCaster:
     """技能释放按钮 - 支持长按瞄准+拖拽改变方向和距离"""
     def __init__(self, x, y, radius=55):
@@ -306,10 +350,8 @@ class SkillCaster:
             if len(points) >= 2:
                 pygame.draw.lines(screen, ORANGE, False, points, max(1, int(2 * scale)))
             _gr = _R if _R > 0 else int(180 * scale)
-            range_surf = pygame.Surface((max(2, _gr * 2), max(2, _gr * 2)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*ORANGE[:3], 40), (_gr, _gr), _gr)
-            screen.blit(range_surf, (int(target_x - _gr), int(target_y - _gr)))
-            pygame.draw.circle(screen, ORANGE, (int(target_x), int(target_y)), _gr, max(1, int(2 * scale)))
+            _ring_fill(screen, ORANGE, target_x, target_y, _gr, 40)
+            _ring_outline(screen, ORANGE, target_x, target_y, _gr, max(1, int(2 * scale)))
             # 距离指示
             dist_text = f"{int(dist)}m"
             dt_surf = pygame.font.SysFont("arial", 12).render(dist_text, True, ORANGE)
@@ -320,12 +362,27 @@ class SkillCaster:
             _ar = _R if _R > 0 else int(900 * scale)
             draw_dashed_line(screen, RED, (px, py), (target_x, target_y),
                            dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(2 * scale)))
-            range_surf = pygame.Surface((max(2, _ar * 2), max(2, _ar * 2)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*RED[:3], 26), (_ar, _ar), _ar)
-            pygame.draw.circle(range_surf, (255, 80, 60, 90), (_ar, _ar), max(2, _ar // 2), max(1, int(2 * scale)))
-            screen.blit(range_surf, (int(target_x - _ar), int(target_y - _ar)))
-            pygame.draw.circle(screen, RED, (int(target_x), int(target_y)), _ar, max(2, int(3 * scale)))
-            pygame.draw.circle(screen, (255, 200, 140), (int(target_x), int(target_y)), _ar, max(1, int(1 * scale)))
+            # v2.9.40：半径超大（满级核弹 7000）时不再开 2r×2r 的 SRCALPHA 离屏面，
+            # 只描边 + 中心小圈，既不出错也不掉帧
+            _sw, _sh = screen.get_size()
+            _diag = int(math.hypot(_sw, _sh))
+            if _ar > _diag:
+                # v2.9.40：爆炸半径已覆盖整个屏幕（核弹 7000），此时圈边永远在屏幕外，
+                # 玩家只会觉得「没有范围圈」。改成整屏边框 + 提示，语义完全正确。
+                _bw = max(3, int(6 * scale))
+                pygame.draw.rect(screen, RED, (0, 0, _sw, _sh), _bw)
+                pygame.draw.rect(screen, (255, 190, 150), (0, 0, _sw, _sh), max(1, int(2 * scale)))
+                _ft = pygame.font.SysFont("arial", max(14, int(16 * scale))).render(
+                    "FULL SCREEN BLAST", True, (255, 190, 150))
+                screen.blit(_ft, (_sw // 2 - _ft.get_width() // 2, int(10 * scale)))
+                _ar = 0
+            if _ar > 0:
+                _ring_fill(screen, RED, target_x, target_y, _ar, 26)
+                _ring_outline(screen, RED, target_x, target_y, _ar, max(2, int(3 * scale)))
+                _ring_outline(screen, (255, 200, 140), target_x, target_y, _ar, max(1, int(1 * scale)))
+            if _ar * 2 <= _RING_SURF_MAX:
+                pygame.draw.circle(screen, (255, 80, 60), (int(target_x), int(target_y)),
+                                   max(2, _ar // 2), max(1, int(2 * scale)))
             cs = int(15 * scale)
             pygame.draw.line(screen, RED, (int(target_x) - cs, int(target_y)), (int(target_x) + cs, int(target_y)), 2)
             pygame.draw.line(screen, RED, (int(target_x), int(target_y) - cs), (int(target_x), int(target_y) + cs), 2)
@@ -340,6 +397,17 @@ class SkillCaster:
             pygame.draw.circle(screen, (*CYAN[:3], 80), (int(end_x), int(end_y)), int(15 * scale))
             pygame.draw.circle(screen, CYAN, (int(end_x), int(end_y)), int(15 * scale), max(1, int(2 * scale)))
         elif skill_type == SkillType.GRAPPLE_PULL:
+            # v2.9.40：钩爪真实勾取距离是 riot_gear.grapple_max_range（会随装备变化），
+            # 旧版直接用技能最大射程 800 画线，装备缩短射程后预瞄线就"说谎"。
+            _gr_max = 0.0
+            try:
+                _pl = player
+                _rg = getattr(_pl, 'riot_gear', None) if _pl is not None else None
+                _gr_max = float(getattr(_rg, 'grapple_max_range', 0.0) or 0.0)
+            except (TypeError, ValueError):
+                _gr_max = 0.0
+            if _gr_max > 0:
+                dist = min(dist, _gr_max)
             end_x = px + math.cos(self.angle) * dist * scale
             end_y = py + math.sin(self.angle) * dist * scale
             draw_dashed_line(screen, GREEN, (px, py), (end_x, end_y),
@@ -402,10 +470,8 @@ class SkillCaster:
             draw_dashed_line(screen, PURPLE, (px, py), (target_x, target_y),
                            dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(2 * scale)))
             _br = _R if _R > 0 else int(150 * scale)
-            range_surf = pygame.Surface((max(2, _br * 2), max(2, _br * 2)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*PURPLE[:3], 50), (_br, _br), _br)
-            screen.blit(range_surf, (int(target_x - _br), int(target_y - _br)))
-            pygame.draw.circle(screen, PURPLE, (int(target_x), int(target_y)), _br, max(1, int(2 * scale)))
+            _ring_fill(screen, PURPLE, target_x, target_y, _br, 50)
+            _ring_outline(screen, PURPLE, target_x, target_y, _br, max(1, int(2 * scale)))
             for i in range(3):
                 swirl_r = int((50 + i * 30) * scale)
                 pygame.draw.arc(screen, PURPLE, 
@@ -413,10 +479,8 @@ class SkillCaster:
                               0, math.pi * 1.5, max(1, int(2 * scale)))
         elif skill_type == SkillType.ICE_NOVA:
             _ir = _R if _R > 0 else int(200 * scale)
-            range_surf = pygame.Surface((max(2, _ir * 2), max(2, _ir * 2)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*BLUE[:3], 50), (_ir, _ir), _ir)
-            screen.blit(range_surf, (px - _ir, py - _ir))
-            pygame.draw.circle(screen, BLUE, (px, py), _ir, max(1, int(2 * scale)))
+            _ring_fill(screen, BLUE, px, py, _ir, 50)
+            _ring_outline(screen, BLUE, px, py, _ir, max(1, int(2 * scale)))
             for i in range(8):
                 rad = math.radians(i * 45)
                 ex = px + math.cos(rad) * 200 * scale
@@ -429,10 +493,8 @@ class SkillCaster:
                            dash_length=10 * scale, gap_length=5 * scale, width=max(1, int(3 * scale)))
             pygame.draw.circle(screen, YELLOW, (int(end_x), int(end_y)), int(10 * scale))
         elif skill_type == SkillType.BERSERK:
-            range_surf = pygame.Surface((int(200 * scale), int(200 * scale)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*RED[:3], 60), (int(100 * scale), int(100 * scale)), int(100 * scale))
-            screen.blit(range_surf, (px - int(100 * scale), py - int(100 * scale)))
-            pygame.draw.circle(screen, RED, (px, py), int(100 * scale), max(1, int(2 * scale)))
+            _ring_fill(screen, RED, px, py, int(100 * scale), 60)
+            _ring_outline(screen, RED, px, py, int(100 * scale), max(1, int(2 * scale)))
         elif skill_type == SkillType.PHANTOM_STRIKE:
             for offset in [0, 120, 240]:
                 rad = math.radians(math.degrees(self.angle) + offset)
@@ -444,10 +506,8 @@ class SkillCaster:
             draw_dashed_line(screen, GREEN, (px, py), (target_x, target_y),
                            dash_length=10 * scale, gap_length=5 * scale, width=max(1, int(2 * scale)))
             _mr = _R if _R > 0 else int(100 * scale)
-            range_surf = pygame.Surface((max(2, _mr * 2), max(2, _mr * 2)), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*GREEN[:3], 50), (_mr, _mr), _mr)
-            screen.blit(range_surf, (int(target_x - _mr), int(target_y - _mr)))
-            pygame.draw.circle(screen, GREEN, (int(target_x), int(target_y)), _mr, max(1, int(2 * scale)))
+            _ring_fill(screen, GREEN, target_x, target_y, _mr, 50)
+            _ring_outline(screen, GREEN, target_x, target_y, _mr, max(1, int(2 * scale)))
             cs = int(10 * scale)
             pygame.draw.line(screen, GREEN, (int(target_x) - cs, int(target_y)), (int(target_x) + cs, int(target_y)), 2)
             pygame.draw.line(screen, GREEN, (int(target_x), int(target_y) - cs), (int(target_x), int(target_y) + cs), 2)
@@ -468,13 +528,11 @@ class SkillCaster:
         elif skill_type == SkillType.SCYTHE_DANCE:
             # v2.5.7：死亡轮回长按预瞄圈（此前完全缺失 → 长按没有任何提示）
             # 自身周围 AoE 半径（等级 1~5 = 300~400，按最大射程显示）
-            _sr = int(self.max_skill_distance * scale)
-            if _sr < 8:
-                _sr = int(340 * scale)
-            _surf = pygame.Surface((_sr * 2, _sr * 2), pygame.SRCALPHA)
-            pygame.draw.circle(_surf, (*LIME[:3], 45), (_sr, _sr), _sr)
-            screen.blit(_surf, (int(px - _sr), int(py - _sr)))
-            pygame.draw.circle(screen, LIME, (int(px), int(py)), _sr, max(1, int(2 * scale)))
+            # v2.9.40：旧版拿 max_skill_distance（最大射程 400）当 AoE 半径，
+            # 与真实 get_effective_radius（300~400 随等级）不一致；改用 aim_radius
+            _sr = _R if _R > 0 else int(340 * scale)
+            _ring_fill(screen, LIME, px, py, _sr, 45)
+            _ring_outline(screen, LIME, px, py, _sr, max(1, int(2 * scale)))
             for i in range(4):
                 _rad = math.radians(math.degrees(self.angle) + i * 90)
                 _ex = px + math.cos(_rad) * _sr

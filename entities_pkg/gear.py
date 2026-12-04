@@ -490,6 +490,8 @@ class RiotGear:
         # 锁定圈中心 = 锚点（预瞄终点，随瞄准移动）
         _a = math.radians(aim_angle if aim_angle is not None else self.aim_line_angle)
         _ad = aim_dist if aim_dist is not None else self.grapple_max_range
+        # v2.9.40：锚点不得超过真实勾取距离，否则锁定圈会画在射程之外的空气上
+        _ad = min(float(_ad), float(self.grapple_max_range))
         _ax = player_x + math.cos(_a) * _ad
         _ay = player_y + math.sin(_a) * _ad
         self.grapple_aim_anchor = (_ax, _ay)

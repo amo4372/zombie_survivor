@@ -308,6 +308,12 @@ class PlayerRegistryMixin:
                 return missile_impact_radius(lv)
             if skill_type == SkillType.SCAN:
                 return 520.0 + 180.0 * lv
+            if skill_type == SkillType.SCYTHE_DANCE:
+                # v2.9.40：死亡轮回的 AoE 半径写在 _skill_scythe_dance 里
+                # （300/320/340/360/400），但技能配置没有 base_radius，
+                # get_effective_radius() 恒为 0 → 预瞄圈只能退化成写死的 340。
+                return float({1: 300, 2: 320, 3: 340, 4: 360, 5: 400}.get(
+                    max(1, min(5, lv)), 340))
             return base
         except Exception:
             return 0.0

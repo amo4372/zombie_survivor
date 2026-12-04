@@ -868,6 +868,14 @@ class GameCore:
         except Exception as e:
             logger.warning(f"窗口调整失败({w}x{h}): {e}")
             return False
+        # v2.9.40：set_mode 后必须把新表面重新交给渲染器。
+        # 旧版只换 self.screen，renderer 仍持有旧表面 —— 某些平台/全屏切换下
+        # set_mode 返回的是新对象，于是整局都画在失效表面上（表现为"改完窗口画面卡住/范围圈按旧尺寸算"）。
+        try:
+            if getattr(self, 'renderer', None) is not None:
+                self.renderer.screen = self.screen
+        except Exception:
+            pass
         self._update_scale()
         self._sync_camera_viewports()
         logger.info(f"窗口调整: {w}x{h} (缩放 {self.scale:.3f})")
