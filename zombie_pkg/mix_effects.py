@@ -197,21 +197,101 @@ class Config:
 logger = GameLogger()
 
 class EffectsMixin:
+    # ------------------------------------------------------------------
+    # v2.9.46 超重型机炮（Mk-IX "雷霆" 自动机炮）
+    #  · 高射速弹雨：0.10s → 0.055s（随等级缩短），双联装炮管
+    #  · 防空：优先咬空中目标（is_air / flying / z>0 / 飞行类僵尸名）
+    #  · ADS 主动防御：每 0.35s 扫描一次，击落逼近的敌方投射物
+    #  · 射程：380 + 45/级（Lv1 425 / Lv5 605），比旧版 200 翻倍
+    #  · 数据仍然是 dict，渲染层已同步兼容（这是安卓崩溃的根因）
+    # ------------------------------------------------------------------
+    TURRET_BASE_RANGE = 380.0
+    TURRET_RANGE_PER_LEVEL = 45.0
+    TURRET_BASE_SECONDS = 12.0
+    TURRET_SECONDS_PER_LEVEL = 2.0
+    TURRET_ADS_RADIUS = 260.0
+
+    def _turret_target_is_air(self, target):
+        """判断目标是否算"空中单位"（防空机制用）。
+
+        项目里没有统一的飞行标记，因此这里做兼容判断：属性 is_air/flying/
+        can_fly、世界坐标 z>0，或者名字/类型里带 fly/air/drone/wing 等关键词。
+        """
+        if target is None:
+            return False
+        for _attr in ("is_air", "flying", "can_fly", "is_flying"):
+            try:
+                if bool(getattr(target, _attr, False)):
+                    return True
+            except Exception:
+                pass
+        try:
+            if float(getattr(target, "z", 0.0) or 0.0) > 6.0:
+                return True
+        except Exception:
+            pass
+        try:
+            _name = (str(getattr(target, "name", "") or "") + " " +
+                     str(getattr(target, "type", "") or "") + " " +
+                     str(getattr(target, "kind", "") or "")).lower()
+            for _kw in ("fly", "air", "drone", "wing", "bat", "鸟", "飞行", "空"):
+                if _kw in _name:
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _create_turret_effect(self, tx, ty):
         if not hasattr(self, 'turrets'):
             self.turrets = []
         turret_skill = self.player.skill_tree.get_skill(SkillType.TURRET) if self.player else None
         if turret_skill and turret_skill.current_level > 0:
+            _lv = max(1, int(turret_skill.current_level))
             t_damage = int(turret_skill.get_effective_damage())
-            t_range = int(turret_skill.get_effective_radius())
-            is_max = turret_skill.is_maxed()
+            t_range = max(self.TURRET_BASE_RANGE,
+                          self.TURRET_BASE_RANGE + self.TURRET_RANGE_PER_LEVEL * _lv)
         else:
+            _lv = 1
             t_damage = 30
-            t_range = 250
-            is_max = False
-        self.turrets.append({"x": tx, "y": ty, "timer": 10.0, "fire_timer": 0, "damage": t_damage, "range": t_range, "multi": is_max})
+            t_range = self.TURRET_BASE_RANGE + self.TURRET_RANGE_PER_LEVEL
+        _secs = self.TURRET_BASE_SECONDS + self.TURRET_SECONDS_PER_LEVEL * _lv
+        self.turrets.append({
+            "x": tx, "y": ty,
+            "timer": _secs, "max_timer": _secs,
+            "fire_timer": 0.15,
+            "damage": t_damage,
+            "range": t_range,
+            "level": _lv,
+            "multi": 1 if _lv < 4 else (2 if _lv < 5 else 3),
+            "aim": -math.pi / 2.0,
+            "ads_timer": 0.0,
+            "ads_radius": self.TURRET_ADS_RADIUS,
+            "ads_kills": 0,
+            "air_kills": 0,
+        })
         if self.session:
             self.session.add_turret_deployed()
+
+    def _turret_fire_interval(self, level):
+        """射速：Lv1 0.10s 一发，Lv5 0.055s —— 密集弹雨的手感。"""
+        return max(0.055, 0.10 - 0.011 * (max(1, int(level)) - 1))
+
+    def _turret_pick_targets(self, turret, count):
+        """挑目标：空中单位优先，其次按距离；返回 [(dist, enemy)]"""
+        targets = []
+        rng = float(turret.get("range", 520) or 520)
+        for enemy in getattr(self, "enemies", [])[:]:
+            if not getattr(enemy, "alive", True):
+                continue
+            try:
+                dist = math.hypot(enemy.x - turret["x"], enemy.y - turret["y"])
+            except Exception:
+                continue
+            if dist <= rng:
+                _air = 1 if self._turret_target_is_air(enemy) else 0
+                targets.append((0 if _air else 1, dist, enemy))
+        targets.sort(key=lambda t: (t[0], t[1]))
+        return [(d, e) for _, d, e in targets[:max(1, count)]]
 
     def _update_turrets(self, dt):
         if not hasattr(self, 'turrets'):
@@ -220,36 +300,109 @@ class EffectsMixin:
         for turret in self.turrets[:]:
             turret["timer"] -= dt
             turret["fire_timer"] -= dt
+            turret["ads_timer"] = float(turret.get("ads_timer", 0.0)) - dt
 
+            _lv = int(turret.get("level", 1) or 1)
+            _multi = int(turret.get("multi", 1) or 1)
+
+            # ---- ADS 主动防御：击落飞向阵地/玩家的敌方投射物 ----
+            if turret["ads_timer"] <= 0:
+                turret["ads_timer"] = 0.35
+                _ads_r = float(turret.get("ads_radius", self.TURRET_ADS_RADIUS) or self.TURRET_ADS_RADIUS)
+                _hit = 0
+                for proj in getattr(self, "enemy_projectiles", [])[:]:
+                    try:
+                        _d = math.hypot(proj.x - turret["x"], proj.y - turret["y"])
+                    except Exception:
+                        continue
+                    if _d > _ads_r:
+                        continue
+                    # 只拦"正在接近"的弹：远离的不管，省性能也符合直觉
+                    try:
+                        _vx, _vy = float(proj.vx), float(proj.vy)
+                        _to_x, _to_y = turret["x"] - proj.x, turret["y"] - proj.y
+                        if _vx * _to_x + _vy * _to_y <= 0:
+                            continue
+                    except Exception:
+                        pass
+                    try:
+                        proj.alive = False
+                    except Exception:
+                        pass
+                    try:
+                        self.enemy_projectiles.remove(proj)
+                    except Exception:
+                        pass
+                    try:
+                        self.particles.spawn_explosion(proj.x, proj.y, CYAN, 6)
+                    except Exception:
+                        pass
+                    _hit += 1
+                    if _hit >= 4:
+                        break
+                if _hit:
+                    turret["ads_kills"] = int(turret.get("ads_kills", 0)) + _hit
+                    try:
+                        self.floating_texts.append(FloatingText(
+                            turret["x"], turret["y"] - 46, "ADS 拦截",
+                            color=(140, 230, 255), lifetime=0.8))
+                    except Exception:
+                        pass
+
+            # ---- 开火 ----
             if turret["fire_timer"] <= 0:
-                turret["fire_timer"] = 0.5
-                t_range = turret.get("range", 250)
-                t_damage = turret.get("damage", 30)
-                t_multi = turret.get("multi", False)
-                # 找最近的1-2个目标
-                targets = []
-                for enemy in self.enemies:
-                    dist = math.hypot(enemy.x - turret["x"], enemy.y - turret["y"])
-                    if dist < t_range:
-                        targets.append((dist, enemy))
-                targets.sort(key=lambda t: t[0])
-                max_targets = 2 if t_multi else 1
-                for _, closest in targets[:max_targets]:
-                    dx = closest.x - turret["x"]
-                    dy = closest.y - turret["y"]
-                    dist = math.hypot(dx, dy)
-                    if dist > 0:
-                        proj = Projectile(
-                            turret["x"], turret["y"],
-                            dx / dist * 12, dy / dist * 12,
-                            t_damage, 300, YELLOW, 4, pierce=2
-                        )
-                        self.projectiles.append(proj)
-                        self.particles.spawn(turret["x"], turret["y"], YELLOW, 3)
+                turret["fire_timer"] = self._turret_fire_interval(_lv)
+                targets = self._turret_pick_targets(turret, _multi)
+                if targets:
+                    for _i, (_d, tgt) in enumerate(targets):
+                        dx = tgt.x - turret["x"]
+                        dy = tgt.y - turret["y"]
+                        dist = math.hypot(dx, dy) or 1.0
+                        _ang = math.atan2(dy, dx)
+                        turret["aim"] = _ang
+                        # 提前量：空中目标/高速目标需要 lead
+                        _lead = 0.0
+                        try:
+                            _tvx = float(getattr(tgt, "vx", 0.0) or 0.0)
+                            _tvy = float(getattr(tgt, "vy", 0.0) or 0.0)
+                            _lead = float(dist) / 26.0
+                            dx += _tvx * _lead
+                            dy += _tvy * _lead
+                        except Exception:
+                            pass
+                        _ang = math.atan2(dy, dx)
+                        _spread = math.radians(1.6)
+                        for _r in range(2):
+                            _a = _ang + random.uniform(-_spread, _spread)
+                            _spd = 26.0 if self._turret_target_is_air(tgt) else 24.0
+                            proj = Projectile(
+                                turret["x"], turret["y"],
+                                math.cos(_a) * _spd, math.sin(_a) * _spd,
+                                max(6, int(turret.get("damage", 30) * 0.5)),
+                                float(turret.get("range", 520) or 520),
+                                (255, 236, 140), 3, pierce=1
+                            )
+                            try:
+                                proj.owner = self.player
+                            except Exception:
+                                pass
+                            self.projectiles.append(proj)
+                        try:
+                            self.particles.spawn(turret["x"], turret["y"],
+                                                 (255, 220, 120), 3)
+                        except Exception:
+                            pass
+                else:
+                    turret["aim"] = -math.pi / 2.0 + math.sin(
+                        pygame.time.get_ticks() / 900.0) * 0.35
 
             if turret["timer"] <= 0:
-                self.particles.spawn_explosion(turret["x"], turret["y"], GRAY, 10)
+                try:
+                    self.particles.spawn_explosion(turret["x"], turret["y"], GRAY, 10)
+                except Exception:
+                    pass
                 self.turrets.remove(turret)
+
 
     def _create_plane_run(self, target_x, target_y, effects, direction=0, length=400, width=220, angle_offset=0):
         """长方形区域横扫轰炸：飞机沿direction方向飞过，炸弹网格密铺整个长方形区域"""
@@ -367,6 +520,35 @@ class EffectsMixin:
         except Exception:
             pass
 
+    def _missile_acquire(self, m):
+        """在落点周围 acquire_r 内重新索敌：先咬敌方玩家，再咬僵尸。"""
+        try:
+            ax, ay = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
+            r = max(120.0, float(m.get("acquire_r", 200.0) or 200.0))
+            _my_team = int(getattr(self.player, "team_id", 0) or 0)
+            best, tgt = None, None
+            for p in self.registered_players():
+                if p is None or p is self.player or not getattr(p, "alive", True):
+                    continue
+                if getattr(p, "downed", False):
+                    continue
+                if int(getattr(p, "team_id", 0) or 0) == _my_team:
+                    continue
+                d = math.hypot(p.x - ax, p.y - ay)
+                if d <= r and (best is None or d < best):
+                    best, tgt = d, p
+            if tgt is not None:
+                return tgt
+            for e in self.enemies:
+                if not getattr(e, "alive", False):
+                    continue
+                d = math.hypot(e.x - ax, e.y - ay)
+                if d <= r and (best is None or d < best):
+                    best, tgt = d, e
+            return tgt
+        except Exception:
+            return None
+
     def _update_missiles(self, dt):
         """制导导弹更新（v2.9.30）：延迟点火 → 索敌修正 → 命中爆炸"""
         if not hasattr(self, "missiles") or not self.missiles:
@@ -379,6 +561,18 @@ class EffectsMixin:
                 _t0 = m.get("target")
                 if _t0 is not None and getattr(_t0, "alive", True):
                     m["tx"], m["ty"] = _t0.x, _t0.y
+                else:
+                    # v2.9.46：发射时没锁到目标（比如 P2 把导弹丢在空地），
+                    # 来袭阶段继续在落点附近重新索敌，避免"P2 导弹永远没有锁定"。
+                    m["target"] = None
+                    m["reacquire_t"] = float(m.get("reacquire_t", 0.0)) + dt
+                    if m["reacquire_t"] >= 0.35:
+                        m["reacquire_t"] = 0.0
+                        _t1 = self._missile_acquire(m)
+                        if _t1 is not None:
+                            m["target"] = _t1
+                            m["tx"], m["ty"] = _t1.x, _t1.y
+                            m["lock_player"] = bool(getattr(_t1, "skill_tree", None) is not None)
                 continue
 
             # 目标还活着就持续修正落点（这就是"制导"）
@@ -597,7 +791,10 @@ class EffectsMixin:
                 players_only=True, scale_by_dist=True,
                 status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
                 status_duration=(5.0 if has_fire else (4.0 if has_nuke else 2.0)),
-                cover_scale=(1.0 if has_nuke else 0.35), cover_from=(x, y))
+                cover_scale=(1.0 if has_nuke else 0.35), cover_from=(x, y),
+                # v2.9.46：施法者自己也在爆炸范围内 → 一起结算（导弹是"真会炸死
+                # 自己"的武器，P1/P2 同一套规则，不再出现只有 P2 吃伤害的怪现象）
+                include_owner=True)
         except Exception:
             pass
 
@@ -1417,13 +1614,27 @@ class EffectsMixin:
                     if _cd_scy > 0:
                         _cut = 0.01 if _scy.current_level < 5 else 0.02
                         _acs[SkillType.SCYTHE_DANCE] = max(0.0, _cd_scy * (1.0 - _cut))
+                # v2.9.46 死亡咏唱重做：冷却 -3%/5%/7%，回血 2%/3%/5%，
+                # 每层 +4%/5%/6% 攻速（最多 10 层，持续 6 秒）
                 _kcs = _st.get_skill(SkillType.KILL_CD_SLASH)
                 if _kcs is not None and _kcs.current_level > 0:
-                    _cut = 0.01 * _kcs.current_level
+                    _klv = max(1, min(3, int(_kcs.current_level)))
+                    _cut = {1: 0.03, 2: 0.05, 3: 0.07}[_klv]
                     for _k in list(_acs.keys()):
                         _acs[_k] = max(0.0, _acs[_k] * (1.0 - _cut))
-                    if _kcs.current_level >= 3 and getattr(_p, 'alive', False):
-                        _p.heal(int(getattr(_p, 'max_hp', 100) * 0.01))
+                    if getattr(_p, 'alive', False):
+                        try:
+                            _stacks = min(10, int(getattr(_p, 'kcs_stacks', 0)) + 1)
+                            _p.kcs_stacks = _stacks
+                            _p.kcs_stack_timer = 6.0
+                            _p.heal(int(getattr(_p, 'max_hp', 100) * {1: 0.02, 2: 0.03, 3: 0.05}[_klv]))
+                            _per = {1: 0.04, 2: 0.05, 3: 0.06}[_klv]
+                            _p.buff_manager.add_buff(BuffType.HASTE, duration=6.0)
+                            _hb = _p.buff_manager.get_buff(BuffType.HASTE)
+                            if _hb:
+                                _hb.value = 1.0 + _per * _stacks
+                        except Exception:
+                            pass
         except Exception:
             pass
 
@@ -1431,6 +1642,14 @@ class EffectsMixin:
         if getattr(enemy, '_death_processed', False):
             return
         enemy._death_processed = True
+        # v2.9.46 狂暴：Lv3+ 击杀回血（由 _skill_berserk 写入比率）
+        try:
+            if float(getattr(self, 'berserk_lifesteal', 0.0) or 0.0) > 0 and \
+                    getattr(self.player, 'alive', False):
+                self.player.heal(int(getattr(self.player, 'max_hp', 100) *
+                                    float(self.berserk_lifesteal)))
+        except Exception:
+            pass
         # v2.2.0 争分夺秒：击杀加时（按敌人类型）；v2.2.3 加时直观反馈
         try:
             _hm = getattr(self, 'horde_manager', None)

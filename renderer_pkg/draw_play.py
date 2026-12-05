@@ -2784,115 +2784,121 @@ class PlayMixin:
                              max(1, int(scale)))
 
     def _draw_turrets(self, cam_x, cam_y, scale):
-        """绘制自动炮塔 - 炫酷科幻风格"""
+        """绘制超重型机炮（v2.9.46）
+
+        - 数据来自 mix_effects._create_turret_effect 的 **dict**，这里统一用
+          turret["x"] 取值。旧版这里残留了 `turret.x`（对象版写法），
+          只要场上有炮塔就会 AttributeError: 'dict' object has no attribute 'x'
+          —— 这就是安卓端一进对局就崩的直接原因。
+        - 低端机友好：不再每帧给每座炮塔分配 SRCALPHA 大 surface（旧版射程圈
+          每帧一张 500*500 的透明图），射程圈直接用 draw.circle 描边。
+        """
         if not hasattr(self.game, 'turrets') or not self.game.turrets:
             return
 
         import math as _math
+        _now = pygame.time.get_ticks() / 1000.0
         for turret in self.game.turrets:
-            if self.game.is_in_smoke(turret.x, turret.y):
+            # 兼容 dict（当前实现）与历史对象版，双保险
+            _tx_w = turret["x"] if isinstance(turret, dict) else getattr(turret, "x", 0.0)
+            _ty_w = turret["y"] if isinstance(turret, dict) else getattr(turret, "y", 0.0)
+            if self.game.is_in_smoke(_tx_w, _ty_w):
                 continue
-            tx = int((turret["x"] - cam_x) * scale)
-            ty = int((turret["y"] - cam_y) * scale)
-            timer_ratio = max(0, turret["timer"] / 10.0)
+            tx = int((_tx_w - cam_x) * scale)
+            ty = int((_ty_w - cam_y) * scale)
 
-            # 部署/消失动画
-            if timer_ratio > 0.9:
-                deploy = (1.0 - timer_ratio) / 0.1  # 0->1
-            elif timer_ratio < 0.15:
-                deploy = timer_ratio / 0.15  # 1->0
+            _max_t = float(turret.get("max_timer", 20.0) or 20.0) if isinstance(turret, dict) else 20.0
+            _timer = float(turret.get("timer", 0.0) or 0.0) if isinstance(turret, dict) else 0.0
+            timer_ratio = max(0.0, min(1.0, _timer / _max_t))
+
+            # 部署 / 撤离动画
+            if timer_ratio > 0.92:
+                deploy = (1.0 - timer_ratio) / 0.08
+            elif timer_ratio < 0.12:
+                deploy = timer_ratio / 0.12
             else:
                 deploy = 1.0
-            deploy = max(0.1, deploy)
+            deploy = max(0.12, min(1.0, deploy))
 
-            base_r = int(22 * scale * deploy)
+            base_r = int(30 * scale * deploy)
             if base_r < 2:
                 continue
 
-            # === 射程范围圈 ===
-            range_r = int(250 * scale)
-            range_surf = pygame.Surface((range_r * 2, range_r * 2), pygame.SRCALPHA)
-            pygame.draw.circle(range_surf, (*CYAN[:3], 15), (range_r, range_r), range_r, 2)
-            self.screen.blit(range_surf, (tx - range_r, ty - range_r))
+            # === 射程圈：直接描边（零 surface 分配）===
+            _range = int(float(turret.get("range", 520) or 520) * scale) if isinstance(turret, dict) else int(520 * scale)
+            if _range > 8 and getattr(self, "_turret_show_range", True):
+                pygame.draw.circle(self.screen, (60, 150, 170), (tx, ty), _range, 1)
+                pygame.draw.circle(self.screen, (120, 210, 230), (tx, ty),
+                                  max(3, int(9 * scale)), 2)
 
-            # === 底座阴影 ===
-            shadow_surf = pygame.Surface((base_r * 3, base_r * 3), pygame.SRCALPHA)
-            pygame.draw.circle(shadow_surf, (0, 0, 0, 100), (base_r * 1.5, base_r * 1.5 + int(4 * scale)), base_r)
-            self.screen.blit(shadow_surf, (tx - base_r * 1.5, ty - base_r * 1.5))
+            # === 底座：八边形重炮平台 + 三脚架 ===
+            _leg = int(base_r * 1.05)
+            for _a in (90, 210, 330):
+                _rad = _math.radians(_a)
+                pygame.draw.line(self.screen, (52, 58, 70), (tx, ty),
+                                 (tx + _math.cos(_rad) * _leg, ty + _math.sin(_rad) * _leg),
+                                 max(2, int(4 * scale)))
+            _hex = []
+            for i in range(8):
+                _ang = _math.radians(45 * i)
+                _hex.append((tx + _math.cos(_ang) * base_r, ty + _math.sin(_ang) * base_r * 0.78))
+            pygame.draw.polygon(self.screen, (44, 50, 62), _hex)
+            pygame.draw.polygon(self.screen, (110, 190, 210), _hex, max(1, int(2 * scale)))
+            pygame.draw.circle(self.screen, (28, 34, 44), (tx, ty), int(base_r * 0.55))
 
-            # === 六边形金属底座 ===
-            hex_surf = pygame.Surface((base_r * 3, base_r * 3), pygame.SRCALPHA)
-            hex_pts = []
-            for i in range(6):
-                angle = _math.radians(60 * i - 30)
-                hx = base_r * 1.5 + _math.cos(angle) * base_r
-                hy = base_r * 1.5 + _math.sin(angle) * base_r
-                hex_pts.append((hx, hy))
-            pygame.draw.polygon(hex_surf, (50, 55, 65, 230), hex_pts)
-            pygame.draw.polygon(hex_surf, (*CYAN[:3], 180), hex_pts, max(1, int(2 * scale)))
-            # 底座内圈
-            pygame.draw.circle(hex_surf, (35, 40, 50, 255), (base_r * 1.5, base_r * 1.5), int(base_r * 0.65))
-            self.screen.blit(hex_surf, (tx - base_r * 1.5, ty - base_r * 1.5))
+            # === 双联装炮管（跟随当前目标角）===
+            _aim = turret.get("aim", -1.57) if isinstance(turret, dict) else -1.57
+            _aim = float(_aim) if _aim is not None else -1.57
+            _blen = int(base_r * 1.75)
+            _bw = max(3, int(7 * scale))
+            for _off in (-0.22, 0.22):
+                _a = _aim + _off
+                _sx = tx + _math.cos(_a + _math.pi / 2) * (base_r * 0.28)
+                _sy = ty + _math.sin(_a + _math.pi / 2) * (base_r * 0.28)
+                _ex = _sx + _math.cos(_a) * _blen
+                _ey = _sy + _math.sin(_a) * _blen
+                pygame.draw.line(self.screen, (62, 68, 80), (_sx, _sy), (_ex, _ey), _bw + 2)
+                pygame.draw.line(self.screen, (130, 142, 160), (_sx, _sy), (_ex, _ey), _bw)
+                pygame.draw.circle(self.screen, (36, 40, 50), (int(_ex), int(_ey)), max(2, int(4 * scale)))
 
-            # === 旋转能量环 ===
-            ring_angle = pygame.time.get_ticks() / 500
-            for ring_i in range(2):
-                ring_r = int(base_r * (0.5 + ring_i * 0.15))
-                ring_surf = pygame.Surface((ring_r * 2, ring_r * 2), pygame.SRCALPHA)
-                for seg in range(8):
-                    a1 = _math.radians(ring_angle * 57.3 + seg * 45 + ring_i * 22)
-                    a2 = a1 + _math.radians(25)
-                    pygame.draw.arc(ring_surf, (*CYAN[:3], 120 - ring_i * 40),
-                                    (0, 0, ring_r * 2, ring_r * 2), a1, a2, max(1, int(2 * scale)))
-                self.screen.blit(ring_surf, (tx - ring_r, ty - ring_r))
+            # === 开火闪光（fire_timer 刚重置时最亮）===
+            _ft = float(turret.get("fire_timer", 0.0) or 0.0) if isinstance(turret, dict) else 0.0
+            if _ft > 0.055:
+                _pulse = int(6 + 6 * (1.0 - min(1.0, (_ft - 0.055) / 0.04)))
+                for _off in (-0.22, 0.22):
+                    _a = _aim + _off
+                    _ex = tx + _math.cos(_a + _math.pi / 2) * (base_r * 0.28) + _math.cos(_a) * _blen
+                    _ey = ty + _math.sin(_a + _math.pi / 2) * (base_r * 0.28) + _math.sin(_a) * _blen
+                    pygame.draw.circle(self.screen, (255, 244, 190), (int(_ex), int(_ey)), max(2, _pulse))
+                    pygame.draw.circle(self.screen, (255, 170, 60), (int(_ex), int(_ey)), max(1, _pulse // 2))
 
-            # === 炮管（指向最近敌人）===
-            closest = None
-            closest_dist = 9999
-            for enemy in self.game.enemies:
-                d = _math.hypot(enemy.x - turret["x"], enemy.y - turret["y"])
-                if d < closest_dist:
-                    closest_dist = d
-                    closest = enemy
-            if closest:
-                barrel_angle = _math.atan2(closest.y - turret["y"], closest.x - turret["x"])
-            else:
-                barrel_angle = _math.radians(pygame.time.get_ticks() / 1000)
+            # === 核心 ===
+            _core = max(2, int(base_r * 0.3))
+            pygame.draw.circle(self.screen, (210, 245, 255), (tx, ty), _core)
+            pygame.draw.circle(self.screen, CYAN, (tx, ty), max(1, _core - 2))
 
-            barrel_len = int(base_r * 1.4)
-            barrel_w = max(3, int(5 * scale))
-            # 炮管主体
-            end_x = tx + _math.cos(barrel_angle) * barrel_len
-            end_y = ty + _math.sin(barrel_angle) * barrel_len
-            pygame.draw.line(self.screen, (70, 75, 85), (tx, ty), (end_x, end_y), barrel_w + 2)
-            pygame.draw.line(self.screen, (120, 130, 145), (tx, ty), (end_x, end_y), barrel_w)
-            # 炮口
-            muzzle_r = int(barrel_w * 0.8)
-            pygame.draw.circle(self.screen, (40, 45, 55), (int(end_x), int(end_y)), muzzle_r)
-            # 开火闪光
-            if turret["fire_timer"] > 0.35:
-                flash_surf = pygame.Surface((muzzle_r * 4, muzzle_r * 4), pygame.SRCALPHA)
-                pygame.draw.circle(flash_surf, (*YELLOW[:3], 180), (muzzle_r * 2, muzzle_r * 2), muzzle_r * 2)
-                pygame.draw.circle(flash_surf, (255, 255, 200, 120), (muzzle_r * 2, muzzle_r * 2), muzzle_r)
-                self.screen.blit(flash_surf, (int(end_x) - muzzle_r * 2, int(end_y) - muzzle_r * 2))
-
-            # === 中央核心 ===
-            core_r = int(base_r * 0.3)
-            core_color = CYAN if timer_ratio > 0.3 else RED
-            core_surf = pygame.Surface((core_r * 2, core_r * 2), pygame.SRCALPHA)
-            pygame.draw.circle(core_surf, (*core_color[:3], 200), (core_r, core_r), core_r)
-            pygame.draw.circle(core_surf, (255, 255, 255, 150), (core_r, core_r), int(core_r * 0.5))
-            self.screen.blit(core_surf, (tx - core_r, ty - core_r))
+            # === ADS 拦截圈：只在外圈画虚线圈，表示主动防御在值班 ===
+            if isinstance(turret, dict) and turret.get("ads_radius"):
+                _ar = int(float(turret["ads_radius"]) * scale)
+                if _ar > 10:
+                    _seg = 0.24
+                    _gap = 0.16
+                    _a0 = _now * 1.6
+                    _aa = _a0
+                    while _aa < _a0 + math.pi * 2:
+                        pygame.draw.arc(self.screen, (120, 220, 255),
+                                        (tx - _ar, ty - _ar, _ar * 2, _ar * 2),
+                                        _aa, min(_aa + _seg, _a0 + math.pi * 2), max(1, int(2 * scale)))
+                        _aa += _seg + _gap
 
             # === 剩余时间环 ===
-            if timer_ratio < 1.0:
-                time_r = int(base_r * 1.1)
-                time_surf = pygame.Surface((time_r * 2, time_r * 2), pygame.SRCALPHA)
-                pygame.draw.arc(time_surf, (*GOLD[:3], 150),
-                                (0, 0, time_r * 2, time_r * 2),
+            if timer_ratio > 0.0:
+                _tr = int(base_r * 1.15)
+                pygame.draw.arc(self.screen, GOLD,
+                                (tx - _tr, ty - _tr, _tr * 2, _tr * 2),
                                 _math.radians(-90), _math.radians(-90 + 360 * timer_ratio),
                                 max(1, int(3 * scale)))
-                self.screen.blit(time_surf, (tx - time_r, ty - time_r))
+
 
     def _draw_muzzle_flash(self):
         """绘制枪口闪光效果 - 增强"""

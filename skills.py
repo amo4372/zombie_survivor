@@ -312,13 +312,16 @@ class SkillTree:
                   level_descriptions={1: "破片手雷：普通范围爆炸", 2: "燃烧附魔：爆炸后留下燃烧区域",
                                       3: "冰霜附魔：爆炸减速敌人50%，持续3秒", 4: "剧毒附魔：爆炸施加中毒，持续掉血",
                                       5: "核弹附魔：超大范围爆炸+燃烧+减速+中毒三重效果"}),
-            Skill(SkillType.TURRET, "自动炮塔", "部署自动攻击炮塔，持续10秒", 5, icon_color=GRAY,
-                  requires=[(SkillType.FIRE_RATE_UP, 1)], is_active=True, weight=2.0,
-                  base_damage=15, damage_per_level=8, base_radius=200, radius_per_level=20,
-                  max_level_bonus="双管炮塔：同时攻击2个目标+伤害+50%",
-                  level_descriptions={1: "单管炮塔：攻击1目标，持续10秒", 2: "强化炮塔：伤害+30%，持续12秒",
-                                      3: "速射炮塔：攻速+50%，持续15秒", 4: "双管炮塔：同时攻击2目标，伤害+50%",
-                                      5: "毁灭者炮塔：同时攻击3目标，伤害+100%，持续20秒，攻击附带燃烧"}),
+            Skill(SkillType.TURRET, "超重型机炮", "部署「Mk-IX 雷霆」超重型机炮：密集弹雨 + 防空 + ADS 主动防御，射程远大于普通炮塔", 5,
+                  icon_color=GRAY,
+                  requires=[(SkillType.FIRE_RATE_UP, 1)], is_active=True, weight=2.4,
+                  base_damage=34, damage_per_level=13, base_radius=425, radius_per_level=45,
+                  max_level_bonus="三位一体炮塔：3 根炮管各自独立索敌 + ADS 拦截半径翻倍 + 弹雨附带穿甲",
+                  level_descriptions={1: "Mk-IX 机炮：射程 425，0.10s 一发，双联装弹雨，可打空中单位",
+                                      2: "增压炮闩：射程 470，伤害 +38%，ADS 拦截圈 280",
+                                      3: "相控阵防空：射程 515，优先咬空中目标并计算提前量，0.078s 一发",
+                                      4: "三联装炮塔：3 目标并行开火，射程 560，子弹穿透 2 个目标",
+                                      5: "三位一体：射程 605，0.055s 极速弹雨，ADS 拦截圈 400，命中附加穿甲"}),
             Skill(SkillType.AIRSTRIKE, "制导导弹", "呼叫制导导弹打击指定区域，导弹自动索敌并追踪目标", 5,
                   icon_color=RED,
                   requires=[(SkillType.GRENADE, 1)], is_active=True, weight=1.0,
@@ -350,11 +353,13 @@ class SkillTree:
                   level_descriptions={1: "时间减速：敌人速度-40%，持续3秒", 2: "时间停滞：敌人速度-60%，持续4秒",
                                       3: "时间冻结：敌人速度-80%，持续5秒，玩家攻速+30%", 4: "时空裂隙：敌人速度-90%，持续6秒，玩家伤害+30%",
                                       5: "时间停止：敌人完全静止2秒后减速90%共8秒，玩家全属性+50%"}),
-            Skill(SkillType.OVERLOAD, "超载模式", "短时间内伤害翻倍但受到伤害+50%", 5, icon_color=RED,
-                  requires=[(SkillType.CRIT_DAMAGE, 1)], is_active=True,
-                  level_descriptions={1: "超载：伤害x2，受伤+50%，持续5秒", 2: "强超载：伤害x2.5，受伤+40%，持续6秒",
-                                      3: "极限超载：伤害x3，受伤+30%，持续7秒，攻速+30%", 4: "过载爆发：伤害x3.5，受伤+20%，持续8秒，移速+30%",
-                                      5: "神化：伤害x4，无受伤惩罚，持续10秒，全属性+50%，击杀回血"}),
+            Skill(SkillType.OVERLOAD, "超载模式", "过载核心：伤害与攻速暴涨，激活时释放一圈电弧冲击（高等级免自伤惩罚）", 5, icon_color=RED,
+                  requires=[(SkillType.CRIT_DAMAGE, 1)], is_active=True, weight=1.6,
+                  level_descriptions={1: "超载：伤害 x2.6，攻速不变，受伤 +50%，持续 6 秒，冲击波 120 半径",
+                                      2: "强超载：伤害 x3.1，攻速 +15%，受伤 +40%，持续 7 秒",
+                                      3: "极限超载：伤害 x3.8，攻速 +30%，受伤 +20%，冲击波附带 0.5 秒眩晕",
+                                      4: "过载爆发：伤害 x4.6，攻速 +45%，受伤 +10%，持续 10 秒",
+                                      5: "神化：伤害 x5.8，攻速 +70%，无受伤惩罚，持续 12 秒"}),
             Skill(SkillType.RIOT_GEAR, "防爆套装", "解锁防爆盾牌、肘击系统（钩爪已独立）", 1, icon_color=BLUE,
                   requires=[(SkillType.HEALTH_UP, 2)], is_active=True),
             Skill(SkillType.STEEL_WILL, "钢铁意志", "生命值低于30%时获得大幅减伤", 5, icon_color=CRIMSON,
@@ -374,35 +379,41 @@ class SkillTree:
                   level_descriptions={1: "微型黑洞：吸引范围80，持续3秒，造成少量伤害", 2: "小型黑洞：范围100，持续4秒，伤害+50%",
                                       3: "中型黑洞：范围120，持续5秒，吸引强度+50%", 4: "大型黑洞：范围150，持续6秒，敌人无法挣脱",
                                       5: "奇点：范围200，持续8秒，吸引强度翻倍，结束时爆炸造成巨额伤害"}),
-            Skill(SkillType.ICE_NOVA, "冰霜新星", "冻结周围所有敌人并造成伤害", 5, icon_color=BLUE,
-                  requires=[(SkillType.TIME_SLOW, 1)], is_active=True, weight=1.0,
-                  base_damage=40, damage_per_level=20, base_radius=100, radius_per_level=20,
-                  max_level_bonus="绝对零度：冻结4秒+范围+50%+受到伤害增加",
-                  level_descriptions={1: "冰霜爆发：范围100，冻结1秒，基础伤害", 2: "寒冰爆发：范围120，冻结2秒，伤害+30%",
-                                      3: "极寒爆发：范围140，冻结3秒，减速额外持续3秒", 4: "冰封万里：范围170，冻结3秒，敌人受到伤害+30%",
-                                      5: "绝对零度：范围200，冻结4秒，受到伤害+50%，冻结结束后敌人脆弱5秒"}),
-            Skill(SkillType.CHAIN_LIGHTNING, "连锁闪电", "释放闪电在敌人间弹射", 5, icon_color=YELLOW,
-                  requires=[(SkillType.CRIT_CHANCE, 2)], is_active=True, weight=1.0,
-                  base_damage=50, damage_per_level=25, base_radius=200, radius_per_level=30,
-                  max_level_bonus="雷神之怒：弹射次数+3+范围+50%+暴击率100%",
-                  level_descriptions={1: "闪电链：弹射3次，基础伤害", 2: "强化闪电：弹射4次，伤害+30%，范围+20%",
-                                      3: "雷霆链：弹射5次，伤害+60%，命中敌人眩晕0.5秒", 4: "风暴链：弹射6次，伤害+100%，可暴击",
-                                      5: "雷神之怒：弹射8次，范围+50%，暴击率100%，每次弹射范围扩散"}),
-            Skill(SkillType.BERSERK, "狂暴", "攻速翻倍，受到伤害+30%", 5, icon_color=RED,
-                  requires=[(SkillType.OVERLOAD, 1)], is_active=True,
-                  level_descriptions={1: "狂暴：攻速x2，受伤+30%，持续6秒", 2: "狂怒：攻速x2.2，受伤+25%，持续7秒，移速+20%",
-                                      3: "血怒：攻速x2.5，受伤+20%，持续8秒，击杀回血", 4: "魔怔：攻速x2.8，受伤+15%，持续9秒，伤害+30%",
-                                      5: "战神：攻速x3，无受伤惩罚，持续12秒，伤害+50%，免疫控制"}),
-            Skill(SkillType.PHANTOM_STRIKE, "幻影打击", "召唤3个幻影分身同时攻击", 5, icon_color=LIME,
-                  requires=[(SkillType.DODGE_CHANCE, 2)], is_active=True,
-                  level_descriptions={1: "三幻影：召唤3个分身，每个造成30%伤害，持续5秒", 2: "五幻影：召唤5个分身，每个造成40%伤害，持续6秒",
-                                      3: "幻影军团：召唤7个分身，每个造成50%伤害，持续7秒，分身可吸引敌人", 4: "幻影风暴：召唤9个分身，每个造成60%伤害，持续8秒，分身在消失时爆炸",
-                                      5: "千影：召唤12个分身，每个造成80%伤害，持续10秒，分身会模仿玩家技能"}),
-            Skill(SkillType.KILL_CD_SLASH, "死亡咏唱", "每击杀一个敌人，所有冷却中技能冷却缩短1%", 3,
-                  icon_color=PURPLE, is_active=False,
+            Skill(SkillType.ICE_NOVA, "冰霜新星", "以自身为中心炸开冰环：高额冰伤 + 长时间冻结 + 易伤标记（碎冰）", 5, icon_color=BLUE,
+                  requires=[(SkillType.TIME_SLOW, 1)], is_active=True, weight=1.5,
+                  base_damage=160, damage_per_level=130, base_radius=190, radius_per_level=75,
+                  max_level_bonus="绝对零度：冻结 5 秒 + 全场易伤 + 解冻碎冰，被冻目标受到暴击伤害翻倍",
+                  level_descriptions={1: "冰环：半径 190，冻结 2.4 秒，160 冰伤", 2: "寒霜扩张：半径 240，冻结 3 秒，240 冰伤",
+                                      3: "极寒碎裂：半径 300，冻结 3.6 秒，额外 25% 碎冰伤害", 4: "冰封万里：半径 380，冻结 4.2 秒，挂易伤标记",
+                                      5: "绝对零度：半径 460，冻结 5 秒，660 冰伤，全场易伤 + 碎冰"}),
+            Skill(SkillType.CHAIN_LIGHTNING, "连锁闪电", "闪电在敌群间高速弹射（衰减极小），命中即眩晕，满级留下雷暴区", 5, icon_color=YELLOW,
+                  requires=[(SkillType.CRIT_CHANCE, 2)], is_active=True, weight=1.5,
+                  base_damage=180, damage_per_level=130, base_radius=260, radius_per_level=65,
+                  max_level_bonus="雷神之怒：14 跳 + 每跳留 2.2 秒雷暴区 + 必暴击 + 眩晕",
+                  level_descriptions={1: "闪电链：5 跳，180 伤害，每跳仅衰减 10%", 2: "强化闪电：6 跳，265 伤害，搜索范围 300",
+                                      3: "雷霆链：8 跳，370 伤害，每跳眩晕 0.45 秒", 4: "风暴链：10 跳，510 伤害，必定暴击",
+                                      5: "雷神之怒：14 跳，720 伤害，每跳留下 2.2 秒雷暴区"}),
+            Skill(SkillType.BERSERK, "狂暴", "进入血怒状态：攻速与伤害大幅提升，承受伤害增加（高等级后惩罚消失）", 5, icon_color=RED,
+                  requires=[(SkillType.OVERLOAD, 1)], is_active=True, weight=1.6,
+                  level_descriptions={1: "狂暴：攻速 x2.2，伤害 x2.1，受伤 +30%，持续 6 秒",
+                                      2: "狂怒：攻速 x2.6，伤害 x2.5，受伤 +25%，移速 +20%，持续 7.5 秒",
+                                      3: "血怒：攻速 x3.0，伤害 x3.0，受伤 +20%，击杀回血 4%，持续 9 秒",
+                                      4: "魔怔：攻速 x3.3，伤害 x3.6，受伤 +15%，持续 10.5 秒",
+                                      5: "战神：攻速 x3.6，伤害 x4.2，无受伤惩罚，持续 12 秒，免疫控制 + 吸血"}),
+            Skill(SkillType.PHANTOM_STRIKE, "幻影打击", "以自身为中心召出环形幻影，每个分身独立造成范围斩击", 5, icon_color=LIME,
+                  requires=[(SkillType.DODGE_CHANCE, 2)], is_active=True, weight=1.6,
+                  base_damage=140, damage_per_level=115, base_radius=70, radius_per_level=12,
+                  level_descriptions={1: "四幻影：4 个分身，每个 140 伤害，半径 70",
+                                      2: "六幻影：6 个分身，每个 210 伤害，半径 80",
+                                      3: "幻影军团：8 个分身，每个 300 伤害，半径 90",
+                                      4: "幻影风暴：10 个分身，每个 420 伤害，落地再爆一次 35% 伤害",
+                                      5: "千影护体：14 个分身，每个 600 伤害，命中回血 2%/个 + 1.5 秒 30% 减伤"}),
+            Skill(SkillType.KILL_CD_SLASH, "死亡咏唱", "每击杀一个敌人：全部技能冷却大幅缩短 + 回复生命 + 叠加攻速（最多 10 层）", 3,
+                  icon_color=PURPLE, is_active=False, weight=1.8,
                   requires=[(SkillType.BERSERK, 1), (SkillType.COOLDOWN_REDUCTION, 1)],
-                  level_descriptions={1: "收割咏唱：击杀减全部技能冷却1%", 2: "死亡颂歌：击杀减全部技能冷却2%",
-                                      3: "轮回终曲：击杀减全部技能冷却3%，击杀额外回1%生命"}),
+                  level_descriptions={1: "收割咏唱：击杀 -3% 全部冷却，回 2% 生命",
+                                      2: "死亡颂歌：击杀 -5% 全部冷却，回 3% 生命，叠加 4% 攻速",
+                                      3: "轮回终曲：击杀 -7% 全部冷却，回 5% 生命，每层 6% 攻速（最多 10 层）"}),
             # v2.2.0 载具召唤：生命强化满级（3级）解锁；保留满级前置（preserve_requires）
             Skill(SkillType.VEHICLE_SUMMON, "载具召唤", "生命强化满级解锁：召唤大运重卡作战（3级，红/金/银）", 3,
                   icon_color=(0, 190, 255), is_active=True,
@@ -531,6 +542,59 @@ class SkillTree:
         """v2.9.33：多人模式下恢复战术扫描正常权重。"""
         self.solo_mode = not bool(on)
 
+    # ==================== v2.9.46 技能倾向性 ====================
+    SKILL_CATEGORIES = {
+        "生存": {"HEALTH_UP", "ARMOR_UP", "REGENERATION", "STEEL_WILL", "FORTRESS",
+                 "MEDIC_POD", "PURIFY", "RIOT_GEAR", "VAMPIRE_AURA"},
+        "火力": {"DAMAGE_UP", "CRIT_CHANCE", "CRIT_DAMAGE", "FIRE_RATE_UP", "RELOAD_SPEED",
+                 "OVERLOAD", "BERSERK", "GRENADE", "AIRSTRIKE", "CHAIN_LIGHTNING",
+                 "PHANTOM_STRIKE", "ICE_NOVA", "BLACK_HOLE", "FLAME_ENCHANT",
+                 "FROST_ENCHANT", "POISON_ENCHANT", "MELEE_DAMAGE", "MELEE_SPEED",
+                 "BERSERKER", "COMBO_MASTER", "WAR_CRY"},
+        "机动": {"SPEED_UP", "DASH", "DODGE_CHANCE", "BLINK", "GRAPPLE_PULL",
+                 "PICKUP_RANGE", "FEARLESS_CHARGE"},
+        "战术": {"TURRET", "SCAN", "TIME_SLOW", "COOLDOWN_REDUCTION", "KILL_CD_SLASH",
+                 "EXP_BOOST", "LIFE_STEAL", "BLOODLUST", "ELEMENTAL_MASTERY",
+                 "VEHICLE_SUMMON", "MELEE_LIFESTEAL", "MELEE_RANGE", "ADRENALINE"},
+    }
+
+    def skill_category_of(self, skill_type):
+        """技能 → 系别（生存/火力/机动/战术），未知返回 None。"""
+        if skill_type is None:
+            return None
+        _name = getattr(skill_type, "name", None)
+        if not _name:
+            return None
+        for _cat, _names in self.SKILL_CATEGORIES.items():
+            if _name in _names:
+                return _cat
+        return None
+
+    def get_skill_affinity(self):
+        """当前玩家的技能倾向（按已投等级加权，最高的那一系）。
+
+        规则：每个已拥有技能的等级计入该系；平票时按 火力 > 生存 > 战术 > 机动
+        排序，避免开局全是 0 级时随机摇摆。
+        """
+        _score = {"火力": 0, "生存": 0, "战术": 0, "机动": 0}
+        try:
+            for _sk in self.skills:
+                _lv = int(getattr(_sk, "current_level", 0) or 0)
+                if _lv <= 0:
+                    continue
+                _cat = self.skill_category_of(getattr(_sk, "skill_type", None))
+                if _cat:
+                    _score[_cat] += _lv
+        except Exception:
+            return None
+        _best = max(_score.values())
+        if _best <= 0:
+            return None
+        for _cat in ("火力", "生存", "战术", "机动"):
+            if _score[_cat] == _best:
+                return _cat
+        return None
+
     def get_random_skill_cards(self, count=3, current_weapon=None):
         """随机获取技能卡供选择（基于技能权重的归一化爆率系统）
         
@@ -552,6 +616,14 @@ class SkillTree:
         available = self.get_available_skills()
         if len(available) <= count:
             return available
+        # v2.9.46 技能倾向性（affinity）：玩家已经点出来的技能会决定后续卡池偏向。
+        # 例如先点生命强化，之后出现的技能就会明显偏「生存系」；
+        # 先点伤害/暴击，就往「火力系」倾斜。倾向只做加权，绝不封死其它路线。
+        _dominant_cat = None
+        try:
+            _dominant_cat = self.get_skill_affinity()
+        except Exception:
+            _dominant_cat = None
         # 计算归一化权重
         boost_last = bool(self._passive_boost_remaining > 0 and self._last_upgraded_passive is not None)
         weights = []
@@ -573,6 +645,13 @@ class SkillTree:
             is_melee = bool(current_weapon and getattr(current_weapon, "is_melee", False))
             if is_melee and getattr(skill, "skill_type", None) in melee_boost:
                 w *= 3.0  # 近战武器优先近战/附魔类技能
+            # 倾向性：同系技能 ×1.8（已拥有的同系会再叠 ×4，所以同系路线很稳）
+            try:
+                _cat = self.skill_category_of(getattr(skill, "skill_type", None))
+                if _dominant_cat and _cat == _dominant_cat:
+                    w *= 1.8
+            except Exception:
+                pass
             weights.append(max(0.01, w))
         selected = []
         temp_available = available.copy()

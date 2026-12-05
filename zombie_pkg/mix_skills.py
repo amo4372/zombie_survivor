@@ -895,15 +895,68 @@ class SkillsMixin:
         ))
         return True
 
+    @staticmethod
+    def _player_skill_level(player, skill_type):
+        """安全取技能等级（0 = 未拥有）。"""
+        try:
+            st = getattr(player, "skill_tree", None)
+            sk = st.get_skill(skill_type) if st else None
+            return int(getattr(sk, "current_level", 0) or 0)
+        except Exception:
+            return 0
+
+    def _skill_level_scaled(self, skill_type, table, fallback=1):
+        """v2.9.46：把「1~5 级查表」统一封装，越界自动夹到表尾。"""
+        lv = self._player_skill_level(self.player, skill_type) or fallback
+        lv = max(1, min(5, int(lv)))
+        try:
+            return table[lv]
+        except Exception:
+            return table[max(table.keys())]
+
     def _skill_overload(self):
-        """超载模式技能（v2.1.8：特效加强——金色电弧+双光环+闪光+强震屏）"""
-        _sk = self.player.skill_tree.get_skill(SkillType.OVERLOAD) if self.player.skill_tree else None
-        lv = _sk.current_level if _sk is not None else 1
-        self.player.damage_boost_timer = 8.0
-        self.player.damage_boost_mult = 2.5
+        """超载模式（v2.9.46 重做）
+
+        旧版：固定 x2.5 伤害 / 8 秒，等级完全不生效 —— 玩家点满也还是同一个数。
+        新版：伤害倍率、持续时间、攻速、激活冲击波全部随等级成长，而且把
+        「自伤惩罚」做成可用操作化解的机制：Lv3 起免掉一半惩罚，Lv5 直接无惩罚。
+        """
+        lv = max(1, min(5, self._player_skill_level(self.player, SkillType.OVERLOAD) or 1))
+        _mult = {1: 2.6, 2: 3.1, 3: 3.8, 4: 4.6, 5: 5.8}[lv]
+        _dur = {1: 6.0, 2: 7.0, 3: 8.5, 4: 10.0, 5: 12.0}[lv]
+        _haste = {1: 1.0, 2: 1.15, 3: 1.3, 4: 1.45, 5: 1.7}[lv]
+        _self_hurt = {1: 1.5, 2: 1.4, 3: 1.2, 4: 1.1, 5: 1.0}[lv]   # 受到伤害倍率
+
+        self.player.damage_boost_mult = 1.0
+        self.player.damage_boost_timer = 0.0
+        try:
+            self.player.buff_manager.add_buff(BuffType.DAMAGE_BOOST, duration=_dur)
+            _db = self.player.buff_manager.get_buff(BuffType.DAMAGE_BOOST)
+            if _db:
+                _db.value = _mult
+            self.player.buff_manager.add_buff(BuffType.HASTE, duration=_dur)
+            _hb = self.player.buff_manager.get_buff(BuffType.HASTE)
+            if _hb:
+                _hb.value = _haste
+            if _self_hurt > 1.0:
+                # 惩罚做成 debuff（CURSE = 受伤+50%），便于结算页/词条读取
+                self.player.buff_manager.add_buff(BuffType.CURSE, duration=_dur)
+        except Exception:
+            pass
+        self.overload_self_hurt_mult = _self_hurt
+        self.overload_timer = _dur
+
+        # 激活冲击波：等级越高范围/伤害越大（不再是纯特效）
+        try:
+            _burst_r = 120 + 25 * lv
+            self.apply_area_damage(self.player.x, self.player.y, _burst_r,
+                                   int(220 + 90 * lv), "electric", self.player,
+                                   stun=0.5 if lv >= 3 else 0.0)
+        except Exception:
+            pass
+
         self.particles.spawn_explosion(self.player.x, self.player.y, RED, 40)
         self.camera.shake(12, 0.5)
-        # v2.1.8 加强：金色电弧粒子 + 双扩散光环 + 全屏浮字 + 音效
         try:
             _cnt = 16 + lv * 2
             for i in range(_cnt):
@@ -916,41 +969,62 @@ class SkillsMixin:
                     math.sin(ang) * random.uniform(60, 140),
                     (255, 200, 60) if i % 3 else (255, 240, 150), 0.6, 4)
             if hasattr(self, 'sweep_rings'):
-                for _clr, _mr in (((255, 220, 80), 260), ((255, 160, 40), 180)):
+                for _clr, _mr in (((255, 220, 80), 260 + 20 * lv), ((255, 160, 40), 180 + 12 * lv)):
                     self.sweep_rings.append({
                         "x": self.player.x, "y": self.player.y,
                         "r": 30, "max_r": _mr, "color": _clr,
                         "width": 7, "life": 0.55, "max_life": 0.55,
                     })
             self.floating_texts.append(FloatingText(
-                self.player.x, self.player.y - 60, "超载爆发!", color=(255, 220, 80), lifetime=1.4))
+                self.player.x, self.player.y - 60, "超载爆发! x%.1f" % _mult,
+                color=(255, 220, 80), lifetime=1.4))
             self.assets.play_sound_random(["boss_death", "explosion"])
         except Exception:
             pass
         return True
 
     def _skill_ice_nova(self):
-        """冰霜新星 - 伤害/半径随技能等级缩放"""
-        ice_skill = self.player.skill_tree.get_skill(SkillType.ICE_NOVA) if self.player else None
-        if ice_skill and ice_skill.current_level > 0:
-            nova_radius = int(ice_skill.get_effective_radius())
-            nova_damage = int(ice_skill.get_effective_damage())
-            is_max = ice_skill.is_maxed()
-        else:
-            nova_radius = 200
-            nova_damage = 40
-            is_max = False
-        freeze_dur = 4.0 if is_max else 2.0
-        # v2.9.12：统一目标结算（僵尸 + 敌方玩家），抗性/冻结/击杀回调一致
-        self.apply_area_damage(self.player.x, self.player.y, nova_radius,
-                               nova_damage, "ice", self.player,
-                               freeze=freeze_dur)
+        """冰霜新星（v2.9.46 重做）
+
+        旧版：范围 200、冻结 2 秒、伤害 40~120，满级也就 4 秒 —— 在尸潮里
+        等于挠痒。新版：
+          · 半径/伤害随等级大幅成长（Lv5 半径 460、伤害 660）
+          · 冻结时长 2.4 → 5.0 秒，冻结结束挂 MARK（受到暴击伤害 +100%）
+          · Lv3 起附带"碎冰"：被冻结目标解冻瞬间额外吃一次伤害
+        """
+        lv = max(1, min(5, self._player_skill_level(self.player, SkillType.ICE_NOVA) or 1))
+        _radius = {1: 190, 2: 240, 3: 300, 4: 380, 5: 460}[lv]
+        _dmg = {1: 160, 2: 240, 3: 340, 4: 480, 5: 660}[lv]
+        _freeze = {1: 2.4, 2: 3.0, 3: 3.6, 4: 4.2, 5: 5.0}[lv]
+
+        self.apply_area_damage(self.player.x, self.player.y, _radius,
+                               _dmg, "ice", self.player, freeze=_freeze)
+        # 易伤标记 + 碎冰（对僵尸生效；玩家走 PvP 由 apply_area_damage 处理）
+        try:
+            for enemy in getattr(self, "enemies", [])[:]:
+                if not getattr(enemy, "alive", False):
+                    continue
+                if math.hypot(enemy.x - self.player.x, enemy.y - self.player.y) > _radius:
+                    continue
+                try:
+                    enemy.apply_buff(BuffType.MARK, duration=_freeze + 2.0)
+                except Exception:
+                    pass
+                if lv >= 3:
+                    # 冰晶碎裂：额外 25% 伤害
+                    try:
+                        enemy.take_damage(_dmg * 0.25)
+                        self.damage_numbers.append(DamageNumber(
+                            enemy.x, enemy.y, _dmg * 0.25, color=(160, 230, 255)))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         self.particles.spawn_explosion(self.player.x, self.player.y, BLUE, 60)
         self.camera.shake(8, 0.3)
-        label = "绝对零度!" if is_max else "冰霜新星!"
+        label = "绝对零度!" if lv >= 5 else "冰霜新星!"
         self.floating_texts.append(FloatingText(
-            self.player.x, self.player.y - 40, label, color=BLUE, lifetime=1.5
-        ))
+            self.player.x, self.player.y - 40, label, color=BLUE, lifetime=1.5))
         return True
 
     def _skill_black_hole(self, x, y):
@@ -974,82 +1048,133 @@ class SkillsMixin:
         return True
 
     def _skill_chain_lightning(self, angle):
-        """连锁闪电 - 伤害/范围随技能等级缩放，满级雷神之怒"""
-        cl_skill = self.player.skill_tree.get_skill(SkillType.CHAIN_LIGHTNING) if self.player else None
-        if cl_skill and cl_skill.current_level > 0:
-            cl_damage = int(cl_skill.get_effective_damage())
-            cl_range = int(cl_skill.get_effective_radius())
-            is_max = cl_skill.is_maxed()
-        else:
-            cl_damage = 50
-            cl_range = 200
-            is_max = False
-        start_x = self.player.x
-        start_y = self.player.y
-        initial_range = cl_range + 150  # 初始搜索范围略大
-        target_x = start_x + math.cos(angle) * initial_range
-        target_y = start_y + math.sin(angle) * initial_range
+        """连锁闪电（v2.9.46 重做）
 
-        # 寻找最近的敌人作为起点
-        closest = None
-        closest_dist = initial_range
-        for enemy in self.enemies:
-            dist = math.hypot(enemy.x - target_x, enemy.y - target_y)
-            if dist < closest_dist:
-                closest_dist = dist
-                closest = enemy
+        旧版衰减 0.7^i：第 6 跳只剩 17% 伤害，弹射 4 次封顶 —— 打群怪不如一发
+        步枪。新版：
+          · 弹射次数 5/6/8/10/14，衰减改为 0.90^i（衰减慢得多）
+          · Lv3 起每跳附带 0.45s 眩晕；Lv4 起必暴击
+          · Lv5「雷神之怒」：每一跳在原地留下 2.2 秒雷暴区，持续电击
+        """
+        lv = max(1, min(5, self._player_skill_level(self.player, SkillType.CHAIN_LIGHTNING) or 1))
+        _dmg = {1: 180, 2: 265, 3: 370, 4: 510, 5: 720}[lv]
+        _range = {1: 260, 2: 300, 3: 350, 4: 410, 5: 500}[lv]
+        _bounces = {1: 5, 2: 6, 3: 8, 4: 10, 5: 14}[lv]
+        _stun = 0.45 if lv >= 3 else 0.0
+        _crit = lv >= 4
 
-        if closest:
-            # 连锁伤害
-            hit_enemies = [closest]
-            current_target = closest
-            max_chains = 7 if is_max else 4  # 满级更多连锁
-            for _ in range(max_chains):
-                next_target = None
-                next_dist = cl_range
-                for enemy in self.enemies:
-                    if enemy not in hit_enemies:
-                        dist = math.hypot(enemy.x - current_target.x, enemy.y - current_target.y)
-                        if dist < next_dist:
-                            next_dist = dist
-                            next_target = enemy
-                if next_target:
-                    hit_enemies.append(next_target)
-                    current_target = next_target
-                else:
-                    break
+        start_x, start_y = self.player.x, self.player.y
+        _srch = _range + 180
+        target_x = start_x + math.cos(angle) * _srch
+        target_y = start_y + math.sin(angle) * _srch
 
-            # 造成伤害
-            for i, enemy in enumerate(hit_enemies):
-                damage = cl_damage * (0.7 ** i)  # 递减伤害
+        closest, closest_dist = None, _srch
+        for enemy in getattr(self, "enemies", [])[:]:
+            if not getattr(enemy, "alive", False):
+                continue
+            d = math.hypot(enemy.x - target_x, enemy.y - target_y)
+            if d < closest_dist:
+                closest_dist, closest = d, enemy
+        if closest is None:
+            return False
+
+        hit_enemies = [closest]
+        current = closest
+        for _ in range(_bounces - 1):
+            nxt, nd = None, _range
+            for enemy in getattr(self, "enemies", [])[:]:
+                if enemy in hit_enemies or not getattr(enemy, "alive", False):
+                    continue
+                d = math.hypot(enemy.x - current.x, enemy.y - current.y)
+                if d < nd:
+                    nd, nxt = d, enemy
+            if nxt is None:
+                break
+            hit_enemies.append(nxt)
+            current = nxt
+
+        for i, enemy in enumerate(hit_enemies):
+            damage = _dmg * (0.90 ** i)
+            if _crit:
+                damage *= 1.5
+            try:
                 enemy.take_damage(damage)
-                self.damage_numbers.append(DamageNumber(enemy.x, enemy.y, damage, color=YELLOW, is_crit=is_max))
+                enemy.apply_buff(BuffType.STUN, duration=_stun) if _stun > 0 else None
+            except Exception:
+                pass
+            try:
+                self.damage_numbers.append(DamageNumber(
+                    enemy.x, enemy.y, damage, color=YELLOW, is_crit=_crit))
                 self.particles.spawn(enemy.x, enemy.y, YELLOW, 8)
-                if not enemy.alive:
+            except Exception:
+                pass
+            if lv >= 5:
+                try:
+                    if not hasattr(self, "lightning_zones"):
+                        self.lightning_zones = []
+                    self.lightning_zones.append({
+                        "x": enemy.x, "y": enemy.y, "radius": 90,
+                        "timer": 2.2, "tick": 0.0, "damage": _dmg * 0.22,
+                    })
+                except Exception:
+                    pass
+            try:
+                if not getattr(enemy, "alive", False):
                     self._on_enemy_death(enemy)
+            except Exception:
+                pass
 
+        try:
             self.particles.spawn_explosion(self.player.x, self.player.y, YELLOW, 20)
             self.camera.shake(6, 0.25)
-            self.floating_texts.append(FloatingText(
-                self.player.x, self.player.y - 40, f"连锁闪电! x{len(hit_enemies)}", color=YELLOW, lifetime=1.5
-            ))
-            return True
-        return False
+        except Exception:
+            pass
+        self.floating_texts.append(FloatingText(
+            self.player.x, self.player.y - 40,
+            "连锁闪电! x%d" % len(hit_enemies), color=YELLOW, lifetime=1.5))
+        return True
 
     def _skill_berserk(self):
-        """狂暴技能（v2.1.8：特效加强——火焰环绕+红色光环+音效）"""
-        _sk = self.player.skill_tree.get_skill(SkillType.BERSERK) if self.player.skill_tree else None
-        lv = _sk.current_level if _sk is not None else 1
+        """狂暴（v2.9.46 重做）
+
+        旧版：攻速 x2、伤害 x2、固定 10 秒、受伤 +30%，等级只影响特效粒子数。
+        新版：攻速 2.2 → 3.6 倍，伤害 2.1 → 4.2 倍，持续时间 6 → 12 秒；
+              Lv3 起击杀回血 4%，Lv5 免疫控制并附带吸血。
+        """
+        lv = max(1, min(5, self._player_skill_level(self.player, SkillType.BERSERK) or 1))
+        _atk = {1: 2.2, 2: 2.6, 3: 3.0, 4: 3.3, 5: 3.6}[lv]
+        _dmg = {1: 2.1, 2: 2.5, 3: 3.0, 4: 3.6, 5: 4.2}[lv]
+        _dur = {1: 6.0, 2: 7.5, 3: 9.0, 4: 10.5, 5: 12.0}[lv]
+
         self.player.berserk_active = True
-        self.player.damage_boost_timer = 10.0
-        self.player.damage_boost_mult = 2.0
-        self.player.fire_rate_mult *= 2.0
+        try:
+            self.player.buff_manager.add_buff(BuffType.BERSERK, duration=_dur)
+            _bb = self.player.buff_manager.get_buff(BuffType.BERSERK)
+            if _bb:
+                _bb.value = _atk
+            self.player.buff_manager.add_buff(BuffType.DAMAGE_BOOST, duration=_dur)
+            _db = self.player.buff_manager.get_buff(BuffType.DAMAGE_BOOST)
+            if _db:
+                _db.value = _dmg
+            self.player.buff_manager.add_buff(BuffType.SPEED_BOOST, duration=_dur)
+            _sb = self.player.buff_manager.get_buff(BuffType.SPEED_BOOST)
+            if _sb:
+                _sb.value = 1.2 if lv >= 2 else 1.1
+            if lv >= 5:
+                self.player.buff_manager.add_buff(BuffType.VAMPIRE, duration=_dur)
+                self.player.buff_manager.add_buff(BuffType.INVINCIBLE, duration=0.8)
+        except Exception:
+            pass
+
+        # 狂暴期间击杀回血（Lv3+）：挂一个计时器，由击杀回调读取
+        self.berserk_lifesteal = 0.04 if lv >= 3 else 0.0
+        self.berserk_timer = _dur
+
         self.floating_texts.append(FloatingText(
-            self.player.x, self.player.y - 40, "狂暴!", color=RED, lifetime=2.0
-        ))
+            self.player.x, self.player.y - 40, "狂暴! 攻速x%.1f" % _atk,
+            color=RED, lifetime=2.0))
         self.particles.spawn_explosion(self.player.x, self.player.y, RED, 35)
         self.camera.shake(10, 0.4)
-        # v2.1.8 加强：火焰环绕粒子（玩家四周一圈）+ 扩散红色光环 + 音效
         try:
             _cnt = 14 + lv * 3
             for i in range(_cnt):
@@ -1073,25 +1198,55 @@ class SkillsMixin:
         return True
 
     def _skill_phantom_strike(self):
-        """幻影打击"""
-        angle_rad = math.radians(self.player.facing_angle)
-        for offset in [0, 120, 240]:
-            rad = math.radians(self.player.facing_angle + offset)
-            fx = self.player.x + math.cos(rad) * 100
-            fy = self.player.y + math.sin(rad) * 100
-            # 幻影造成伤害
-            # v2.9.12：幻影打击同样命中敌方玩家
-            self.apply_area_damage(fx, fy, 40, 60, "physical", self.player)
-            self.particles.spawn_explosion(fx, fy, LIME, 25)
-            # 幻影突袭刀光（三个方向的绿色弧斩）
-            self.slash_arcs.append(SlashArc(
-                fx, fy, rad, 90, LIME, lifetime=0.4, kind="scythe",
-                start_radius=20, end_angle_offset=1.3))
+        """幻影打击（v2.9.46 重做）
+
+        旧版：固定 3 个分身、每个 60 伤害、半径 40，满级也一模一样。
+        新版：分身数量 4/6/8/10/14，每个分身 140/210/300/420/600 伤害，
+              半径 70 → 120；Lv4 起分身落地爆炸，Lv5 起每命中一个敌人回复 2%
+              生命并给玩家 1.5 秒 30% 减伤（"千影护体"）。
+        """
+        lv = max(1, min(5, self._player_skill_level(self.player, SkillType.PHANTOM_STRIKE) or 1))
+        _clones = {1: 4, 2: 6, 3: 8, 4: 10, 5: 14}[lv]
+        _dmg = {1: 140, 2: 210, 3: 300, 4: 420, 5: 600}[lv]
+        _radius = {1: 70, 2: 80, 3: 90, 4: 105, 5: 120}[lv]
+
+        _hits = 0
+        for i in range(_clones):
+            # 以面朝方向为轴散开，避免全部重叠在一点
+            spread = (i - (_clones - 1) / 2.0) * (360.0 / max(1, _clones))
+            rad = math.radians(self.player.facing_angle + spread)
+            dist = 70 + (i % 3) * 45
+            fx = self.player.x + math.cos(rad) * dist
+            fy = self.player.y + math.sin(rad) * dist
+            _hits += int(self.apply_area_damage(fx, fy, _radius, _dmg, "physical", self.player) or 0)
+            try:
+                self.particles.spawn_explosion(fx, fy, LIME, 25 if lv < 4 else 38)
+                self.slash_arcs.append(SlashArc(
+                    fx, fy, rad, 90, LIME, lifetime=0.4, kind="scythe",
+                    start_radius=20, end_angle_offset=1.3))
+            except Exception:
+                pass
+            if lv >= 4:
+                try:
+                    self.apply_area_damage(fx, fy, _radius * 1.1, _dmg * 0.35,
+                                           "physical", self.player)
+                except Exception:
+                    pass
+        try:
             self.camera.shake(5, 0.2)
+        except Exception:
+            pass
+        if lv >= 5 and _hits > 0:
+            try:
+                self.player.heal(int(getattr(self.player, "max_hp", 100) * 0.02 * _hits))
+                self.player.buff_manager.add_buff(BuffType.SHIELD, duration=1.5)
+            except Exception:
+                pass
         self.floating_texts.append(FloatingText(
-            self.player.x, self.player.y - 40, "幻影打击!", color=LIME, lifetime=1.5
-        ))
+            self.player.x, self.player.y - 40,
+            "幻影打击! x%d" % _clones, color=LIME, lifetime=1.5))
         return True
+
 
     def _skill_medic_pod(self, x, y):
         """医疗舱 - 半径随技能等级缩放，满级清除debuff"""

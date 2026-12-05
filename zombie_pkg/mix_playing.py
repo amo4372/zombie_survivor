@@ -875,12 +875,10 @@ class PlayingMixin:
                     max_dist = self._get_skill_max_distance(self.selected_skill)
                     self.skill_caster.set_max_distance(max_dist)
                     self.skill_caster.set_aim_angle(self.mouse_angle)
-                    # v2.9.33：制导导弹 = 鼠标位置即落点（不再靠方向+比例）
-                    if self.selected_skill == SkillType.AIRSTRIKE:
-                        _mw = self.screen_to_world(mouse_pos[0], mouse_pos[1], self.player)
-                        self.skill_caster.direct_target = _mw
-                    else:
-                        self.skill_caster.direct_target = None
+                    # v2.9.46：制导导弹不再"鼠标/手指在哪就落哪"（那条路径会让
+                    # 落点跟手跑、和自己脚下偏离半个屏幕），统一改成
+                    # 「拖拽方向 + 拖拽程度」决定落点，与 P2/摇杆手感一致。
+                    self.skill_caster.direct_target = None
                     # 根据鼠标到玩家的屏幕距离动态计算距离比例（范围圈跟随鼠标）
                     mouse_screen_dist = math.hypot(mouse_pos[0] - player_screen_x, mouse_pos[1] - player_screen_y)
                     max_screen_dist = max_dist * _vsc
@@ -1059,12 +1057,11 @@ class PlayingMixin:
             self.skill_caster.set_max_distance(self._get_skill_max_distance(self.selected_skill))
             # 保存释放前的瞄准状态（handle_touch会在up时重置is_aiming）
             cast_result = self.skill_caster.handle_touch(_tev, self.scale)
-            # v2.9.33：制导导弹长按拖拽——手指所在处即落点（松手发射）
+            # v2.9.46：制导导弹落点 = 摇杆拖拽方向 × 拖拽程度（不再读手指绝对坐标）
+            # direct_target 置空即可让 _use_skill_aimed 走 angle + distance_ratio 分支。
             try:
                 if self.selected_skill == SkillType.AIRSTRIKE:
-                    if getattr(self.skill_caster, "pressed", False) and self.skill_caster.last_pos is not None:
-                        self.skill_caster.direct_target = self.screen_to_world(
-                            self.skill_caster.last_pos[0], self.skill_caster.last_pos[1], self.player)
+                    self.skill_caster.direct_target = None
             except Exception:
                 pass
             # v2.2.9 触控长按瞄准：钩爪锁定圈同步更新（修复触控端锁定圈完全失效/中心错位）

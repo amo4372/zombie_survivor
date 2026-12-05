@@ -55,7 +55,8 @@ class TargetMixin:
                           include_enemies=True, players_only=False,
                           status_kind=None, status_duration=None,
                           freeze=0.0, stun=0.0, damage_numbers=True,
-                          cover_scale=None, cover_from=None):
+                          cover_scale=None, cover_from=None,
+                          include_owner=False):
         """圆形/扇形范围内统一结算。返回命中目标数。"""
         try:
             radius = float(radius)
@@ -78,7 +79,13 @@ class TargetMixin:
         targets = []
         if include_enemies and not players_only:
             targets.extend(list(getattr(self, "enemies", []) or []))
-        targets.extend(self.pvp_targets(owner))
+        _pv = self.pvp_targets(owner)
+        targets.extend(_pv)
+        # v2.9.46：爆炸类技能必须**同时**伤害施法者自己。
+        # 旧版 pvp_targets(owner) 天然排除 owner → P1 站在自己导弹落点上毫发无损，
+        # 而 P2 却被同一发导弹炸死（用户报的"炸不死自己/炸得死自己"就是这个）。
+        if include_owner and owner is not None and owner not in targets:
+            targets.append(owner)
 
         for t in targets:
             try:
