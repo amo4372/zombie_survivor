@@ -1537,7 +1537,7 @@ class SkillsMixin:
                         # v2.9.23：用户要的是「抗性计算系数独立」，不是再堆总倍率
                         _op.take_damage(_dmg, damage_type="melee",
                                         attack_x=player.x, attack_y=player.y,
-                                        source="player",
+                                        source="player", attacker=player,
                                         resist_scale=SOURCE_RESIST_SCALE.get("gear", 0.25))
                     except Exception:
                         pass

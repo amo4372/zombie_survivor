@@ -66,7 +66,28 @@ class Player:
         self.current_weapon_idx = 0
 
         self.skill_tree = SkillTree()
+        self.skill_tree.owner = self
         self.active_skills = {}
+
+        # === v2.10.6 能量镜面护盾 / 涅槃残响 状态 ===
+        # 镜面：护盾值随受击下降，归零即碎；满级额外带 1 次「格挡处决」
+        self.mirror_active = False
+        self.mirror_hp = 0.0
+        self.mirror_max_hp = 0.0
+        self.mirror_timer = 0.0
+        self.mirror_reflect = 0.0        # 非轨道炮伤害返还比例
+        self.mirror_level = 0
+        self.mirror_exec_block = 0       # 满级：可格挡伪神处决的次数
+        self.mirror_break_flash = 0.0
+        # 待结算的反射事件（由 game._update_mirror 消费，避免在 take_damage 里反查世界）
+        self.mirror_pending = []
+        self.mirror_reflect_total = 0.0  # 统计：累计返还伤害（测试/HUD 用）
+        # 涅槃残响：每局一次，死亡瞬间满血复活；timer 走完进入「崩解」阶段
+        self.second_wind_used = False
+        self.second_wind_timer = 0.0
+        self.second_wind_fade = 0.0
+        self.second_wind_total = 0.0
+        self.nirvana_just_activated = False
 
         # v2.7.0 修复：玩家必须显式初始化 team_id（合作模式全队 0）
         # 此前 Player 从未设置该属性，而队友判定用 getattr(_p,'team_id',1) 取默认 1、
@@ -618,7 +639,7 @@ class Player:
         except Exception:
             pass
 
-    def take_damage(self, damage, damage_type="melee", from_front=False, attack_x=None, attack_y=None, bypass_dodge=False, source="zombie", incoming_angle=None, resist_scale=1.0, lock_hp=None):
+    def take_damage(self, damage, damage_type="melee", from_front=False, attack_x=None, attack_y=None, bypass_dodge=False, source="zombie", incoming_angle=None, resist_scale=1.0, lock_hp=None, attacker=None, is_railgun=False):
         # 开发者模式：无敌
         if getattr(self, 'dev_god', False):
             return 0
@@ -730,6 +751,9 @@ class Player:
         # v2.2.0 优化格挡判定：盾牌几何命中优先（矩形碰撞或60°方向），再交给防爆套装结算
         # v2.9.31 格挡系统已全面删除：不再做任何盾牌几何/方向格挡判定
         blocked = False
+        # v2.10.6 能量镜面护盾：按「真实扣血」结算返还 + 护盾耐久下降。
+        # 必须在扣血**之前**取 actual_damage（下面 riot_gear 结算后的值），
+        # 但护盾本身不改变扣血结果，只做记录/反伤 —— 所以先算后记。
         actual_damage = self.riot_gear.take_damage(damage, damage_type, from_front, attack_x, attack_y, blocked=blocked)
         # v2.9.23 湮灭射线锁血制：每次命中至少扣 1 点，精确收敛到下限，
         # 不受护甲 / 格挡 / buff 把小额帧伤截成 0 的影响，且永不致死。
@@ -747,6 +771,14 @@ class Player:
         if actual_damage > 0:
             self._log_damage(actual_damage, damage_type, source, attack_x, attack_y)
         self.last_actual_damage = float(actual_damage)
+        # v2.10.6：镜面反伤 / 护盾耐久（"镜面反射"自身伤害不再参与反伤，防无限弹射）
+        if str(damage_type) != "mirror" and actual_damage > 0:
+            try:
+                self._mirror_on_damage(float(actual_damage), attacker,
+                                       bool(is_railgun), incoming_angle,
+                                       attack_x, attack_y)
+            except Exception:
+                pass
         # v2.9.9：**删除受伤后的通用无敌帧**。
         # 原逻辑"非玩家远程伤害命中后设置 0.3s 无敌"会让近战类伤害
         # （剑气/吸血斩/肘击/载具撞击/钩爪撞击）在 0.3 秒内完全无效 ——
@@ -757,6 +789,21 @@ class Player:
         trauma_add = min(0.7, actual_damage / self.max_hp * 3)
         self.trauma = min(1.0, self.trauma + trauma_add)
 
+        # v2.10.6 涅槃残响：致命伤瞬间强制满血复活（每局一次）
+        if self.hp <= 0:
+            try:
+                if self._try_nirvana_echo():
+                    pass
+            except Exception:
+                pass
+        # 神性窗口 / 崩解期内不允许被击杀（"免疫处决"的兜底：任何致死伤害都留 1 血）
+        # 崩解期也要兜住：否则最后 1.4 秒被流弹补刀会在血条降到 1 之前直接死。
+        if (getattr(self, "second_wind_timer", 0.0) > 0 or
+                getattr(self, "second_wind_fade", 0.0) > 0) and self.hp < 1:
+            self.hp = 1
+            self.alive = True
+            self.downed = False
+            self.permanently_dead = False
         if self.hp <= 0:
             self.hp = 0
             self.alive = False
@@ -764,6 +811,122 @@ class Player:
             self._damage_log_frozen = True
         # v2.9.32：返回真实扣血值，供伤害数字/统计使用（修复"数字与实际扣血不符"）
         return float(actual_damage)
+
+    # ==================== v2.10.6 能量镜面护盾 ====================
+    MIRROR_SHIELD_BASE = 160.0
+    MIRROR_SHIELD_PER_LV = 70.0
+    MIRROR_DURATION_BASE = 8.0
+    MIRROR_DURATION_PER_LV = 1.0
+    MIRROR_REFLECT_BASE = 0.18
+    MIRROR_REFLECT_PER_LV = 0.06
+    MIRROR_EXEC_NAME_LEVEL = 5
+
+    def start_mirror_shield(self, level):
+        """展开镜面护盾：等级决定护盾值/持续时间/返还比例，满级多 1 次格挡处决。"""
+        lv = max(1, min(5, int(level or 1)))
+        self.mirror_active = True
+        self.mirror_level = lv
+        self.mirror_max_hp = self.MIRROR_SHIELD_BASE + self.MIRROR_SHIELD_PER_LV * (lv - 1)
+        self.mirror_hp = self.mirror_max_hp
+        self.mirror_timer = self.MIRROR_DURATION_BASE + self.MIRROR_DURATION_PER_LV * lv
+        self.mirror_reflect = self.MIRROR_REFLECT_BASE + self.MIRROR_REFLECT_PER_LV * lv
+        if lv >= self.MIRROR_EXEC_NAME_LEVEL:
+            self.mirror_exec_block = max(self.mirror_exec_block, 1)
+        self.mirror_break_flash = 0.0
+        return True
+
+    def stop_mirror_shield(self, broken=False):
+        self.mirror_active = False
+        self.mirror_timer = 0.0
+        self.mirror_hp = 0.0
+        self.mirror_break_flash = 0.35 if broken else 0.0
+
+    def mirror_blocks_execution(self):
+        """满级镜界：消耗 1 次机会格挡伪神处决（返回 True=挡下）。"""
+        # 满级镜界本身就是常驻的镜面：即使这一秒没按技能，也保留 1 次格挡
+        if (self.mirror_active or int(getattr(self, "mirror_level", 0) or 0) >= self.MIRROR_EXEC_NAME_LEVEL) \
+                and int(self.mirror_exec_block) > 0:
+            self.mirror_exec_block -= 1
+            return True
+        return False
+
+    def _mirror_on_damage(self, amount, attacker, is_railgun, incoming_angle=None,
+                          attack_x=None, attack_y=None):
+        """受伤后结算：护盾值下降 + 生成返还事件（真正的反伤由 game 帧内消费）。"""
+        if not self.mirror_active or self.mirror_timer <= 0 or self.mirror_hp <= 0:
+            return
+        if attacker is None:
+            # 不明来源（毒圈/流血之类）：护盾照样磨损，但没法返还
+            self.mirror_hp = max(0.0, self.mirror_hp - amount)
+            if self.mirror_hp <= 0:
+                self.stop_mirror_shield(broken=True)
+            return
+        if is_railgun:
+            # 轨道炮：按入射角度原路反射（100% 伤害），走真实弹道由世界判定命中
+            _ang = incoming_angle
+            if _ang is None:
+                try:
+                    _ang = math.degrees(math.atan2(float(attacker.y) - self.y,
+                                                   float(attacker.x) - self.x))
+                except Exception:
+                    _ang = float(self.facing_angle)
+            self.mirror_pending.append({
+                "kind": "rail", "attacker": attacker, "amount": float(amount),
+                "angle": float(_ang or 0.0), "x": self.x, "y": self.y,
+                "ox": attack_x, "oy": attack_y,
+            })
+            self.mirror_reflect_total += float(amount)
+        else:
+            _out = float(amount) * float(self.mirror_reflect)
+            if _out >= 1.0:
+                self.mirror_pending.append({
+                    "kind": "reflect", "attacker": attacker, "amount": _out,
+                    "x": self.x, "y": self.y,
+                    "ox": attack_x, "oy": attack_y,
+                })
+                self.mirror_reflect_total += _out
+        # 护盾耐久：受到多少真实伤害就掉多少（"只要受到伤害，护盾值就会下降"）
+        self.mirror_hp = max(0.0, self.mirror_hp - amount)
+        if self.mirror_hp <= 0:
+            self.stop_mirror_shield(broken=True)
+
+    # ==================== v2.10.6 涅槃残响 ====================
+    NIRVANA_DURATION = 30.0
+    NIRVANA_FADE_TIME = 1.4
+
+    def nirvana_available(self):
+        try:
+            _sk = self.skill_tree.get_skill(SkillType.NIRVANA_ECHO)
+        except Exception:
+            return False
+        return bool(_sk and _sk.current_level >= 1 and not self.second_wind_used)
+
+    def _try_nirvana_echo(self):
+        """死亡瞬间：满血复活 + 30 秒神性（每局一次）。返回是否触发。"""
+        if not self.nirvana_available():
+            return False
+        if getattr(self, "downed", False) or getattr(self, "permanently_dead", False):
+            return False
+        self.second_wind_used = True
+        self.hp = float(self.max_hp)
+        self.alive = True
+        self.downed = False
+        self.permanently_dead = False
+        self.execution_locked = False
+        self.second_wind_timer = self.NIRVANA_DURATION
+        self.second_wind_fade = 0.0
+        self.second_wind_total += 1
+        self.nirvana_just_activated = True
+        try:
+            self.buff_manager.clear_debuffs()
+            from buff import BuffType as _BT
+            # 一个「涅槃」buff 承载全部词条（攻速+80%/伤害×2/移速+40%/受伤-50%），
+            # 旧写法用 HASTE(+40%)+IRON_SKIN(-30%) 拼，和技能描述对不上。
+            self.buff_manager.add_buff(_BT.NIRVANA, duration=self.NIRVANA_DURATION)
+            self.buff_manager.add_buff(_BT.INVINCIBLE, duration=1.5)
+        except Exception:
+            pass
+        return True
 
     def _log_damage(self, amount, dtype, source, attack_x, attack_y):
         """v2.8.2 死亡详情：登记一条伤害记录（环形缓冲，最多 MAX_DAMAGE_LOG 条）

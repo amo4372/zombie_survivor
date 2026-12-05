@@ -1010,6 +1010,11 @@ class NetMixin:
                 "wi": int(getattr(pl, "current_weapon_idx", 0) or 0),
                 "wa": (str(_w.current_ammo) if _w is not None else ""),
                 "wr": bool(getattr(_w, "is_reloading", False)) if _w is not None else False,
+                # v2.10.6：镜面护盾 / 涅槃残响（客户端 HUD 与主机一致）
+                "mh": round(float(getattr(pl, "mirror_hp", 0) or 0), 1),
+                "mm": round(float(getattr(pl, "mirror_max_hp", 0) or 0), 1),
+                "mt": round(float(getattr(pl, "mirror_timer", 0) or 0), 2),
+                "sw": round(float(getattr(pl, "second_wind_timer", 0) or 0), 2),
             })
         _enemies = []
         for e in self.enemies[:400]:
@@ -1241,6 +1246,16 @@ class NetMixin:
                 _thr = _me.get("thr") or {}
                 if _thr:
                     self.player.throwables = {str(k): int(v) for k, v in _thr.items()}
+            except Exception:
+                pass
+            # 镜面护盾 / 涅槃残响状态（v2.10.6）
+            try:
+                self.player.mirror_active = float(_me.get("mt", 0) or 0) > 0 and \
+                    float(_me.get("mh", 0) or 0) > 0
+                self.player.mirror_hp = float(_me.get("mh", 0) or 0)
+                self.player.mirror_max_hp = float(_me.get("mm", 0) or 0)
+                self.player.mirror_timer = float(_me.get("mt", 0) or 0)
+                self.player.second_wind_timer = float(_me.get("sw", 0) or 0)
             except Exception:
                 pass
             # 武器同步：换枪序号 + 弹匣 + 换弹状态（客户端本地不消耗弹药，

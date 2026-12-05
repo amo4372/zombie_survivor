@@ -37,6 +37,7 @@ class BuffType(Enum):
     POISON_WEAPON = "poison_weapon"   # 剧毒武器（攻击中毒）
     FIRE_WEAPON = "fire_weapon"       # 火焰武器（攻击灼烧）
     WEAKNESS = "weakness"             # 虚弱（伤害降低）
+    NIRVANA = "nirvana"               # 涅槃（v2.10.6 主动技能「涅槃残响」的 30 秒神性）
 
     # === 负面 Debuff ===
     BLEED = "bleed"                   # 流血（持续掉血）
@@ -76,6 +77,13 @@ BUFF_CONFIGS = {
         "name": "急速", "icon": "[T]", "color": YELLOW, "is_debuff": False,
         "desc": "攻击速度和换弹速度提升40%",
         "attack_speed_mult": 1.4, "reload_speed_mult": 1.4,
+    },
+    # v2.10.6 涅槃残响专用：30 秒神性（与技能描述逐条对齐，别再用 4 个普通 buff 拼）
+    BuffType.NIRVANA: {
+        "name": "涅槃", "icon": "[NIRV]", "color": (255, 226, 140), "is_debuff": False,
+        "desc": "伤害×2、攻速+80%、移速+40%、受到伤害-50%",
+        "damage_mult": 2.0, "attack_speed_mult": 1.8, "reload_speed_mult": 1.8,
+        "speed_mult": 1.4, "damage_taken_mult": 0.5,
     },
     BuffType.SHIELD: {
         "name": "护盾", "icon": "[SHLD]", "color": BLUE, "is_debuff": False,
@@ -446,6 +454,13 @@ class BuffManager:
     def clear_debuffs(self):
         """清除所有负面buff"""
         to_remove = [bt for bt, b in self.buffs.items() if b.is_debuff]
+        for bt in to_remove:
+            del self.buffs[bt]
+        return len(to_remove)
+
+    def clear_positive_buffs(self):
+        """v2.10.6：清除所有正面 buff（涅槃残响 30 秒结束后一次性清空）"""
+        to_remove = [bt for bt, b in self.buffs.items() if not b.is_debuff]
         for bt in to_remove:
             del self.buffs[bt]
         return len(to_remove)

@@ -347,7 +347,7 @@ class Vehicle:
                 try:
                     _pp.take_damage(_act, damage_type="melee",
                                     attack_x=self.x, attack_y=self.y,
-                                    source="player",
+                                    source="player", attacker=getattr(self, "owner", None),
                                     resist_scale=_vrs)
                 except Exception:
                     pass

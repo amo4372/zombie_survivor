@@ -1548,6 +1548,8 @@ class GameCore:
             return self._skill_railgun_annihilation()
         elif skill_type == SkillType.VEHICLE_SUMMON:
             return self._skill_vehicle_summon()
+        elif skill_type == SkillType.ENERGY_MIRROR:
+            return self._skill_energy_mirror()
         return False
 
     # ==================== 载具召唤（v2.2.0） ====================

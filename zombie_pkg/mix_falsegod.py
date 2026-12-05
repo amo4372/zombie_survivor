@@ -726,7 +726,8 @@ def _hit_melee(game, a, atk, players):
     for p in players:
         if _dist2(p.x, p.y, a.x, a.y) <= (_r + 12) ** 2:
             try:
-                p.take_damage(AP_MELEE_DMG, damage_type="skill")
+                p.take_damage(AP_MELEE_DMG, damage_type="skill", attacker=a,
+                              attack_x=a.x, attack_y=a.y)
                 game.floating_texts.append(_float(p.x, p.y - 44, "使徒·横扫", COL_MELEE))
             except Exception:
                 pass
@@ -746,7 +747,8 @@ def _hit_corridor(game, st, a, atk, players):
             begin_execution(game, st, p, "使徒-冲刺处决")
         else:
             try:
-                p.take_damage(AP_DASH_DMG, damage_type="skill")
+                p.take_damage(AP_DASH_DMG, damage_type="skill", attacker=a,
+                              attack_x=a.x, attack_y=a.y)
                 game.floating_texts.append(_float(p.x, p.y - 44, "使徒·冲撞", COL_DASH))
             except Exception:
                 pass
@@ -985,7 +987,11 @@ def _resolve_god_circle(game, st, c, players, apostles_alive):
         for p in players:
             if id(p) in inside:
                 try:
-                    p.take_damage(p.max_hp * 0.34, damage_type="skill")
+                    _god = st.get("god")
+                    p.take_damage(p.max_hp * 0.34, damage_type="skill",
+                                  attacker=_god,
+                                  attack_x=getattr(_god, "x", None),
+                                  attack_y=getattr(_god, "y", None))
                     game.floating_texts.append(_float(p.x, p.y - 40, "领域灼烧", COL_RED))
                 except Exception:
                     pass
@@ -1023,6 +1029,14 @@ def _update_outer_damage(game, st, players, dt):
 def begin_execution(game, st, player, reason):
     if getattr(player, 'execution_locked', False):
         return
+    # v2.10.6：涅槃残响（神性期间免疫处决）/ 满级能量镜面护盾（格挡一次处决）
+    try:
+        if game.nirvana_blocks_execution(player):
+            return
+        if game.mirror_try_block_execution(player):
+            return
+    except Exception:
+        pass
     player.execution_locked = True
     player.execution_reason = reason
     st["executions"].append({"p": player, "t": 0.0, "reason": reason})
@@ -1073,6 +1087,16 @@ def _kill_executed(game, st, p, reason):
     计时 45 秒没人救才彻底死亡）；只有真的全灭（solo / PvP 1v1 最后一人）
     才进死亡结算。
     """
+    # v2.10.6：读条期间获得免疫也要生效（否则读条最后一帧仍会被抹除）
+    try:
+        if game.nirvana_blocks_execution(p):
+            p.execution_locked = False
+            return
+        if game.mirror_try_block_execution(p):
+            p.execution_locked = False
+            return
+    except Exception:
+        pass
     _fx = {"kind": "execute_burst", "x": p.x, "y": p.y, "t": 0.0}
     try:
         p.execution_locked = False

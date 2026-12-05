@@ -560,7 +560,7 @@ class CombatMixin:
                     if abs(((_ea - angle + math.pi) % (math.pi * 2)) - math.pi) > _arc / 2:
                         continue
                     _pp.take_damage(_base, damage_type="melee", attack_x=player.x,
-                                    attack_y=player.y, source="player")
+                                    attack_y=player.y, source="player", attacker=player)
                     self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, int(_base), color=RED))
                     _hit += 1
             # 吸血斩
@@ -713,7 +713,8 @@ class CombatMixin:
                     except Exception:
                         pass
                     _pp.take_damage(_pd, damage_type='melee',
-                                    attack_x=self.player.x, attack_y=self.player.y, source='player')
+                                    attack_x=self.player.x, attack_y=self.player.y, source='player',
+                                    attacker=self.player)
                     # 吸血斩 / 生命偷取：对敌人玩家同样生效
                     try:
                         _ls = getattr(self.player, 'skill_tree', None)

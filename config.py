@@ -774,6 +774,9 @@ class SkillType(Enum):
     KILL_CD_SLASH = auto()     # 死亡咏唱 - 每击杀一个敌人，所有冷却中技能冷却缩短（高级技能）
     VEHICLE_SUMMON = auto()    # 载具召唤（v2.2.0）- 生命强化满级解锁：重卡/99A坦克/武装直升机
     SCAN = auto()              # v2.9.31 战术扫描 - 无前置主动技能：揭示周围敌情
+    # v2.10.6 新技能
+    ENERGY_MIRROR = auto()     # 能量镜面护盾 - 主动：按比例反伤 + 轨道炮按入射角反射
+    NIRVANA_ECHO = auto()      # 涅槃残响 - 被动（1 级）：死亡强制复活 30 秒
 
 
 # ==================== v2.5.7 技能冷却表（P1/P2 唯一真源） ====================
@@ -808,6 +811,7 @@ SKILL_COOLDOWNS = {
     SkillType.RAILGUN_ANNIHILATION: 35.0,
     SkillType.VEHICLE_SUMMON: 60.0,
     SkillType.SCAN: 18.0,             # v2.9.31 战术扫描
+    SkillType.ENERGY_MIRROR: 26.0,    # v2.10.6 能量镜面护盾
 }
 DEFAULT_SKILL_COOLDOWN = 10.0
 

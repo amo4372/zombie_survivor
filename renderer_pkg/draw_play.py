@@ -397,6 +397,28 @@ class PlayMixin:
                         (bx, rect.y + int(134 * scale)))
         except Exception:
             pass
+        # ===== v2.10.6 镜面护盾 / 涅槃残响 =====
+        try:
+            _my = rect.y + int(148 * scale)
+            if getattr(player, 'mirror_active', False) and getattr(player, 'mirror_hp', 0) > 0:
+                _bw2 = int(120 * scale)
+                _bh2 = max(3, int(6 * scale))
+                _by2 = _my
+                pygame.draw.rect(self.screen, (24, 34, 48), (bx, _by2, _bw2, _bh2), border_radius=2)
+                _rat = max(0.0, min(1.0, float(player.mirror_hp) / max(1.0, float(player.mirror_max_hp))))
+                pygame.draw.rect(self.screen, (120, 215, 255),
+                                 (bx, _by2, int(_bw2 * _rat), _bh2), border_radius=2)
+                self.screen.blit(g.font_small.render(
+                    "镜面 %d/%d · %.1fs" % (int(player.mirror_hp), int(player.mirror_max_hp),
+                                            float(player.mirror_timer)),
+                    True, (150, 225, 255)), (bx + _bw2 + int(6 * scale), _by2 - int(2 * scale)))
+                _my += int(12 * scale)
+            if getattr(player, 'second_wind_timer', 0) > 0:
+                self.screen.blit(g.font_small.render(
+                    "涅槃残响 %.1fs（免处决）" % float(player.second_wind_timer),
+                    True, (255, 226, 140)), (bx, _my))
+        except Exception:
+            pass
         # ===== 得分 =====
         if hasattr(player, 'score'):
             sc = g.font_small.render(f"分数 {player.score}", True, (240, 230, 150))

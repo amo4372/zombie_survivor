@@ -121,7 +121,7 @@ class TargetMixin:
                     # 玩家：带攻击来源坐标 + 不可闪避
                     _ret = t.take_damage(dmg, damage_type=dtype, from_front=False,
                                          attack_x=float(x), attack_y=float(y),
-                                         bypass_dodge=True, source="player",
+                                         bypass_dodge=True, source="player", attacker=None,
                                          resist_scale=SOURCE_RESIST_SCALE.get("skill", 0.45))
                     # v2.9.32：数字改用真实扣血值（护甲/抗性之后）
                     try:

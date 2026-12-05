@@ -412,12 +412,13 @@ class PlayingMixin:
         return [p for p in self._all_players()
                 if getattr(p, 'alive', True) and not getattr(p, 'downed', False)]
 
-    def _damage_players_near(self, x, y, radius, damage, dtype="melee", from_front=True, shake_cam=None):
+    def _damage_players_near(self, x, y, radius, damage, dtype="melee", from_front=True, shake_cam=None, attacker=None):
         """对半径内所有存活玩家造成伤害（双人双判定），shake_cam=(cam, intensity, dur) 可选震屏"""
         hit_any = False
         for p in self._alive_players():
             if math.hypot(x - p.x, y - p.y) < radius:
-                p.take_damage(damage, damage_type=dtype, from_front=from_front, attack_x=x, attack_y=y)
+                p.take_damage(damage, damage_type=dtype, from_front=from_front,
+                              attack_x=x, attack_y=y, attacker=attacker)
                 hit_any = True
         if hit_any and shake_cam:
             cam, intensity, dur = shake_cam
@@ -549,11 +550,14 @@ class PlayingMixin:
                 push_back = 15
                 enemy.x += math.cos(angle_to_enemy) * push_back
                 enemy.y += math.sin(angle_to_enemy) * push_back
-                player.take_damage(enemy.damage, "melee", True, enemy.x, enemy.y)
+                player.take_damage(enemy.damage, "melee", True, enemy.x, enemy.y,
+                                   attacker=enemy)
             else:
-                player.take_damage(enemy.damage, "melee", from_front, enemy.x, enemy.y)
+                player.take_damage(enemy.damage, "melee", from_front, enemy.x, enemy.y,
+                                   attacker=enemy)
         else:
-            player.take_damage(enemy.damage, "melee", from_front, enemy.x, enemy.y)
+            player.take_damage(enemy.damage, "melee", from_front, enemy.x, enemy.y,
+                               attacker=enemy)
         # debuff 也只在真实命中那一次按概率触发
         etype = enemy.enemy_type
         if etype == EnemyType.ZOMBIE_FAST and random.random() < 0.25:
@@ -1376,6 +1380,12 @@ class PlayingMixin:
             # 尸潮奖励：根据规模刷新对应奖励
             self._spawn_horde_rewards()
         self._was_horde = self.horde_manager.is_horde_active()
+
+        # v2.10.6：镜面护盾计时/反伤、涅槃残响 30 秒与崩解（所有玩家）
+        try:
+            self._update_mirror(dt)
+        except Exception:
+            pass
 
         # ========== 故事模式核心逻辑 ==========
         if self.config.game_mode == GameMode.STORY:
@@ -2652,7 +2662,10 @@ class PlayingMixin:
                         if _d < proj.explosion_radius:
                             _dmg = proj.damage * (1 - _d / proj.explosion_radius)
                             _pvp_d = self._pvp_dmg_to_player(_dmg, proj)
-                            _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y, bypass_dodge=True, source='player')
+                            _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
+                                                   bypass_dodge=True, source='player', attacker=proj.owner,
+                                                   is_railgun=bool(getattr(proj, 'is_rail', False)
+                                                                   or getattr(proj, 'annihilation', False)))
                             _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
                             self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
 
@@ -2679,7 +2692,10 @@ class PlayingMixin:
                         _pvp_d = self._pvp_dmg_to_player(proj.damage, proj)
                         _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
                                                bypass_dodge=True, source='player',
-                                               incoming_angle=self.incoming_angle_of(proj))
+                                               incoming_angle=self.incoming_angle_of(proj),
+                                               attacker=proj.owner,
+                                               is_railgun=bool(getattr(proj, 'is_rail', False)
+                                                               or getattr(proj, 'annihilation', False)))
                         _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
                         self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
                         # v2.9.32：命中玩家附加武器 debuff（燃烧/冻结/中毒/标记/腐蚀/流血/眩晕）
@@ -2788,6 +2804,9 @@ class PlayingMixin:
                                             attack_x=proj.x, attack_y=proj.y,
                                             bypass_dodge=True, source="player",
                                             incoming_angle=self.incoming_angle_of(proj),
+                                            attacker=proj.owner,
+                                            is_railgun=bool(getattr(proj, "is_rail", False)
+                                                            or getattr(proj, "annihilation", False)),
                                             lock_hp=(ANNIHILATION_LOCK_HP
                                                      if getattr(proj, "annihilation", False)
                                                      else None))
@@ -2859,6 +2878,7 @@ class PlayingMixin:
                                 _pvp_d = self._pvp_dmg_to_player(proj.damage, proj)
                                 _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
                                                 bypass_dodge=True, source='player',
+                                                attacker=getattr(proj, 'owner', None),
                                                 incoming_angle=self.incoming_angle_of(proj))
                                 self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _pvp_d, color=RED))
                 continue

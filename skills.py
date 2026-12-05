@@ -163,6 +163,8 @@ class SkillTree:
         self._passive_boost_remaining = 0
         # v2.9.33：单人模式「战术扫描」权重下调（多人模式维持原权重）
         self.solo_mode = True
+        # v2.10.6：技能树回指玩家，升级瞬间需要给玩家发状态（如镜界格挡次数）
+        self.owner = None
 
     def _apply_tuning(self):
         """平衡调整：被动技能最高3级；减弱技能间前置依赖"""
@@ -265,6 +267,16 @@ class SkillTree:
                   requires=[(SkillType.LIFE_STEAL, 2)]),
             Skill(SkillType.FORTRESS, "不动堡垒", "静止不动时受到伤害-30%", 3, icon_color=TEAL,
                   requires=[(SkillType.ARMOR_UP, 2)]),
+            # v2.10.6：涅槃残响（被动·唯一 1 级，无前置）
+            Skill(SkillType.NIRVANA_ECHO, "涅槃残响",
+                  "死亡瞬间强制满血复活：30 秒内免疫处决，伤害×2、攻速+80%、移速+40%、受伤-50%；结束后生命快速衰减至 1",
+                  1, icon_color=(255, 226, 140), weight=0.8,
+                  level_descriptions={
+                      1: "残响：死亡→满血复活，30 秒神性（免处决/伤害×2/攻速+80%/移速+40%/减伤50%），"
+                         "结束瞬间生命快速衰减到 1，加成全清（每局仅一次）"},
+                  max_level_bonus="每局一次：真正的死亡只有一次机会",
+                  lore="观察者档案·第 37 号：「她死过一次，又站了起来。第二次心跳的三十秒里，"
+                       "连伪神都得退半步 —— 代价是她再也数不清自己还剩几口气。」"),
             # === 近战专属技能 ===
             Skill(SkillType.MELEE_DAMAGE, "近战精通", "近战武器伤害+25%", 5, icon_color=CRIMSON,
                   level_descriptions={1: "利刃：近战伤害+25%", 2: "嗜血：近战伤害+50%",
@@ -340,6 +352,22 @@ class SkillTree:
                                       3: "扫描半径 1060，持续 9s：显示生命值",
                                       4: "扫描半径 1240，持续 10s：显示生命值百分比+类型",
                                       5: "扫描半径 1420，持续 12s：全信息（含 Boss 词条）"}),
+            # v2.10.6：能量镜面护盾（依赖魔法抗性强化）
+            Skill(SkillType.ENERGY_MIRROR, "能量镜面护盾",
+                  "展开镜面力场：受到的伤害按比例返还攻击者；轨道炮按入射角度原路反射。护盾值随受击下降，耗尽即碎",
+                  5, icon_color=(150, 225, 255),
+                  requires=[(SkillType.ARMOR_UP, 1)], is_active=True, weight=1.6,
+                  base_radius=0, radius_per_level=0,
+                  max_level_bonus="镜界·逆神之镜：额外获得 1 次「格挡伪神处决」的机会",
+                  level_descriptions={
+                      1: "镜面展开：护盾值 160，持续 9 秒，非轨道炮伤害返还 24%",
+                      2: "棱镜折射：护盾值 230，持续 10 秒，返还 30%",
+                      3: "相位镜壁：护盾值 300，持续 11 秒，返还 36%",
+                      4: "反射矩阵：护盾值 370，持续 12 秒，返还 42%",
+                      5: "镜界·逆神之镜：护盾值 440，持续 13 秒，返还 48%，并格挡一次伪神处决"},
+                  lore="把「魔法抗性」推到极限后，护甲表面会析出一层会思考的镜面。"
+                       "它不懂防御，只懂把疼痛原样寄回去 —— 寄不回去的东西（比如轨道炮），"
+                       "就顺着来路弹回去。"),
             # v2.7.0：盾牌肘击技能已从技能池移除（肘击改为防爆套装自带机制，Q/射击键触发）
             Skill(SkillType.GRAPPLE_PULL, "钩爪牵引", "发射钩爪抓取敌人/道具/地形，独立技能无需防爆套装", 5, icon_color=GREEN,
                   requires=[], is_active=True, weight=2.0,
@@ -518,6 +546,16 @@ class SkillTree:
         if skill and skill.can_upgrade(self.skills) and self.skill_points > 0:
             skill.current_level += 1
             self.skill_points -= 1
+            # v2.10.6：能量镜面护盾满级 → 隐藏形态「镜界·逆神之镜」（名字随技能卡/技能栏一起变）
+            if skill_type == SkillType.ENERGY_MIRROR and skill.current_level >= 5:
+                skill.name = "镜界·逆神之镜"
+                skill.description = "镜界展开：伤害返还 48%，并额外格挡一次伪神处决"
+                # 升级到满级的那一刻就发放格挡次数：否则「先开盾、后升满级」
+                # 的玩家会看到满级特效却挡不住处决（旧版只在施放时发）。
+                owner = getattr(self, "owner", None)
+                if owner is not None and hasattr(owner, "mirror_exec_block"):
+                    owner.mirror_exec_block = max(int(getattr(owner, "mirror_exec_block", 0) or 0), 1)
+                    owner.mirror_level = max(int(getattr(owner, "mirror_level", 0) or 0), 5)
             # 升级被动后：后续几次技能卡倾向再次出现该被动（本被动权重额外提升）
             if not skill.is_active:
                 self._last_upgraded_passive = skill_type
@@ -545,7 +583,8 @@ class SkillTree:
     # ==================== v2.9.46 技能倾向性 ====================
     SKILL_CATEGORIES = {
         "生存": {"HEALTH_UP", "ARMOR_UP", "REGENERATION", "STEEL_WILL", "FORTRESS",
-                 "MEDIC_POD", "PURIFY", "RIOT_GEAR", "VAMPIRE_AURA"},
+                 "MEDIC_POD", "PURIFY", "RIOT_GEAR", "VAMPIRE_AURA",
+                 "ENERGY_MIRROR", "NIRVANA_ECHO"},
         "火力": {"DAMAGE_UP", "CRIT_CHANCE", "CRIT_DAMAGE", "FIRE_RATE_UP", "RELOAD_SPEED",
                  "OVERLOAD", "BERSERK", "GRENADE", "AIRSTRIKE", "CHAIN_LIGHTNING",
                  "PHANTOM_STRIKE", "ICE_NOVA", "BLACK_HOLE", "FLAME_ENCHANT",
