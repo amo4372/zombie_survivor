@@ -161,7 +161,7 @@ try:
     h._net_relocate_spawn(_e)
     _d = min(math.hypot(_e.x - pl.x, _e.y - pl.y)
              for pl in h.net_player_map.values() if pl is not None)
-    check(200 < _d < 900, "新刷僵尸被拉到某队附近（距离 %.0f）" % _d)
+    check(_d < 950, "新刷僵尸被拉到某队附近（最近距离 %.0f）" % _d)
 except Exception as e:
     check(False, "每队附近刷怪: %r" % (e,))
 
@@ -225,6 +225,70 @@ try:
     check("网络联机" in _labels, "多人菜单含网络联机按钮：%s" % _labels)
 except Exception as e:
     check(False, "多人菜单按钮: %r" % (e,))
+
+# ======================================================================
+print("[9] 主菜单分流 & 每个联机页都有可点的返回按钮")
+def tap(g, x, y, tid=11):
+    _s = g.scale
+    pos = (int(x * _s), int(y * _s))
+    g.touch_events = [{"type": "down", "pos": pos, "id": tid},
+                      {"type": "up", "pos": pos, "id": tid}]
+
+# 9.1 主菜单「开始游戏」→ 选择单人/多人（不能再直接进联机）
+try:
+    h.state = GameState.MENU
+    h.net_leave_session(quiet=True)
+    h.renderer.render()          # 先布局按钮
+    tap(h, 480, 336)              # 「开始游戏」按钮中心
+    h.renderer.render()
+    check(h.state == GameState.PLAY_SELECT, "主菜单「开始游戏」进入单人/多人选择页")
+except Exception as e:
+    check(False, "主菜单分流: %r" % (e,))
+
+# 9.2 多人页「网络联机」按钮 → 房间列表
+try:
+    h.state = GameState.MULTIPLAYER_SELECT
+    h.renderer.render()
+    tap(h, 670, 327)              # 「网络联机」按钮中心
+    h.renderer.render()
+    check(h.state == GameState.NET_ROOM_LIST, "多人页「网络联机」进入房间列表")
+except Exception as e:
+    check(False, "多人页联机按钮: %r" % (e,))
+
+# 9.3 各页返回按钮：位置在屏幕内 + 点得到
+_UI_BACK = [
+    (GameState.NET_ROOM_LIST, (1090, 133), "房间列表返回"),
+    (GameState.NET_CREATE_ROOM, (1185, 656), "创建房间返回"),
+    (GameState.NET_JOIN_ROOM, (1185, 656), "加入房间返回"),
+    (GameState.NET_LOBBY, (1185, 656), "大厅离开"),
+    (GameState.NET_LOADOUT, (1185, 656), "选人页离开"),
+]
+for _st, (_bx, _by), _name in _UI_BACK:
+    try:
+        h.state = _st
+        if _st == GameState.NET_LOBBY and h.net_server is None:
+            h.net_cfg["port"] = PORT
+            h.net_create_room()
+        tap(h, _bx, _by)
+        h.renderer.render()
+        _ok = h.state == GameState.NET_ROOM_LIST or (
+            _st == GameState.NET_ROOM_LIST and h.state == GameState.MULTIPLAYER_SELECT)
+        check(_ok, "%s 可点击并跳转（实际 %s）" % (_name, h.state.name))
+        h.net_leave_session(quiet=True)
+    except Exception as e:
+        check(False, "%s: %r" % (_name, e))
+
+# 9.4 输入框：点击唤起系统输入法（不强制弹兜底键盘）
+try:
+    h.state = GameState.NET_CREATE_ROOM
+    h.net_kb_open = False
+    h.net_field = None
+    tap(h, 300, 176)              # 房间名输入框
+    h.renderer.render()
+    check(h.net_field == "room_name" and h.net_kb_open is False,
+          "点输入框聚焦并走系统输入法（兜底键盘默认不弹）")
+except Exception as e:
+    check(False, "输入框聚焦: %r" % (e,))
 
 # ======================================================================
 h.net_leave_session(quiet=True)

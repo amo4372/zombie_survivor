@@ -87,9 +87,8 @@ class UiMixin:
                     if self.game.has_saved_game():
                         self.game.load_game_state()
                 elif i == 1:
+                    # 开始游戏 → 单人/多人 分流（v2.10.1 修：上一版误接成网络联机）
                     self.game.net_leave_session(quiet=True)
-                    self.game.state = GameState.NET_ROOM_LIST
-                elif i == 2:
                     self.game.state = GameState.PLAY_SELECT
                 elif i == 2:
                     self.game.state = GameState.STORY_ARCHIVE
