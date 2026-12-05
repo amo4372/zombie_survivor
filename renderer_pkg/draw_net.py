@@ -449,28 +449,41 @@ class NetUiMixin:
         g = self.game
         self.net_text_pump()
         self._npage("创建房间", "房主跑主机；改端口可以同一台设备开多个房间")
-        _y = 142
+        _y = 132
         self._nfield(40, _y, 520, "房间名（会显示在局域网列表）", "room_name", "我的房间")
-        self._nfield(40, _y + 78, 240, "监听端口", "port", "47778")
-        self._nfield(320, _y + 78, 520, "房间密码（可留空）", "password", "可留空", secret=True)
-        self._nfield(40, _y + 156, 520, "你的名字", "player_name", "房主")
-        self._nfield(40, _y + 234, 240, "最大人数", "max_players", "8")
-        self._ntext("队伍数（N 队，每队可多名玩家）", 40, _y + 300, (140, 152, 170))
-        if self._nbtn(40, _y + 322, 56, 46, "-", "cr_tm"):
-            g.net_cfg["teams"] = max(1, int(g.net_cfg.get("teams", 2)) - 1)
-        self._ntext("%d 队" % int(g.net_cfg.get("teams", 2)), 108, _y + 334, WHITE, big=True)
-        if self._nbtn(200, _y + 322, 56, 46, "+", "cr_tp"):
-            g.net_cfg["teams"] = min(4, int(g.net_cfg.get("teams", 2)) + 1)
-        self._ntext("地图", 40, _y + 370, (140, 152, 170))
+        self._nfield(40, _y + 72, 240, "监听端口", "port", "47778")
+        self._nfield(320, _y + 72, 520, "房间密码（可留空）", "password", "可留空", secret=True)
+        self._nfield(40, _y + 144, 520, "你的名字", "player_name", "房主")
+        self._nfield(40, _y + 216, 240, "最大人数", "max_players", "8")
+        _teams = int(g.net_cfg.get("teams", 2) or 2)
+        self._ntext("队伍数", 320, _y + 222, (140, 152, 170))
+        if self._nbtn(400, _y + 214, 50, 42, "-", "cr_tm"):
+            g.net_cfg["teams"] = max(1, _teams - 1)
+        self._ntext("%d 队" % _teams, 462, _y + 224, WHITE, big=True)
+        if self._nbtn(520, _y + 214, 50, 42, "+", "cr_tp"):
+            g.net_cfg["teams"] = min(4, _teams + 1)
+        # v2.10.5：房间可以选模式（故事 / 无尽 / 限时）
+        self._ntext("模式", 40, _y + 276, (140, 152, 170))
+        try:
+            from zombie_pkg.mix_net import NET_MODES as _MODES
+        except Exception:
+            _MODES = [("timed", "限时"), ("endless", "无尽"), ("story", "故事")]
+        _cur_mode = str(g.net_cfg.get("mode", "timed") or "timed")
+        for i, (mkey, mlabel) in enumerate(_MODES):
+            _sel = (mkey == _cur_mode)
+            if self._nbtn(40 + i * 132, _y + 298, 120, 44, mlabel, "cr_mode_%s" % mkey,
+                          color=(36, 96, 150) if _sel else NET_PANEL2, big=False):
+                g.net_cfg["mode"] = mkey
+        self._ntext("地图", 40, _y + 350, (140, 152, 170))
         _map_names = ["学校", "街道", "市中心", "郊区", "核电站"]
         _mi = int(g.net_cfg.get("map", 0) or 0) % len(_map_names)
         for i, nm in enumerate(_map_names):
             _sel = (i == _mi)
-            if self._nbtn(40 + i * 104, _y + 400, 96, 46, nm, "cr_map_%d" % i,
+            if self._nbtn(40 + i * 104, _y + 372, 96, 44, nm, "cr_map_%d" % i,
                           color=(36, 96, 150) if _sel else NET_PANEL2, big=False):
                 g.net_cfg["map"] = i
-        self._ntext("提示：单人也能开房自己玩；密码留空就是公开房间", 40, DH - 112,
-                    (130, 200, 170))
+        self._ntext("提示：单人也能开房自己玩；模式决定本局规则（故事=章节推进 / 无尽=打得越久越好 / 限时=倒计时抢分）",
+                    40, _y + 424, (130, 200, 170), big=False)
         if self._nbtn(40, DH - 92, 240, 56, "创建并进入大厅", "cr_ok", color=(36, 116, 160)):
             self._net_blur()
             g.state = GameState.NET_LOBBY
@@ -565,7 +578,22 @@ class NetUiMixin:
         self._net_chat_panel(664, 108, 588, 400)
         _wn = g.net_cfg.get("weapon") or "步枪"
         _cn = g.net_cfg.get("character") or "幸存者"
-        self._ntext("配装：%s / %s" % (_wn, _cn), 30, 524, (160, 200, 220))
+        self._ntext("配装：%s / %s" % (_wn, _cn), 30, 556, (160, 200, 220))
+        # v2.10.5：大厅把本局模式显示出来（房主可点着切换）
+        try:
+            from zombie_pkg.mix_net import NET_MODES as _MODES
+            _mlabel = dict(_MODES)
+        except Exception:
+            _mlabel = {"timed": "限时", "endless": "无尽", "story": "故事"}
+        _mode_now = str(g.net_cfg.get("mode", "timed") or "timed")
+        if g.net_role == "host":
+            if self._nbtn(240, 470, 190, 44, "模式：%s" % _mlabel.get(_mode_now, _mode_now),
+                          "lb_mode", big=False):
+                _keys = ["timed", "endless", "story"]
+                _next = _keys[(_keys.index(_mode_now) + 1) % len(_keys)] if _mode_now in _keys else "timed"
+                g.net_host_set_mode(_next)
+        else:
+            self._ntext("模式：%s" % _mlabel.get(_mode_now, _mode_now), 240, 482, (210, 190, 150))
         # v2.10.3：把主机选定的地图明示出来（之前只写进协议，界面上看不到，
         # 玩家选完地图毫无反馈，也分不清到底有没有生效）
         try:
@@ -577,7 +605,7 @@ class NetUiMixin:
         except Exception:
             _mname = ""
         if _mname:
-            self._ntext("地图：%s" % _mname, 30, 500, (210, 190, 150))
+            self._ntext("地图：%s" % _mname, 30, 528, (210, 190, 150))
         if g.net_role == "host":
             if self._nbtn(DW - 420, DH - 92, 220, 56, "开始游戏", "lb_start",
                           color=(36, 130, 90)):

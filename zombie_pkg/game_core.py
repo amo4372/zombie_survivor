@@ -2338,6 +2338,12 @@ class GameCore:
                               GameState.NET_ROOM_LIST, GameState.NET_CREATE_ROOM,
                               GameState.NET_JOIN_ROOM):
                 self.net_poll(dt)
+            # v2.10.5：结算页也要继续收网络消息/走"回房间"倒计时，
+            # 否则对局一结束主机就不再 poll，6 秒后自动回大厅永远不会发生。
+            elif getattr(self, "net_role", None) in ("host", "client") and \
+                    self.state in (GameState.GAME_OVER, GameState.VICTORY):
+                self.net_poll(dt)
+                self._net_after_update(dt)
         except Exception:
             pass
         if self.state == GameState.PLAYING:
@@ -2448,7 +2454,11 @@ class GameCore:
 
         # 双人救援：每帧结算倒地/救援（全倒地时在此结束游戏）
         # v2.8.1：与 mix_playing 保持一致——先给死亡反应时间，不立刻结算
-        if self.is_multiplayer_active() and self._update_rescue(dt):
+        if getattr(self, "net_role", None) == "client":
+            # v2.10.5：救援/阵营胜负/计时结算全部由主机权威判定，
+            # 客户端本地再算一次只会和主机分叉（自己先弹结算页）。
+            pass
+        elif self.is_multiplayer_active() and self._update_rescue(dt):
             self._begin_death_reaction()
         else:
             # v2.4.0 阵营胜负判定：只剩一阵营/计时耗尽 → 阵营胜利结算

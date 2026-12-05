@@ -109,12 +109,20 @@ class GameClient:
         return ok
 
     def send_input(self, mx, my, aim, shoot, sprint=False, skill=None,
-                   skill_angle=0.0, skill_ratio=1.0):
+                   skill_angle=0.0, skill_ratio=1.0,
+                   throw=False, throw_angle=0.0, throw_ratio=1.0,
+                   throw_type=None, weapon_index=0):
+        """v2.10.5：新增投掷指令；skill/throw 为「一次性事件」，发完即空。"""
         return self.send({"cmd": "input", "mx": round(float(mx), 3),
                           "my": round(float(my), 3), "aim": round(float(aim), 1),
                           "shoot": bool(shoot), "sprint": bool(sprint),
                           "skill": skill, "skill_angle": round(float(skill_angle), 1),
-                          "skill_ratio": round(float(skill_ratio), 2)})
+                          "skill_ratio": round(float(skill_ratio), 2),
+                          "throw": bool(throw),
+                          "throw_angle": round(float(throw_angle), 1),
+                          "throw_ratio": round(float(throw_ratio), 2),
+                          "throw_type": throw_type,
+                          "wi": int(weapon_index or 0)})
 
     def poll(self):
         out = []

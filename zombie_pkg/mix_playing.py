@@ -218,6 +218,10 @@ class PlayingMixin:
                     continue
                 if getattr(_p, 'alive', True) and not getattr(_p, 'downed', False):
                     return True
+                # v2.10.5：倒地 ≠ 出局。只要队友还能过来救（没到永久死亡），
+                # 本局就必须继续，不能因为 "downed=True" 直接判团灭。
+                if getattr(_p, 'downed', False) and self.is_multiplayer_active():
+                    return True
             return False
         except Exception:
             return False
@@ -270,7 +274,10 @@ class PlayingMixin:
                      and getattr(m, 'alive', True) and not getattr(m, 'downed', False)]
             mate = min(_same, key=lambda m: math.hypot(m.x - p.x, m.y - p.y)) if _same else None
             rescued = False
-            if self.multiplayer_mode == "same_screen" or getattr(p, 'is_bot', False) or (mate is not None and getattr(mate, 'is_bot', False)):
+            # v2.10.5：联机（"net"）与同屏一样支持"靠近队友按住救起"；
+            # 旧版联机走 else 分支 —— 8 秒后自动复活，队友根本救不了，
+            # 而 8 秒内又因为 alive=False 被判定团灭。
+            if self.multiplayer_mode in ("same_screen", "net") or getattr(p, 'is_bot', False) or (mate is not None and getattr(mate, 'is_bot', False)):
                 _cd_ok = (_now - getattr(p, 'last_rescue_time', -999.0)) >= self.RESCUE_COOLDOWN
                 near = (mate is not None and
                         math.hypot(mate.x - p.x, mate.y - p.y) < 120)
@@ -1057,6 +1064,12 @@ class PlayingMixin:
             self.skill_caster.set_max_distance(self._get_skill_max_distance(self.selected_skill))
             # 保存释放前的瞄准状态（handle_touch会在up时重置is_aiming）
             cast_result = self.skill_caster.handle_touch(_tev, self.scale)
+            # v2.10.5：联机客户端不本地施法 —— 只把这次释放排进网络队列，
+            # 由主机用 acting_as(该玩家) 执行（否则客户端特效自嗨、伤害不结算）。
+            if cast_result and getattr(self, "net_role", None) == "client":
+                self._net_queue_skill(self.skill_caster.angle,
+                                      getattr(self.skill_caster, "distance_ratio", 1.0))
+                cast_result = False
             # v2.9.46：制导导弹落点 = 摇杆拖拽方向 × 拖拽程度（不再读手指绝对坐标）
             # direct_target 置空即可让 _use_skill_aimed 走 angle + distance_ratio 分支。
             try:
@@ -1120,6 +1133,10 @@ class PlayingMixin:
             self.throwable_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
             self.throwable_caster.set_max_distance(self.throwable_max_dist)
             throw_result = self.throwable_caster.handle_touch(_tev, self.scale)
+            if throw_result and getattr(self, "net_role", None) == "client":
+                self._net_queue_throw(self.throwable_caster.angle,
+                                      getattr(self.throwable_caster, "distance_ratio", 1.0))
+                throw_result = False
             if throw_result:
                 if self.throwable_caster.was_aiming_on_release:
                     self._throw_grenade_aimed(self.throwable_caster.angle, self.throwable_caster.distance_ratio)
@@ -1151,6 +1168,18 @@ class PlayingMixin:
         if move_len > 1:
             move_x /= move_len
             move_y /= move_len
+
+        # v2.10.5：联机客户端把「本帧真实输入」交给网络层。
+        # 输入解析只此一份，网络层不再自己读键鼠/触控，避免两套解析不一致。
+        _net_client = (getattr(self, "net_role", None) == "client")
+        if _net_client:
+            try:
+                self.net_ax = float(move_x)
+                self.net_ay = float(move_y)
+                self.net_aim = float(math.degrees(mouse_angle) % 360.0)
+                self.net_sprint = bool(sprinting)
+            except Exception:
+                pass
 
         # 盾牌冲撞中：锁定玩家移动方向
         if self.player.riot_gear.charge_active:
@@ -1363,9 +1392,23 @@ class PlayingMixin:
         # 结果：两人同时连升多级时，没被选中的一方既不弹卡也不渲染，
         # 只能干等对方把所有级选完（甚至永远等不到）。
         _mp = self.is_multiplayer_active() and self.multiplayer_mode == "same_screen"
+        # v2.10.5：联机不做「全局选卡」——旧版会把整个 update 卡在 SKILL_SELECT，
+        # 主机不跑世界、也不发快照，客户端跟着一起罚站（表现为"突然全场不动"）。
+        # 联机改为自动强化：按「升级超时自动选择」的同一套规则取第一张。
+        if getattr(self, "net_role", None) == "client":
+            _mp = None
         if self.state != GameState.SKILL_SELECT:
             for _pl, _tag in ((self.player, "P1"), (self.player2, "P2")):
                 if not _pl or not _pl.pending_level_up:
+                    continue
+                if _pl.skill_cards and self.net_role == "host":
+                    try:
+                        self.floating_texts.append(FloatingText(
+                            _pl.x, _pl.y - 52, "%s 升级：自动强化" % _tag,
+                            color=(220, 210, 120), lifetime=1.6))
+                    except Exception:
+                        pass
+                    self._apply_skill_card(_pl.skill_cards[0], player=_pl, tag=_tag)
                     continue
                 if _mp and getattr(_pl, 'upgrade_paused', False):
                     continue
@@ -1444,6 +1487,15 @@ class PlayingMixin:
                     auto_shoot = bool(mouse_left and self.player.can_act())
             else:
                 auto_shoot = self.aim_button.is_shooting
+
+        # v2.10.5：客户端本地子弹活不过一帧（net_client_frame 每帧清空 projectiles），
+        # 所以客户端「不本地开枪」，只把 shoot 交给主机，伤害与弹道由主机快照回传。
+        if getattr(self, "net_role", None) == "client":
+            try:
+                self.net_shoot = bool(auto_shoot)
+            except Exception:
+                pass
+            auto_shoot = False
 
         # ========== v2.5.6 蓄力预瞄武器（AWM / 轨道炮）============
         # 规则：按住开火键 = 蓄力（显示弹道预瞄线，角度随摇杆/鼠标实时更新），松开 = 开火一次。
@@ -3183,7 +3235,12 @@ class PlayingMixin:
                 except Exception:
                     pass
 
-        if self.is_multiplayer_active():
+        if getattr(self, "net_role", None) == "client":
+            # v2.10.5：客户端不跑救援/死亡判定。倒地、永久死亡、团灭全部由主机
+            # 判定并经快照/结算消息下发；旧版客户端 hp 一旦为 0 会自己进死亡反应，
+            # 从此不再收网络包 —— 表现为"队友倒了我也跟着卡死"。
+            pass
+        elif self.is_multiplayer_active():
             # 同屏多人：救援系统——全部倒地才游戏结束
             # v2.8.0：不再立刻结算，先进死亡反应时间（慢放+镜头），给玩家反应余地
             # v2.8.8：合作模式下若仍有队友存活，则**不结算**，转为观战
@@ -3203,9 +3260,13 @@ class PlayingMixin:
                 except Exception:
                     pass
         elif self.player.hp <= 0:
-            self._begin_death_reaction()
+            if getattr(self, "net_role", None) != "client":
+                self._begin_death_reaction()
         # v2.2.0 争分夺秒：倒计时耗尽 → 挑战结算（非死亡）
-        if self.config.game_mode == GameMode.TIMED and self.state == GameState.PLAYING:
+        # v2.10.5：客户端不本地判定，否则它自己跑够 60s 就弹结算，
+        # 主机却还在打（两边状态分叉）。
+        if self.config.game_mode == GameMode.TIMED and self.state == GameState.PLAYING \
+                and getattr(self, "net_role", None) != "client":
             try:
                 if self.horde_manager.is_timed_over():
                     self._settle_race_auto()
@@ -3296,6 +3357,11 @@ class PlayingMixin:
             return None
         _alive_teams = set()
         for _pp in _players:
+            if getattr(_pp, 'permanently_dead', False):
+                continue
+            # v2.10.5：只有"还有站着的活人"才算阵营在局内。
+            # 倒地的人能不能续命取决于有没有活着的队友（有队友 → 队友 alive
+            # 已经让该阵营留在局内，能被救）；1v1 单人倒地没人能救 → 立即出局。
             if getattr(_pp, 'alive', False) and not getattr(_pp, 'downed', False):
                 _alive_teams.add(getattr(_pp, 'team_id', 0))
         if self.config.game_mode == GameMode.TIMED:

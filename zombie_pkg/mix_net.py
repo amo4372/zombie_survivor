@@ -13,7 +13,7 @@ import math
 import random
 import time
 
-from config import GameState, SkillType, MapType
+from config import GameState, GameMode, SkillType, MapType
 from net import (GameServer, GameClient, RoomAnnouncer, RoomBrowser,
                  DEFAULT_TCP_PORT)
 from net.protocol import local_ip
@@ -28,6 +28,9 @@ NET_DEFAULT_WEAPONS = ["手枪", "突击步枪", "霰弹枪", "狙击枪", "轻�
 # 这三个 key（真实为 医护兵/突击手/铁壁/疾行者/死神），选人页兜底写进去
 # 时 apply_character 直接拿不到配置 → 角色永远等于没选。
 NET_DEFAULT_CHARS = ["幸存者", "医护兵", "突击手", "疾行者", "铁壁"]
+
+# v2.10.5：房间可选的三种对局模式（键 = 网络协议里的 mode 字符串）
+NET_MODES = [("timed", "限时"), ("endless", "无尽"), ("story", "故事")]
 
 
 class _NetProj:
@@ -101,8 +104,10 @@ class _NetGhost:
 
 
 class NetMixin:
-    NET_TICK_HZ = 12.0
-    NET_INPUT_HZ = 20.0
+    # v2.10.5：12Hz 的快照让子弹/人物抖动明显（玩家以为"卡住不动"），
+    # 提到 20Hz 后客户端外插+插值基本顺滑；输入 30Hz 让开火/转向更跟手。
+    NET_TICK_HZ = 20.0
+    NET_INPUT_HZ = 30.0
 
     # ==================================================================
     # 状态初始化
@@ -162,6 +167,21 @@ class NetMixin:
         self.net_force_map = None
         self._net_spawn_scaled = False
         self.net_client_ready = False
+        # v2.10.5：客户端输入状态（由 _update_playing 每帧写入，避免两套解析）
+        self.net_ax = 0.0
+        self.net_ay = 0.0
+        self.net_aim = 0.0
+        self.net_shoot = False
+        self.net_sprint = False
+        self.net_cmd_skill = None       # (SkillType 名, 角度, 力度)
+        self.net_cmd_throw = None       # (投掷物枚举名, 角度, 力度, 类型)
+        self.net_result_timer = 0.0     # 结算页停留计时（到点自动回房间）
+        self.net_match_over = False
+        self.net_last_result = {}
+        # v2.10.5：队友技能事件（客户端用它显示"谁放了什么"）
+        self.net_fx = []
+        self._net_fx_seq = 0
+        self._net_fx_seen = set()
 
     # ==================================================================
     # 通用：提示 / 聊天
@@ -222,6 +242,21 @@ class NetMixin:
             for p in self.net_server.players.values():
                 p["team"] = int(p.get("team", 0)) % n
             self.net_server.broadcast_lobby()
+            self.net_lobby = self.net_server.lobby_payload()
+
+    def net_host_set_mode(self, mode):
+        """v2.10.5：房主在大厅切换本局模式（故事/无尽/限时）。"""
+        self._net_ensure()
+        mode = str(mode or "timed")
+        if mode not in dict(NET_MODES):
+            return
+        self.net_cfg["mode"] = mode
+        if self.net_server is not None:
+            self.net_server.mode = mode
+            try:
+                self.net_server.broadcast_lobby()
+            except Exception:
+                pass
             self.net_lobby = self.net_server.lobby_payload()
 
     def net_host_start(self):
@@ -443,6 +478,11 @@ class NetMixin:
             mt = msg.get("type")
             if mt == "lobby":
                 self.net_lobby = msg
+                try:
+                    self.net_cfg["mode"] = str((msg.get("room") or {}).get("mode")
+                                               or self.net_cfg.get("mode") or "timed")
+                except Exception:
+                    pass
             elif mt == "chat":
                 self.net_chat_append(msg.get("name"), msg.get("text"))
             elif mt == "select_start":
@@ -456,7 +496,20 @@ class NetMixin:
             elif mt == "match_start":
                 self._net_client_start_match(msg)
             elif mt == "match_end":
-                self.net_toast("对局结束：%s" % (msg.get("result") or {}).get("title", ""), 4)
+                _res = msg.get("result") or {}
+                self.net_last_result = dict(_res)
+                self.net_match_over = True
+                self.net_toast("对局结束：%s" % _res.get("title", ""), 5)
+            elif mt == "to_lobby":
+                # 主机已重置房间：客户端一起回大厅（否则卡在结算画面）
+                self.net_match_over = False
+                self.net_ghosts = {}
+                self.net_mirror = {}
+                self.net_snap = {}
+                self.projectiles = []
+                self.enemies = []
+                self.state = GameState.NET_LOBBY
+                self.net_toast("已回到房间", 3)
             elif mt == "error":
                 self.net_error = str(msg.get("text", "网络错误"))
                 self.net_toast(self.net_error, 4)
@@ -594,25 +647,76 @@ class NetMixin:
             except Exception:
                 pass
 
+    def _net_mode_to_gamemode(self, mode):
+        """房间模式字符串 → GameMode。未知值一律按限时处理（保守）。"""
+        from config import GameMode as _GM
+        m = str(mode or "timed").strip().lower()
+        if m in ("endless", "endless_mode", "无尽"):
+            return _GM.ENDLESS
+        if m in ("story", "story_mode", "故事"):
+            return _GM.STORY
+        return _GM.TIMED
+
+    def _net_apply_room_mode(self, mode, map_idx):
+        """双端统一：按房间模式设置 GameMode / 地图 / 故事起点。"""
+        self.net_cfg["mode"] = str(mode or "timed")
+        try:
+            self.config.game_mode = self._net_mode_to_gamemode(self.net_cfg["mode"])
+        except Exception:
+            pass
+        self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1,
+                                          max(0, int(map_idx or 0)))]
+        if self.config.game_mode == GameMode.STORY:
+            # 故事模式：用房间选的地图当本章起点（否则会退回"第一张未通关地图"，
+            # 房主选的地图看起来又没生效）
+            try:
+                self.selected_map_for_story = self.net_force_map
+            except Exception:
+                pass
+
+    def net_return_to_lobby(self):
+        """对局结束 → 回到房间大厅（双端）。
+
+        v2.10.5：旧版结算后双方都停在结算页，只能退房重开；
+        现在主机结算 6 秒后（或按任意键）自动回大厅，并广播 to_lobby 让客户端一起回。
+        """
+        self._net_ensure()
+        if self.net_role == "host" and self.net_server is not None:
+            try:
+                self.net_server.return_to_lobby()
+            except Exception:
+                pass
+        self.net_match_over = False
+        self.net_result_timer = 0.0
+        self.net_player_map = {}
+        self.net_ghosts = {}
+        self.net_mirror = {}
+        self.net_snap = {}
+        self._net_spawn_scaled = False
+        self._net_known_enemies = set()
+        self.net_last_snap_t = 0.0
+        self.net_selected = False
+        try:
+            self.human_player_count = 1
+        except Exception:
+            pass
+        if self.net_role in ("host", "client"):
+            self.state = GameState.NET_LOBBY
+
     def _net_host_start_match(self, match):
         self._net_ensure()
         self.multiplayer_mode = "net"
         players = match.get("players") or []
         self.net_cfg["teams"] = int(match.get("teams", 2) or 2)
         self.net_cfg["map"] = int(match.get("map", 0) or 0)
-        self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1, max(0, int(match.get("map", 0) or 0)))]
         self.config.pvp_enabled = self.net_cfg["teams"] > 1
         # v2.10.3：先清掉单机装备页的角色，避免联机角色与单机角色叠加两次加成
         self.selected_character = None
         self.human_player_count = max(1, len(players))
         self.net_team_count = self.net_cfg["teams"]
-        # v2.10.3：联机统一按限时对局跑（否则上一局是剧情/无尽快照会串规则）
-        try:
-            from config import GameMode as _GM
-            self.config.game_mode = _GM.TIMED
-        except Exception:
-            pass
-        # 地图在 start_game 里被强制使用（避免两端地图不一致）
+        # v2.10.5：按房间选定的模式开赛（故事/无尽/限时），不再硬设限时；
+        # 地图在 start_game 里被强制使用（避免两端地图不一致）。
+        self._net_apply_room_mode(match.get("mode", "timed"), self.net_cfg["map"])
         self.start_game()
         self.state = GameState.PLAYING
         self.net_player_map = {0: self.player}
@@ -685,7 +789,7 @@ class NetMixin:
             if not inp:
                 continue
             try:
-                self._net_apply_remote_input(pl, inp, dt)
+                self._net_apply_remote_input(pl, inp, dt, pid)
             except Exception:
                 pass
         # 新刷出来的僵尸：往「随机队伍」附近挪，保证每队都有压力
@@ -723,7 +827,7 @@ class NetMixin:
         except Exception:
             pass
 
-    def _net_apply_remote_input(self, pl, inp, dt):
+    def _net_apply_remote_input(self, pl, inp, dt, pid=None):
         aim = math.radians(float(inp.get("aim", 0) or 0))
         mx = float(inp.get("mx", 0) or 0)
         my = float(inp.get("my", 0) or 0)
@@ -737,6 +841,14 @@ class NetMixin:
                 pl.x, pl.y = self.world.clamp_position(pl.x, pl.y, pl.size)
             except Exception:
                 pass
+        # 换枪：客户端按 1~5/E 切枪也要在主机生效，否则打出的还是旧枪
+        try:
+            _wi = int(inp.get("wi", getattr(pl, "current_weapon_idx", 0)) or 0)
+            if _wi != int(getattr(pl, "current_weapon_idx", 0) or 0) and \
+                    0 <= _wi < len(getattr(pl, "weapons", []) or []):
+                pl.current_weapon_idx = _wi
+        except Exception:
+            pass
         if inp.get("shoot"):
             self._net_player_fire(pl, aim)
         _skill = inp.get("skill")
@@ -744,6 +856,48 @@ class NetMixin:
             self._net_player_cast(pl, _skill,
                                   math.radians(float(inp.get("skill_angle", 0) or 0)),
                                   float(inp.get("skill_ratio", 1) or 1))
+            self._net_consume(pid, "skill")
+        if inp.get("throw"):
+            self._net_player_throw(pl, inp.get("throw_type"),
+                                   math.radians(float(inp.get("throw_angle", 0) or 0)),
+                                   float(inp.get("throw_ratio", 1) or 1))
+            self._net_consume(pid, "throw", "throw_type")
+
+    def _net_consume(self, pid, *keys):
+        if pid is None or self.net_server is None:
+            return
+        try:
+            self.net_server.consume_input(int(pid), *keys)
+        except Exception:
+            pass
+
+    def _net_player_throw(self, pl, throw_type, angle, ratio):
+        """远端玩家投掷：复用单机投掷逻辑（作用于该玩家自己的库存）。
+
+        v2.10.5：之前客户端按 Q 只在本地爆炸，主机完全不知道，
+        队友屏幕上看不到手雷、僵尸也不掉血。
+        """
+        try:
+            if pl is None or not pl.can_act():
+                return
+            _types = list(getattr(self, "throwable_types", []) or [])
+            _t = str(throw_type) if throw_type else None
+            if _t and _t not in _types:
+                _t = None
+            _old_sel = getattr(self, "selected_throwable", None)
+            if _t:
+                self.selected_throwable = _t
+            try:
+                with self.acting_as(pl):
+                    try:
+                        self._ensure_throwable_stock(pl)
+                    except Exception:
+                        pass
+                    self._throw_grenade_aimed(angle, ratio)
+            finally:
+                self.selected_throwable = _old_sel
+        except Exception:
+            pass
 
     def _net_player_fire(self, pl, angle):
         try:
@@ -784,21 +938,43 @@ class NetMixin:
                     ok = bool(self._execute_skill(skill_type))
             if ok:
                 pl.active_skills[skill_type] = cd
+                # 让队友屏幕上也看得到这次施法（否则"技能同步"永远只在主机可见）
+                self.net_fx.append({
+                    "id": self._net_fx_seq,
+                    "x": round(float(getattr(pl, "x", 0.0)), 1),
+                    "y": round(float(getattr(pl, "y", 0.0)), 1),
+                    "n": str(getattr(skill_type, "name", "技能")),
+                    "w": str(getattr(pl, "player_name", "")),
+                    "t": time.time(),
+                })
+                self._net_fx_seq += 1
+                self.net_fx = self.net_fx[-12:]
         except Exception:
             pass
 
+    NET_RESULT_HOLD = 6.0
+
     def _net_after_update(self, dt):
-        """对局结束后把结果广播给客户端（主机权威）。"""
-        if self.net_role == "host" and self.net_server is not None:
-            if self.state in (GameState.GAME_OVER, GameState.VICTORY) and \
-                    self.net_server.state == "playing":
+        """对局结束后把结果广播给客户端，并在结算页停留后自动回房间。"""
+        if self.net_role != "host" or self.net_server is None:
+            return
+        if self.state in (GameState.GAME_OVER, GameState.VICTORY):
+            if self.net_server.state == "playing":
+                self.net_match_over = True
+                self.net_result_timer = float(self.NET_RESULT_HOLD)
+                self.net_last_result = {
+                    "title": str(getattr(self, "result_title", "") or "对局结束"),
+                    "victory": self.state == GameState.VICTORY,
+                }
                 try:
-                    self.net_server.end_match({
-                        "title": str(getattr(self, "result_title", "") or "对局结束"),
-                        "victory": self.state == GameState.VICTORY,
-                    })
+                    self.net_server.end_match(self.net_last_result)
                 except Exception:
                     pass
+            elif self.net_match_over:
+                self.net_result_timer = max(0.0, self.net_result_timer - max(0.0, float(dt)))
+                if self.net_result_timer <= 0.0:
+                    self.net_return_to_lobby()
+                    self.net_toast("已回到房间，可直接再开一局", 3)
 
     # ==================================================================
     # 快照
@@ -808,6 +984,10 @@ class NetMixin:
         for pid, pl in self.net_player_map.items():
             if pl is None:
                 continue
+            try:
+                _w = pl.get_current_weapon()
+            except Exception:
+                _w = None
             _players.append({
                 "id": int(pid),
                 "x": round(float(pl.x), 1), "y": round(float(pl.y), 1),
@@ -818,6 +998,18 @@ class NetMixin:
                 "down": bool(getattr(pl, "downed", False)),
                 "team": int(getattr(pl, "team_id", 0) or 0),
                 "name": str(getattr(pl, "player_name", "P%d" % pid)),
+                # v2.10.5：同步技能冷却与投掷物库存，否则客户端 HUD 永远显示"技能就绪"，
+                # 按了 G 主机说 CD 中，玩家只会觉得"技能没反应"。
+                "cd": {str(getattr(k, "name", k)): round(float(v), 2)
+                       for k, v in (getattr(pl, "active_skills", {}) or {}).items()
+                       if float(v) > 0.05},
+                "thr": {str(k): int(v) for k, v in
+                        (getattr(pl, "throwables", {}) or {}).items()},
+                "rt": round(float(getattr(pl, "rescue_progress", 0.0) or 0.0), 2),
+                # 武器状态：换枪序号 / 弹匣 / 换弹中（客户端 HUD 与服务端一致）
+                "wi": int(getattr(pl, "current_weapon_idx", 0) or 0),
+                "wa": (str(_w.current_ammo) if _w is not None else ""),
+                "wr": bool(getattr(_w, "is_reloading", False)) if _w is not None else False,
             })
         _enemies = []
         for e in self.enemies[:400]:
@@ -844,6 +1036,8 @@ class NetMixin:
             "players": _players,
             "enemies": _enemies,
             "bullets": _bullets,
+            "fx": [dict(f) for f in (self.net_fx or [])
+                   if time.time() - float(f.get("t", 0)) <= 2.5],
             "meta": {
                 "wave": int(getattr(getattr(self, "horde_manager", None), "horde_count", 0) or 0),
                 "horde": bool(getattr(getattr(self, "horde_manager", None), "horde_active", False)),
@@ -860,13 +1054,8 @@ class NetMixin:
         self.multiplayer_mode = "net"
         players = msg.get("players") or []
         self.net_team_count = int(msg.get("teams", 1) or 1)
-        self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1, max(0, int(msg.get("map", 0) or 0)))]
         self.config.pvp_enabled = self.net_team_count > 1
-        try:
-            from config import GameMode as _GM
-            self.config.game_mode = _GM.TIMED
-        except Exception:
-            pass
+        self._net_apply_room_mode(msg.get("mode", "timed"), msg.get("map", 0))
         self.selected_character = None       # 同上：避免角色加成叠加两次
         self.start_game()
         self.state = GameState.PLAYING
@@ -907,48 +1096,81 @@ class NetMixin:
             pass
         self._net_apply_snapshot(dt)
 
+    def _net_queue_skill(self, angle_rad, ratio=1.0):
+        """客户端按下技能：只排队，下一次输入包带给主机执行。
+
+        注意角度单位：网络协议里 skill_angle 是**度**（主机 `_net_player_cast`
+        统一 math.radians），而本地 skill_caster.angle 是弧度，这里必须转换，
+        否则技能会朝错误方向飞（v2.10.0~v2.10.4 远端施法一直偏 57 倍）。
+        """
+        sk = getattr(self, "selected_skill", None)
+        if sk is None:
+            return
+        try:
+            _deg = math.degrees(float(angle_rad)) % 360.0
+        except Exception:
+            _deg = 0.0
+        self.net_cmd_skill = (getattr(sk, "name", str(sk)), _deg, float(ratio))
+
+    def _net_queue_throw(self, angle_rad, ratio=1.0):
+        try:
+            _deg = math.degrees(float(angle_rad)) % 360.0
+        except Exception:
+            _deg = 0.0
+        self.net_cmd_throw = (str(getattr(self, "selected_throwable", "incendiary") or "incendiary"),
+                              _deg, float(ratio))
+
     def _net_client_capture_input(self, dt):
-        if self.net_client is None or time.time() - self.net_last_input_t < 1.0 / self.NET_INPUT_HZ:
+        """把「本帧真正生效的输入」打包发给主机。
+
+        v2.10.5 之前的实现有两处致命错误：
+        1. 点触摇杆之外，键控分支写成 `pygame.key.get_pressed() if False else None`
+           —— 死代码，PC 客户端 WASD/鼠标左键永远发 0，主机看到的人不会动、不开枪。
+        2. 技能/投掷只在客户端本地执行，从未进网络。
+        现在输入解析只保留 `_update_playing` 一份（结果写进 self.net_ax/ay/aim/...），
+        这里只负责按频率发送，避免两套解析打架。
+        """
+        if self.net_client is None:
+            return
+        if time.time() - self.net_last_input_t < 1.0 / self.NET_INPUT_HZ:
             return
         self.net_last_input_t = time.time()
-        mx = my = 0.0
-        try:
-            mx, my = float(self.joystick.value_x), float(self.joystick.value_y)
-        except Exception:
-            pass
-        aim = 0.0
-        shoot = False
-        try:
-            aim = float(self.player.facing_angle) * math.pi / 180.0
-        except Exception:
-            pass
-        try:
-            self.aim_button.handle_touch(self.touch_events, self.scale)
-            aim = float(self.aim_button.angle)
-            shoot = bool(self.aim_button.is_shooting)
-        except Exception:
-            pass
-        # 键控：WASD + 鼠标
-        try:
-            keys = pygame.key.get_pressed() if False else None
-        except Exception:
-            keys = None
+        mx = float(getattr(self, "net_ax", 0.0) or 0.0)
+        my = float(getattr(self, "net_ay", 0.0) or 0.0)
+        aim = float(getattr(self, "net_aim", 0.0) or 0.0)
+        shoot = bool(getattr(self, "net_shoot", False))
+        sprint = bool(getattr(self, "net_sprint", False))
         _skill = None
         _skill_angle = aim
         _skill_ratio = 1.0
+        _q = getattr(self, "net_cmd_skill", None)
+        if _q:
+            _skill = _q[0]
+            _skill_angle = float(_q[1])
+            _skill_ratio = float(_q[2])
+            self.net_cmd_skill = None
+        _throw = None
+        _throw_angle = aim
+        _throw_ratio = 1.0
+        _wi = 0
         try:
-            _camx, _camy, _vsc = self.view_params_for(self.player)
-            self.skill_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
-            self.skill_caster.set_max_distance(self._get_skill_max_distance(self.selected_skill))
-            _cast = self.skill_caster.handle_touch(self.touch_events, self.scale)
-            if _cast and self.selected_skill is not None:
-                _skill = getattr(self.selected_skill, "name", str(self.selected_skill))
-                _skill_angle = float(self.skill_caster.angle)
-                _skill_ratio = float(getattr(self.skill_caster, "distance_ratio", 1.0))
+            _wi = int(getattr(self.player, "current_weapon_idx", 0) or 0)
         except Exception:
-            pass
+            _wi = 0
+        _throw_type = None
+        _tq = getattr(self, "net_cmd_throw", None)
+        if _tq:
+            _throw = True
+            _throw_type = _tq[0]
+            _throw_angle = float(_tq[1])
+            _throw_ratio = float(_tq[2])
+            self.net_cmd_throw = None
         try:
-            self.net_client.send_input(mx, my, aim, shoot, False, _skill, _skill_angle, _skill_ratio)
+            self.net_client.send_input(mx, my, aim, shoot, sprint,
+                                       _skill, _skill_angle, _skill_ratio,
+                                       throw=_throw, throw_angle=_throw_angle,
+                                       throw_ratio=_throw_ratio, throw_type=_throw_type,
+                                       weapon_index=_wi)
         except Exception:
             pass
 
@@ -977,14 +1199,64 @@ class NetMixin:
             # 平滑
             g.x += (g.tx - g.x) * 0.35
             g.y += (g.ty - g.y) * 0.35
+        # 队友技能提示（每个事件只显示一次）
+        try:
+            from ui import FloatingText
+            for f in snap.get("fx", []) or []:
+                _fid = f.get("id")
+                if _fid in self._net_fx_seen:
+                    continue
+                self._net_fx_seen.add(_fid)
+                _who = str(f.get("w") or "队友")
+                self.floating_texts.append(FloatingText(
+                    float(f.get("x", 0)), float(f.get("y", 0)) - 46,
+                    "%s：%s" % (_who, f.get("n", "技能")),
+                    color=(150, 220, 255), lifetime=1.3))
+            if len(self._net_fx_seen) > 200:
+                self._net_fx_seen = set(list(self._net_fx_seen)[-120:])
+        except Exception:
+            pass
         if _me is not None:
             _tx, _ty = float(_me.get("x", self.player.x)), float(_me.get("y", self.player.y))
             self.player.x += (_tx - self.player.x) * 0.55
             self.player.y += (_ty - self.player.y) * 0.55
-            self.player.hp = max(1, int(_me.get("hp", self.player.hp) or 1))
+            # v2.10.5：hp 不再强制下限 1 —— 旧写法让客户端永远"满血不死"，
+            # 主机已经判定阵亡了客户端还在跑，倒地/救援状态也永远看不到。
+            self.player.hp = max(0, int(_me.get("hp", self.player.hp) or 0))
             self.player.max_hp = int(_me.get("mhp", self.player.max_hp) or 100)
             self.player.alive = bool(_me.get("alive", True))
             self.player.downed = bool(_me.get("down", False))
+            # 技能冷却 / 投掷物库存（主机权威）
+            try:
+                _cd = _me.get("cd") or {}
+                _sk = {}
+                for _k, _v in _cd.items():
+                    _st = getattr(SkillType, str(_k), None)
+                    if _st is not None and float(_v) > 0.05:
+                        _sk[_st] = float(_v)
+                self.player.active_skills = _sk
+            except Exception:
+                pass
+            try:
+                _thr = _me.get("thr") or {}
+                if _thr:
+                    self.player.throwables = {str(k): int(v) for k, v in _thr.items()}
+            except Exception:
+                pass
+            # 武器同步：换枪序号 + 弹匣 + 换弹状态（客户端本地不消耗弹药，
+            # 不同步就会永远显示满弹、也看不到换弹进度）
+            try:
+                _wi = int(_me.get("wi", getattr(self.player, "current_weapon_idx", 0)) or 0)
+                _wpn_list = getattr(self.player, "weapons", []) or []
+                if 0 <= _wi < len(_wpn_list):
+                    self.player.current_weapon_idx = _wi
+                _w2 = self.player.get_current_weapon()
+                _wa = _me.get("wa", "")
+                if _w2 is not None and _wa not in ("", None):
+                    _w2.current_ammo = _wa if _wa == "∞" else int(float(_wa))
+                    _w2.is_reloading = bool(_me.get("wr", False))
+            except Exception:
+                pass
         # 僵尸
         from entities_pkg.enemy import Enemy
         from config import EnemyType

@@ -9,7 +9,9 @@
     "ZOMBIE_RANGED",
     "ZOMBIE_SHIELD",
     "ZOMBIE_SPITTER",
-    "ZOMBIE_TANK"
+    "ZOMBIE_SPLITTER",
+    "ZOMBIE_TANK",
+    "ZOMBIE_WRAITH"
   ],
   "weapons": [
     "PISTOL"

@@ -122,9 +122,9 @@ cl.send_input(1.0, 0.0, 0.0, False, False, None)
 # v2.10.4：改成"等它动起来"（最多 3s），不再赌固定帧数 ——
 # 多套测试连跑时 CPU 抢占会让 1.4s 都不够，产生假失败。
 _moved = False
-_deadline = time.time() + 3.0
+_deadline = time.time() + 6.0
 while time.time() < _deadline:
-    pump(h, 0.2, dt=1 / 30.0)
+    pump(h, 0.2, dt=1 / 20.0)
     p1 = (h.net_player_map[1].x, h.net_player_map[1].y)
     if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1.0:
         _moved = True

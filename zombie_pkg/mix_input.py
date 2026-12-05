@@ -1480,6 +1480,22 @@ class InputMixin:
                 self.player.riot_gear.end_aim()
                 return
 
+            # v2.10.5：联机客户端按 G 不在本地施法（本地没有僵尸/伤害权威，
+            # 而且技能 CD 只在主机算），改为排队发给主机。
+            if getattr(self, "net_role", None) == "client":
+                if hold_time < self.key_g_long_threshold:
+                    _ang = math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0))
+                    self._net_queue_skill(_ang, 1.0)
+                else:
+                    self._net_queue_skill(self.skill_caster.angle,
+                                          getattr(self.skill_caster, "distance_ratio", 1.0))
+                self.g_aim_started = False
+                try:
+                    self.player.riot_gear.end_aim()
+                except Exception:
+                    pass
+                return
+
             selected_skill = self.selected_skill
             if hold_time < self.key_g_long_threshold:
                 # --------短按快放--------
@@ -1520,6 +1536,16 @@ class InputMixin:
             self.throwable_caster.is_aiming = False
 
             if not self.player.can_act():
+                self.q_aim_started = False
+                return
+
+            if getattr(self, "net_role", None) == "client":
+                if hold_time < self.key_q_long_threshold:
+                    _ang = math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0))
+                    self._net_queue_throw(_ang, 1.0)
+                else:
+                    self._net_queue_throw(self.throwable_caster.angle,
+                                          getattr(self.throwable_caster, "distance_ratio", 1.0))
                 self.q_aim_started = False
                 return
 

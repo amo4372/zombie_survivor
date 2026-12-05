@@ -248,6 +248,26 @@ class GameServer:
             self.state = "ended"
         self.broadcast({"type": "match_end", "result": result})
 
+    def return_to_lobby(self):
+        """v2.10.5：一局结束后把房间重置回大厅，允许直接再开一局。
+
+        旧版 end_match 只把 state 设成 "ended" 就再也没人动它 ——
+        begin_select 要求 state == "lobby"，所以打完一局后房主点开始永远无效，
+        双方只能退房重建。这里统一重置状态并广播 to_lobby 让客户端一起回大厅。
+        """
+        with self._lock:
+            self.state = "lobby"
+            self.select_deadline = 0.0
+            self.inputs = {0: {}}
+            for p in self.players.values():
+                p["select_sent"] = False
+                p["ready"] = bool(p.get("host"))
+                p["weapon"] = None
+                p["character"] = None
+        self.broadcast({"type": "to_lobby"})
+        self.broadcast_lobby()
+        self._events.put({"type": "to_lobby"})
+
     def broadcast_snapshot(self, payload):
         if not self.conns:
             return
@@ -269,6 +289,22 @@ class GameServer:
     def get_input(self, pid):
         with self._lock:
             return dict(self.inputs.get(pid) or {})
+
+    def consume_input(self, pid, *keys):
+        """v2.10.5：技能/投掷是「一次性事件」，主机消费后立刻清掉。
+
+        不清理的话，同一条输入消息会在主机连续多帧里被反复读取 ——
+        表现就是按一次 Q 连扔一串手雷、按一次 G 连续施法。
+        """
+        with self._lock:
+            inp = self.inputs.get(pid)
+            if not inp:
+                return
+            for k in keys:
+                if k in ("skill", "throw_type"):
+                    inp[k] = None
+                elif k == "throw":
+                    inp[k] = False
 
     def roster(self):
         with self._lock:
@@ -377,6 +413,11 @@ class GameServer:
                                 "skill": msg.get("skill"),
                                 "skill_angle": float(msg.get("skill_angle", 0) or 0),
                                 "skill_ratio": float(msg.get("skill_ratio", 1) or 1),
+                                "throw": bool(msg.get("throw")),
+                                "throw_angle": float(msg.get("throw_angle", 0) or 0),
+                                "throw_ratio": float(msg.get("throw_ratio", 1) or 1),
+                                "throw_type": msg.get("throw_type"),
+                                "wi": int(msg.get("wi", 0) or 0),
                                 "t": time.time(),
                             }
                 elif cmd == "ping":

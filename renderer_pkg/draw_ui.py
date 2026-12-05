@@ -4283,6 +4283,15 @@ class UiMixin:
         # 伪神专用页已画「伪神处决」标题，不再叠加 result_title，防止重影。
         if not _falsegod_ui:
             self.screen.blit(title, title_rect)
+        # v2.10.5：联机结算页明示"会自动回房间"，否则玩家以为又要退房重建
+        if getattr(self.game, "net_role", None) in ("host", "client"):
+            try:
+                _left = max(0, int(round(getattr(self.game, "net_result_timer", 0) or 0)))
+                _hint = self.game.font_small.render(
+                    "联机对局 · %d 秒后自动返回房间" % _left, True, (170, 205, 230))
+                self.screen.blit(_hint, _hint.get_rect(center=(sw // 2, int(250 * scale))))
+            except Exception:
+                pass
 
         summary = self.game.records.get_summary()
         # 【修复】统一基准y，逐行向下累加，不再写死固定坐标
@@ -4366,8 +4375,12 @@ class UiMixin:
         btn = self.game.gameover_back_btn
         btn.visible = True
         if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
-            self.game.logger.info("游戏结束返回菜单")
-            self.game.state = GameState.MENU
+            # v2.10.5：联机局的"返回"应该回房间，不是踢回主菜单（退房）
+            if getattr(self.game, "net_role", None) in ("host", "client"):
+                self.game.net_return_to_lobby()
+            else:
+                self.game.logger.info("游戏结束返回菜单")
+                self.game.state = GameState.MENU
         btn.draw(self.screen, self.game.font_large, scale)
 
         # v2.8.2：死亡详情改为独立页面，此处不再绘制浮层
@@ -4418,7 +4431,10 @@ class UiMixin:
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
         if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
-            self.game.state = GameState.MENU
+            if getattr(self.game, "net_role", None) in ("host", "client"):
+                self.game.net_return_to_lobby()
+            else:
+                self.game.state = GameState.MENU
         btn.draw(self.screen, self.game.font_large, scale)
 
     def _draw_ending(self):
