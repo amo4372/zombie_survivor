@@ -119,10 +119,17 @@ check(len(c.net_ghosts) <= 1 and all(pid != c.net_you for pid in c.net_ghosts),
 print("[4] 快照：远端输入生效 + 客户端镜像")
 p0 = (h.net_player_map[1].x, h.net_player_map[1].y)
 cl.send_input(1.0, 0.0, 0.0, False, False, None)
-# v2.10.3：机器繁忙时 0.6s 不够（曾偶发失败），放宽到 1.4s
-pump(h, 1.4, dt=1 / 30.0)
-p1 = (h.net_player_map[1].x, h.net_player_map[1].y)
-check(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1.0, "客户端输入推动主机上的远端玩家")
+# v2.10.4：改成"等它动起来"（最多 3s），不再赌固定帧数 ——
+# 多套测试连跑时 CPU 抢占会让 1.4s 都不够，产生假失败。
+_moved = False
+_deadline = time.time() + 3.0
+while time.time() < _deadline:
+    pump(h, 0.2, dt=1 / 30.0)
+    p1 = (h.net_player_map[1].x, h.net_player_map[1].y)
+    if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1.0:
+        _moved = True
+        break
+check(_moved, "客户端输入推动主机上的远端玩家")
 pump(c, 0.6, dt=1 / 30.0)
 check(len(c.net_snap.get("players", [])) == 2, "客户端收到玩家快照（2 人）")
 check(len(c.net_ghosts) == 1 and 0 in c.net_ghosts, "客户端看到房主替身")

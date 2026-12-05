@@ -51,6 +51,35 @@ class _NetProj:
         self.max_range = 10000
         self.traveled = 0
 
+    def draw(self, screen, camera_x, camera_y, scale=1.0):
+        """v2.10.4：补上渲染入口。
+
+        旧版这个镜像子弹只带字段、没有 draw()，渲染层照常遍历
+        `game.projectiles` 调 `proj.draw(...)` → 客户端一有主机子弹同步过来
+        就直接 `AttributeError: '_NetProj' object has no attribute 'draw'`。
+        """
+        try:
+            import pygame
+            px = int((self.x - camera_x) * scale)
+            py = int((self.y - camera_y) * scale)
+            sw, sh = screen.get_width(), screen.get_height()
+            if px < -80 or py < -80 or px > sw + 80 or py > sh + 80:
+                return
+            s = max(1, int(self.size * scale))
+            if self.is_laser:
+                pygame.draw.circle(screen, self.color[:3], (px, py), s + 2)
+                pygame.draw.circle(screen, (255, 255, 255), (px, py), s)
+                return
+            if self.tracer:
+                tx = int((self.x - self.vx * 0.035 - camera_x) * scale)
+                ty = int((self.y - self.vy * 0.035 - camera_y) * scale)
+                if (tx, ty) != (px, py):
+                    pygame.draw.line(screen, self.tracer_color[:3], (tx, ty), (px, py),
+                                     max(1, int(2 * scale)))
+            pygame.draw.circle(screen, self.color[:3], (px, py), s)
+        except Exception:
+            pass
+
 
 class _NetGhost:
     """其它玩家在客户端上的替身（渲染层只需要位置/朝向/标签）。"""
@@ -997,6 +1026,11 @@ class NetMixin:
         # 主机：远端玩家是真实 Player（net_player_map），客户端：快照替身
         _list = []
         try:
+            if self.net_role == "host":
+                # v2.10.4：主机端的远端玩家是**真实 Player**，已经由
+                # _draw_playing_core 的多人分支连同血条/名字画过了，
+                # 这里再画一遍彩色圆点会重叠成"重影"。
+                return
             if self.net_role == "host":
                 for pid, pl in (self.net_player_map or {}).items():
                     if pid == 0 or pl is None:

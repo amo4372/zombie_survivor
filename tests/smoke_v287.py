@@ -105,8 +105,10 @@ check("if own_view and self.grapple_aiming" in _sg,
       "非本人视口不画预瞄/锁定圈（仍画已发射绳索）")
 _sp2 = open("entities_pkg/player.py", encoding="utf-8").read()
 check("own_view=own_view" in _sp2, "player.draw 透传 own_view")
-check("p.draw(self.screen, cam_x, cam_y, self.game.font, scale,\n                           own_view=False)" in _src,
-      "其他玩家在本视口绘制时传 own_view=False")
+# v2.9.11 起改为按视口归属传 own_view（本人 True / 别人 False），
+# 旧断言写死了 own_view=False，属于过期断言，这里同步更新。
+check("own_view=(p is self._view_owner)" in _src,
+      "其他玩家在本视口绘制时传 own_view=(p is self._view_owner)")
 
 # ======================================================================
 print("[F] P2 钩爪自动锁定")

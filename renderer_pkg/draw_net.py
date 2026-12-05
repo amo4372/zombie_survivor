@@ -262,13 +262,10 @@ class NetUiMixin:
     def _net_submit_field(self, fkey):
         g = self.game
         if fkey == "chat":
-            g.net_send_chat(getattr(g, "net_chat_draft", ""))
+            g.net_send_chat(str(getattr(g, "net_chat_draft", "") or "").strip())
             g.net_chat_draft = ""
-            g.net_kb_open = False
-            try:
-                pygame.key.stop_text_input()
-            except Exception:
-                pass
+            # 回车发送后失焦：否则 net_field 一直挂着，局内 WASD/技能热键全被吃掉
+            self._net_blur()
             return
         self._net_blur()
         if fkey in ("join_ip", "join_port", "join_password"):
@@ -648,8 +645,12 @@ class NetUiMixin:
         self._nfield(x + 14, y + h - 92, w - 130, "", "chat", "输入聊天内容…")
         if self._nbtn(x + w - 108, y + h - 88, 88, 44, "发送", "chat_send",
                       color=(36, 110, 150), big=False):
-            g.net_send_chat(getattr(g, "net_chat_draft", ""))
+            _txt = str(getattr(g, "net_chat_draft", "") or "").strip()
+            g.net_send_chat(_txt)
             g.net_chat_draft = ""
+            # 发完收起输入法/键盘并失焦，让 WASD/技能热键立刻恢复
+            if in_game:
+                self._net_blur()
 
     # ==================================================================
     # 5) 选武器 / 角色（30 秒）
@@ -682,6 +683,11 @@ class NetUiMixin:
         g = self.game
         if getattr(g, "net_role", None) is None:
             return
+        # v2.10.4：局内聊天框同样要吃 TEXTINPUT/退格/回车。
+        # 旧版只有大厅和选人页调 net_text_pump()，局内键入了半天
+        # net_chat_draft 一直是空字符串，点"发送"发出去的是空串 → 表现为
+        # "游戏里发不出消息"。
+        self.net_text_pump()
         # 局内聊天页：同样需要本帧抬起点来判定失焦
         self._net_field_rects = []
         self._net_collect_taps()

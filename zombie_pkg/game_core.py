@@ -931,8 +931,21 @@ class GameCore:
                     pass
 
     def is_multiplayer_active(self):
-        """是否处于同屏多人游玩中"""
+        """场上是否存在"多个人类玩家"（含联机的远端玩家）"""
         return bool(self.player2 is not None)
+
+    def uses_split_screen(self):
+        """是否走同屏双人分屏渲染（联机不算）。
+
+        v2.10.4：联机主机也会为远端玩家创建 player2/player3…，
+        旧版渲染层只看 `is_multiplayer_active()` 就切分屏 ——
+        结果电脑端当房主时被画成同屏双人左右分屏，而 P2 的触控控件
+        （p2_controls）只有同屏模式才创建，于是渲染直接
+        `TypeError: 'NoneType' object is not subscriptable` 崩掉。
+        联机永远是"一台设备一个人"的整屏视角。
+        """
+        return bool(self.player2 is not None) and \
+            getattr(self, "multiplayer_mode", None) != "net"
 
     # ---------- v2.9.11 升级会话：P1/P2 完全独立 ----------
     def selector_for(self, tag):

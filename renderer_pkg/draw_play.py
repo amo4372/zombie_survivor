@@ -102,7 +102,9 @@ class PlayMixin:
         # v2.9.17：只有「人类玩家 ≥ 2」才分屏；只有 1 个人类（哪怕
         # 场上有 9 个 AI）也用单机全屏渲染，AI 只是世界里的实体。
         _humans = max(1, int(getattr(self.game, 'human_player_count', 1) or 1))
-        if self.game.is_multiplayer_active() and _humans >= 2:
+        # v2.10.4：联机不走分屏（每台设备整屏看自己的视角）；
+        # 只有同屏双人才切分屏，否则主机端会因为 p2_controls 不存在而崩。
+        if self.game.uses_split_screen() and _humans >= 2:
             self._draw_playing_split()
             # v2.9.11：两个玩家各自的选卡面板都画。
             # 旧版只画 selector(P1)，P2 即使 upgrade_paused=True 也永远
@@ -477,6 +479,9 @@ class PlayMixin:
         else:
             c2 = g.p2_controls
             pl = g.player2
+            # v2.10.4：非分屏（含联机）时 p2_controls 可能压根没建，直接兜底返回
+            if not c2 or pl is None:
+                return
             # v2.1.3：P2 控件 base_x 为右半屏全屏坐标（_setup_multiplayer_controls 已 +half），
             # _draw_hud_split 在全屏 screen 上绘制，坐标直接使用，无需额外平移；
             # 跨屏串染根因是 _draw_playing_core 在分屏时也画全屏控件（已在 core 加多人守卫），
@@ -1023,12 +1028,16 @@ class PlayMixin:
         for proj in self.game.projectiles:
             if self.game.is_in_smoke(getattr(proj, 'x', 0), getattr(proj, 'y', 0)):
                 continue
-            proj.draw(self.screen, cam_x, cam_y, scale)
+            _pd = getattr(proj, "draw", None)
+            if _pd is not None:
+                _pd(self.screen, cam_x, cam_y, scale)
 
         for proj in self.game.enemy_projectiles:
             if self.game.is_in_smoke(getattr(proj, 'x', 0), getattr(proj, 'y', 0)):
                 continue
-            proj.draw(self.screen, cam_x, cam_y, scale)
+            _pd = getattr(proj, "draw", None)
+            if _pd is not None:
+                _pd(self.screen, cam_x, cam_y, scale)
 
         # 绘制烟雾区域
         if hasattr(self.game, 'smoke_zones'):
@@ -1289,7 +1298,7 @@ class PlayMixin:
 
         # 绘制触控控件（v2.1.3 修复：同屏双人分屏由 _draw_hud_split/_draw_touch_controls_split
         # 按各自半屏绘制，此处只画单机全屏控件，避免 P1 控件串染进 P2 半屏造成按钮重合）
-        if not self.game.is_multiplayer_active() and (self.game.config.control_mode == ControlMode.TOUCH or self.game.is_android):
+        if not self.game.uses_split_screen() and (self.game.config.control_mode == ControlMode.TOUCH or self.game.is_android):
             self.game.joystick.draw(self.screen, scale)
 
             if hasattr(self.game, 'aim_button') and self.game.aim_button:
@@ -1685,7 +1694,7 @@ class PlayMixin:
             self.game.draw_block_stick(self.screen, self.game.font_small, scale,
                                        self.game.player)
             if getattr(self.game, "player2", None) is not None and \
-                    self.game.is_multiplayer_active():
+                    self.game.uses_split_screen():
                 self.game.draw_block_stick(self.screen, self.game.font_small, scale,
                                            self.game.player2)
         except Exception:
@@ -1699,7 +1708,7 @@ class PlayMixin:
                                         int(_bc1[0]), int(_bc1[1] - _bc1[2] - 26 * scale),
                                         scale, self.game.font_small)
                 if getattr(self.game, "player2", None) is not None and \
-                        self.game.is_multiplayer_active():
+                        self.game.uses_split_screen():
                     _bc2 = self.game._block_stick_geom(self.game.player2)
                     self.game.draw_block_cd(self.screen, self.game.player2,
                                             int(_bc2[0]), int(_bc2[1] - _bc2[2] - 26 * scale),
