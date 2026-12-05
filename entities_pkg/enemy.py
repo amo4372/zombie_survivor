@@ -75,6 +75,14 @@ class Enemy:
         if getattr(self, 'is_boss', False):
             self.control_resistance = 0.85  # Boss 85%概率免疫控制
             self.can_throw = True  # Boss具备投掷能力（fire/rock/acid）
+        # v2.9.43：伪神 / 使徒**不参与** Boss 通用框架 —— 它们不再投掷
+        # 石块/火瓶/酸液（那是普通 Boss 的行为），也不做远程/冲刺/咆哮。
+        # 使徒的攻击（宽幅普攻 / 冲刺 / 冲刺处决 / 原地处决）由
+        # zombie_pkg.mix_falsegod 单独实现。
+        if getattr(self, 'is_falsegod', False) or getattr(self, 'is_apostle', False):
+            self.can_throw = False
+            self.attack_range = 0
+            self.damage = 0 if getattr(self, 'is_apostle', False) else self.damage
         elif getattr(self, 'is_elite', False):
             self.control_resistance = 0.4   # 精英 40%免疫
 
@@ -496,6 +504,15 @@ class Enemy:
             return
         if self.grappled:
             # 被钩爪勾中：完全由RiotGear控制位置，敌人不做任何自主行动
+            return
+
+        # v2.9.43：伪神 / 使徒的行动完全由 mix_falsegod 接管（轨道跟随、
+        # 冲刺、处决读条），这里直接退出，避免通用 AI 与专属 AI 同时改位置。
+        if getattr(self, "is_falsegod", False) or getattr(self, "is_apostle", False):
+            self.anim_timer += dt
+            if self.anim_timer > 0.2:
+                self.anim_timer = 0
+                self.anim_frame = (self.anim_frame + 1) % 4
             return
 
         # ========== Boss智能AI增强（RL 模式下由 RL 接管，跳过原状态机） ==========

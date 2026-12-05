@@ -374,6 +374,11 @@ class EffectsMixin:
         for m in self.missiles[:]:
             if m.get("delay", 0) > 0:
                 m["delay"] -= dt
+                # v2.9.43：来袭阶段（还没下落）也持续跟踪锁定目标 ——
+                # 敌方玩家跑动时导弹的落点圈会跟着走，这是"索敌"的手感。
+                _t0 = m.get("target")
+                if _t0 is not None and getattr(_t0, "alive", True):
+                    m["tx"], m["ty"] = _t0.x, _t0.y
                 continue
 
             # 目标还活着就持续修正落点（这就是"制导"）

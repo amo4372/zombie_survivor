@@ -1257,12 +1257,13 @@ class HordeManager:
             EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
         ]
         random.shuffle(self.boss_queue)
-        # v2.9.35：伪神进入**全部模式共用的 Boss 池**随机序（不再固定队尾）。
-        # 插到随机位置（至少不是第一个 Boss），既能在常规流程遇到，
-        # 又保留下面「第 4 次尸潮仍未出场则保底」的双保险。
-        self.boss_queue.insert(random.randint(1, len(self.boss_queue)),
-                               EnemyType.BOSS_FALSEGOD)
+        # v2.9.43：伪神是**最后一个出场**的 Boss（不是随机插队）。
+        # 它登场之后场上不再刷怪、尸潮/死亡倒计时全部冻结 —— 那是终局，
+        # 不是又一场遭遇战。所以它必须排在其他 Boss 之后。
+        self.boss_queue.append(EnemyType.BOSS_FALSEGOD)
         self.falsegod_spawned = False
+        # 伪神在场时冻结整个尸潮系统（刷怪/倒计时/争分夺秒计时）
+        self.falsegod_lock = False
 
         # 故事/限时模式：确保至少刷一个Boss且其中一个爆疫苗
         self.story_boss_guaranteed = game_mode in (GameMode.STORY, GameMode.TIMED)
@@ -1274,6 +1275,10 @@ class HordeManager:
         self.endless_countdown_left = 90
 
     def update(self, dt):
+        # v2.9.43：伪神在场 = 终局。场上不再刷新怪物，尸潮倒计时/争分夺秒
+        # 倒计时全部暂停（玩家不会在打终局时被时间判死）。
+        if getattr(self, "falsegod_lock", False):
+            return
         self.total_time += dt
         if self.game_mode == GameMode.ENDLESS:
             if not self.endless_glitch_shown:
@@ -1350,6 +1355,13 @@ class HordeManager:
 
     def get_time_display(self):
         """返回(显示文本, 是否倒计时模式)"""
+        if getattr(self, "falsegod_lock", False):
+            if self.game_mode == GameMode.TIMED:
+                # 暂停：数字不再变化（不是清零）
+                remain = max(0, self.race_time_left)
+                return f"{int(remain // 60):02d}:{int(remain % 60):02d}", True
+            # 无尽：伪神是最后一个出场的，之后没有尸潮可数
+            return "无", False
         if self.game_mode == GameMode.TIMED:
             # 争分夺秒：剩余倒计时
             remain = max(0, self.race_time_left)
@@ -1411,6 +1423,8 @@ class HordeManager:
         return max(self.min_horde_cooldown, cd)
 
     def should_spawn(self):
+        if getattr(self, "falsegod_lock", False):
+            return None
         time_factor = min(2.2, 1.0 + self.total_time / 180.0)
 
         # 规模影响刷新速率
@@ -1436,10 +1450,12 @@ class HordeManager:
         if self.horde_active and not self.boss_spawned_this_horde:
             if self.horde_count >= 2 and self.boss_queue:
                 self.boss_spawned_this_horde = True
-                # v2.9.34：第 4 次尸潮起保底让伪神登场（否则排在队尾要等太久）
+                # v2.9.43：伪神排在 Boss 队列末尾，按队列顺序自然登场；
+                # 队列只剩它一个时直接放它出来（终局不再被别的 Boss 插队）。
                 if (not getattr(self, "falsegod_spawned", False)
-                        and self.horde_count >= 4
-                        and EnemyType.BOSS_FALSEGOD in self.boss_queue):
+                        and self.boss_queue and len(self.boss_queue) == 1
+                        and self.boss_queue[0] == EnemyType.BOSS_FALSEGOD
+                        and self.horde_count >= 2):
                     try:
                         self.boss_queue.remove(EnemyType.BOSS_FALSEGOD)
                     except ValueError:

@@ -669,19 +669,37 @@ class SkillsMixin:
         if not hasattr(self, "missiles"):
             self.missiles = []
 
-        # 索敌：落点附近取最近目标作为制导对象
+        # 索敌（v2.9.43）：落点附近有一个**索敌范围圈**，圈内优先锁定「敌方玩家」
+        # （PvP 里制导导弹应该追人，而不是被一堆僵尸抢走锁定）；圈内没有敌方
+        # 玩家时再退回最近的怪物，最后才打空地。
+        _acquire_r = max(120.0, float(_impact_r) * 0.75)
         tgt = None
         best = None
+        _my_team = int(getattr(self.player, "team_id", 0) or 0)
+        _lock_is_player = False
         try:
-            for e in self.enemies:
-                if not getattr(e, "alive", False):
-                    continue
-                d = math.hypot(e.x - aim_x, e.y - aim_y)
-                if d <= _impact_r * 0.6 and (best is None or d < best):
-                    best = d
-                    tgt = e
+            _humans = [p for p in self.registered_players()
+                       if p is not None and p is not self.player
+                       and getattr(p, "alive", True)
+                       and not getattr(p, "is_bot", False)
+                       and int(getattr(p, "team_id", 0) or 0) != _my_team]
+            for p in _humans:
+                d = math.hypot(p.x - aim_x, p.y - aim_y)
+                if d <= _acquire_r and (best is None or d < best):
+                    best, tgt, _lock_is_player = d, p, True
         except Exception:
             pass
+        if tgt is None:
+            try:
+                for e in self.enemies:
+                    if not getattr(e, "alive", False):
+                        continue
+                    d = math.hypot(e.x - aim_x, e.y - aim_y)
+                    if d <= _acquire_r and (best is None or d < best):
+                        best = d
+                        tgt = e
+            except Exception:
+                pass
         tx, ty = (tgt.x, tgt.y) if tgt is not None else (aim_x, aim_y)
 
         # v2.9.33：前摇拉长（普通 11.5s / 核弹 14s）；导弹从更高处、更慢下落
@@ -689,6 +707,8 @@ class SkillsMixin:
         self.missiles.append({
             "x": tx + 60, "y": ty - 3600,
             "tx": tx, "ty": ty, "target": tgt,
+            "lock_player": bool(_lock_is_player),
+            "acquire_r": _acquire_r,
             "speed": 520, "delay": _delay, "t": 0.0,
             "effects": list(effects),
             "is_nuke": bool(skill_level >= 5),

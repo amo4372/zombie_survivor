@@ -161,7 +161,11 @@ class PlayMixin:
                 _tl = _mc.get("time_limit", 1200)
                 _rm = max(0, int(_tl - getattr(g, 'map_time_elapsed', 0)))
                 _tc = RED if _rm < 60 else WHITE
-                t_txt = g.font.render(f"{_rm // 60:02d}:{_rm % 60:02d}", True, _tc)
+                if getattr(g, "falsegod", None):
+                    from zombie_pkg.mix_falsegod import _junk
+                    t_txt = g.font.render(_junk(2) + ":" + _junk(2), True, (200, 170, 255))
+                else:
+                    t_txt = g.font.render(f"{_rm // 60:02d}:{_rm % 60:02d}", True, _tc)
                 self.screen.blit(t_txt, t_txt.get_rect(midtop=(rect.x + half_w // 2, rect.y + int(4 * scale))))
                 # 地图章节名（左侧，阵营角标下方）
                 _mn = g.font_small.render(
@@ -1719,8 +1723,14 @@ class PlayMixin:
             remain = max(0, time_limit - self.game.map_time_elapsed)
             m = int(remain // 60)
             s = int(remain % 60)
-            time_text = f"{m:02d}:{s:02d}"
-            time_color = RED if remain < 60 else WHITE
+            # v2.9.43：伪神在场 → 时间乱码（玩家不该知道还剩多久）
+            if getattr(self.game, "falsegod", None):
+                from zombie_pkg.mix_falsegod import _junk
+                time_text = _junk(2) + ":" + _junk(2)
+                time_color = (200, 170, 255)
+            else:
+                time_text = f"{m:02d}:{s:02d}"
+                time_color = RED if remain < 60 else WHITE
 
             # 地图名称（上移避免与时间重叠）
             map_name_text = self.game.font_small.render(
@@ -2682,22 +2692,43 @@ class PlayMixin:
                     pygame.draw.circle(self.screen, (255, 50, 50, 150), (bx, by), int(15 * scale), max(1, int(2 * scale)))
 
     def _draw_guided_missiles(self, cam_x, cam_y, scale):
-        """绘制制导导弹：落点预警圈 + 弹体 + 尾焰 + 制导射线（v2.9.30）"""
+        """绘制制导导弹（v2.9.43 规则）
+
+        1) **来袭阶段（delay > 0）不画爆炸范围圈** —— 旧版一发射就把红圈铺满
+           屏幕十来秒，等于提前把答案给玩家，还挡视野。
+        2) 只有导弹真正开始下落（delay <= 0）的那段时间，才画"能轰炸的范围圈"，
+           并且对**所有玩家可见**（分屏两边都会画；落点在视口外时贴边给方向提示）。
+        3) 索敌阶段画一个虚线"索敌圈"（acquire_r）：它在圈内优先咬敌方玩家。
+        """
         if not hasattr(self.game, "missiles") or not self.game.missiles:
             return
-        _diag = math.hypot(self.screen.get_width(), self.screen.get_height())
+        _sw, _sh = self.screen.get_size()
+        _diag = math.hypot(_sw, _sh)
+        _tick = pygame.time.get_ticks()
         for m in self.game.missiles:
             tx = int((m["tx"] - cam_x) * scale)
             ty = int((m["ty"] - cam_y) * scale)
-            # v2.9.32 来袭 10s 内的落点范围圈（半径 = 真实爆炸范围）
             _ir = float(m.get("impact_r", 200) or 200)
             _rr = int(min(_ir * scale, _diag * 1.2))
+            _falling = float(m.get("delay", 0) or 0) <= 0
+
+            if not _falling:
+                # ---- 索敌圈（还没下落）：虚线 + 目标标记，圈内优先锁人
+                _ar = int(float(m.get("acquire_r", 0) or 0) * scale)
+                if _ar > 6:
+                    _dash_ring(self.screen, (255, 170, 90), tx, ty, _ar, 10, 6, 2)
+                _lock = bool(m.get("lock_player"))
+                pygame.draw.circle(self.screen, (255, 90, 90) if _lock else (255, 180, 90),
+                                  (tx, ty), max(3, int(7 * scale)),
+                                  max(1, int(2 * scale)))
+                if _lock:
+                    pygame.draw.circle(self.screen, (255, 90, 90), (tx, ty),
+                                      max(4, int(11 * scale)), max(1, int(1 * scale)))
+                continue
+
+            # ---- 下落阶段：爆炸范围圈（全体可见）
             if _rr > 2:
-                _pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 180.0)
-                # v2.9.41：旧版每帧为落点圈分配一张 (2r)^2 的 SRCALPHA 面 ——
-                # 核弹 _rr 能到 1500+，单帧就是 3000x3000x4 ≈ 36MB 的分配 +
-                # 全屏合成，14 秒倒计时里每帧都来一次，安卓直接卡成幻灯片。
-                # 现在走 skills_ui 的统一绘制：半径过大自动降级为只描边。
+                _pulse = 0.5 + 0.5 * math.sin(_tick / 180.0)
                 try:
                     from ui_pkg.skills_ui import _ring_fill, _ring_outline
                     _ring_fill(self.screen, (255, 60, 60), tx, ty, _rr,
@@ -2712,8 +2743,29 @@ class PlayMixin:
                                        max(2, int((3 if m.get("is_nuke") else 2) * scale)))
             pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
                               max(2, int(4 * scale)))
-            if m.get("delay", 0) > 0:
-                continue
+
+            # 落点在视口外 → 贴边给方向提示（"全体可见"的关键：
+            # 分屏另一侧 / 视野外也必须能看见自己在被炸）
+            _margin = 26
+            _off = not (-_margin <= tx <= _sw + _margin and -_margin <= ty <= _sh + _margin)
+            if _off:
+                _cxv, _cyv = _sw / 2.0, _sh / 2.0
+                _dxv, _dyv = tx - _cxv, ty - _cyv
+                _ln = math.hypot(_dxv, _dyv) or 1.0
+                _ux, _uy = _dxv / _ln, _dyv / _ln
+                _txw = ((_sw / 2.0 - _margin) / abs(_ux)) if abs(_ux) > 1e-6 else 1e9
+                _tyw = ((_sh / 2.0 - _margin) / abs(_uy)) if abs(_uy) > 1e-6 else 1e9
+                _tt = min(_txw, _tyw)
+                _ex = int(_cxv + _ux * _tt)
+                _ey = int(_cyv + _uy * _tt)
+                _pul = 0.5 + 0.5 * abs(math.sin(_tick / 220.0))
+                pygame.draw.circle(self.screen, (255, 80, 80), (_ex, _ey),
+                                  max(8, int((14 + 6 * _pul) * scale)), 0)
+                pygame.draw.circle(self.screen, (255, 230, 210), (_ex, _ey),
+                                  max(10, int((16 + 6 * _pul) * scale)),
+                                  max(1, int(2 * scale)))
+
+            # ---- 弹体 / 尾焰 / 制导射线
             px = int((m["x"] - cam_x) * scale)
             py = int((m["y"] - cam_y) * scale)
             ang = math.atan2(m["ty"] - m["y"], m["tx"] - m["x"])
@@ -2723,7 +2775,7 @@ class PlayMixin:
             p3 = (px + math.cos(ang - 2.2) * L * 0.45, py + math.sin(ang - 2.2) * L * 0.45)
             pygame.draw.polygon(self.screen, (205, 214, 228), [p1, p2, p3])
             pygame.draw.polygon(self.screen, (90, 96, 110), [p1, p2, p3],
-                               max(1, int(2 * scale)))
+                                max(1, int(2 * scale)))
             fx = px - math.cos(ang) * L * 0.9
             fy = py - math.sin(ang) * L * 0.9
             pygame.draw.circle(self.screen, (255, 170, 60),
@@ -3114,3 +3166,17 @@ def draw_blast_fx(screen, game, cam_x, cam_y, scale):
                                        (_ix, _cap_y), max(3, int(_cap_r * 0.5)))
         except Exception:
             continue
+
+
+def _dash_ring(surface, col, x, y, r, dash=10, gap=6, w=2):
+    """虚线圆（导弹索敌圈用；不分配 SRCALPHA 面）。"""
+    try:
+        _steps = max(18, int(r / 4))
+        _seg = max(1, int(_steps * dash / float(dash + gap)))
+        for _i in range(0, _steps, _seg):
+            _a0 = _i / _steps * math.tau
+            _a1 = (_i + _seg - 1) / _steps * math.tau
+            _r0 = pygame.Rect(int(x - r), int(y - r), int(r * 2), int(r * 2))
+            pygame.draw.arc(surface, col, _r0, _a0, _a1, w)
+    except Exception:
+        pass

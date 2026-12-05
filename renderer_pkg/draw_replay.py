@@ -427,6 +427,39 @@ class ReplayRenderMixin:
         except Exception:
             pass
 
+        # --- v2.9.43：制导导弹（弹体 + 下落阶段才画爆炸圈 + 尾迹）---
+        try:
+            for _ms in (_extra.get('missiles') or [])[:10]:
+                if len(_ms) < 7:
+                    continue
+                _mx2, _my2 = w2s(float(_ms[0]), float(_ms[1]))
+                _tx2, _ty2 = w2s(float(_ms[2]), float(_ms[3]))
+                _fall = int(_ms[4]) == 1
+                _nuke = int(_ms[5]) == 1
+                _ir2 = max(0, int(float(_ms[6]) * _z))
+                if _fall and _ir2 > 2:
+                    _rf = pygame.Surface((_ir2 * 2, _ir2 * 2), pygame.SRCALPHA)
+                    pygame.draw.circle(_rf, (255, 60, 60, 46), (_ir2, _ir2), _ir2)
+                    self.screen.blit(_rf, (_tx2 - _ir2, _ty2 - _ir2))
+                    pygame.draw.circle(self.screen,
+                                       (255, 90 if _nuke else 60, 60), (_tx2, _ty2),
+                                       _ir2, max(2, int(2 * _s)))
+                _ang2 = math.atan2(float(_ms[3]) - float(_ms[1]),
+                                   float(_ms[2]) - float(_ms[0])) if not _fall else math.pi / 2
+                _L2 = int(18 * _z)
+                _p1 = (_mx2 + math.cos(_ang2) * _L2, _my2 + math.sin(_ang2) * _L2)
+                _p2 = (_mx2 + math.cos(_ang2 + 2.2) * _L2 * 0.45,
+                       _my2 + math.sin(_ang2 + 2.2) * _L2 * 0.45)
+                _p3 = (_mx2 + math.cos(_ang2 - 2.2) * _L2 * 0.45,
+                       _my2 + math.sin(_ang2 - 2.2) * _L2 * 0.45)
+                pygame.draw.polygon(self.screen, (205, 214, 228), [_p1, _p2, _p3])
+                pygame.draw.polygon(self.screen, (90, 96, 110), [_p1, _p2, _p3],
+                                    max(1, int(2 * _s)))
+                pygame.draw.line(self.screen, (255, 90, 90), (_mx2, _my2),
+                                 (_tx2, _ty2), max(1, int(_s)))
+        except Exception:
+            pass
+
         # --- 敌人（按类型着色 + 幽光 + 体型）---
         for _e in _f.enemies:
             # v2.8.4 类型安全：帧字段一律强制转换，并兼容 v1 的 7 字段布局。
@@ -505,6 +538,79 @@ class ReplayRenderMixin:
                 _ratio = max(0.0, min(1.0, _php / _pmax))
                 _hc = (90, 220, 120) if _ratio > 0.5 else ((240, 200, 70) if _ratio > 0.25 else (235, 70, 60))
                 pygame.draw.rect(self.screen, _hc, (_bx, _by, int(_bw * _ratio), _bh))
+
+        # --- v2.9.43：钩爪 / 载具 / 防爆套装（旧回放三样全缺）---
+        try:
+            for _rg in (_extra.get('rigs') or [])[:12]:
+                if not _rg:
+                    continue
+                _kind = int(_rg[0])
+                if _kind == 0:
+                    # 钩爪：玩家 → 钩头 的绳 + 钩头
+                    _pi = int(_rg[1])
+                    if _pi >= len(_f.players):
+                        continue
+                    _hx, _hy = w2s(float(_rg[3]), float(_rg[4]))
+                    _ppx, _ppy = w2s(float(_f.players[_pi][0]), float(_f.players[_pi][1]))
+                    _stt = str(_rg[5] if len(_rg) > 5 else '')
+                    _rc = (200, 210, 230) if _stt == 'attached' else (150, 160, 180)
+                    pygame.draw.line(self.screen, _rc, (_ppx, _ppy), (_hx, _hy),
+                                     max(2, int(3 * _s)))
+                    pygame.draw.circle(self.screen, (235, 240, 250), (_hx, _hy),
+                                       max(2, int(6 * _s)))
+                    pygame.draw.circle(self.screen, (120, 130, 150), (_hx, _hy),
+                                       max(3, int(9 * _s)), 1)
+                elif _kind == 1:
+                    # 载具：旋转的圆角矩形 + 血条
+                    _vx2, _vy2 = w2s(float(_rg[3]), float(_rg[4]))
+                    _vang = math.radians(float(_rg[5]))
+                    _vsz = max(8, int(float(_rg[8]) * _z)) if len(_rg) > 8 else int(26 * _z)
+                    _corners = []
+                    for _dxc, _dyc in ((-_vsz, -_vsz * 0.6), (_vsz, -_vsz * 0.6),
+                                       (_vsz, _vsz * 0.6), (-_vsz, _vsz * 0.6)):
+                        _corners.append((_vx2 + _dxc * math.cos(_vang) - _dyc * math.sin(_vang),
+                                         _vy2 + _dxc * math.sin(_vang) + _dyc * math.cos(_vang)))
+                    pygame.draw.polygon(self.screen, (86, 92, 104), _corners)
+                    pygame.draw.polygon(self.screen, (170, 180, 196), _corners,
+                                        max(1, int(2 * _s)))
+                    _hpv = float(_rg[6]) if len(_rg) > 6 else 0.0
+                    _mxv = float(_rg[7]) if len(_rg) > 7 else 0.0
+                    if _mxv > 0:
+                        _bw2 = int(_vsz * 2)
+                        _bx2 = int(_vx2 - _bw2 / 2)
+                        _by2 = int(_vy2 - _vsz * 0.6 - 10 * _s)
+                        pygame.draw.rect(self.screen, (26, 26, 30),
+                                         (_bx2, _by2, _bw2, max(2, int(3 * _s))))
+                        pygame.draw.rect(self.screen, (110, 220, 255),
+                                         (_bx2, _by2,
+                                          int(_bw2 * max(0.0, min(1.0, _hpv / _mxv))),
+                                          max(2, int(3 * _s))))
+                elif _kind == 2:
+                    # 防爆套装：按朝向偏移的盾牌矩形 + 观察窗
+                    _rx2, _ry2 = w2s(float(_rg[3]), float(_rg[4]))
+                    _rfa = math.radians(float(_rg[5]))
+                    _brk2 = int(_rg[6]) == 1
+                    _offx = math.cos(_rfa) * 24 * _z
+                    _offy = math.sin(_rfa) * 24 * _z
+                    _cw, _ch = int(34 * _z), int(44 * _z)
+                    _rect2 = pygame.Rect(int(_rx2 + _offx - _cw / 2),
+                                         int(_ry2 + _offy - _ch / 2), _cw, _ch)
+                    _bodyc = (96, 100, 110) if _brk2 else (130, 138, 152)
+                    pygame.draw.rect(self.screen, _bodyc, _rect2, border_radius=int(6 * _s))
+                    pygame.draw.rect(self.screen, (46, 50, 60), _rect2, max(1, int(2 * _s)),
+                                     border_radius=int(6 * _s))
+                    _win = pygame.Rect(_rect2.x + int(_cw * 0.18),
+                                       _rect2.y + int(_ch * 0.16),
+                                       int(_cw * 0.64), int(_ch * 0.3))
+                    pygame.draw.rect(self.screen,
+                                     (40, 44, 52) if _brk2 else (150, 200, 235), _win,
+                                     border_radius=int(3 * _s))
+                    _whp2 = float(_rg[7]) if len(_rg) > 7 else 0.0
+                    if _whp2 > 0 and not _brk2:
+                        pygame.draw.rect(self.screen, (235, 235, 245),
+                                         (_win.x, _win.y + _win.h + 4, int(_win.w * 0.5), 2))
+        except Exception:
+            pass
 
         # --- 电影感：暗角 + 上下黑边 ---
         try:
@@ -598,11 +704,14 @@ class ReplayRenderMixin:
                 _col = tuple(max(0, min(255, int(v))) for v in (_b[4] or [255, 220, 140])[:3])
                 _sz = max(1, int(float(_b[5]) * _z))
                 if len(_b) >= 9 and int(_b[6]) == 1:
-                    # 激光：按游戏内同款"白色破空线段"
-                    _ang = float(_b[7])
-                    _ln = max(60, int(320 * _z))
-                    _ex2 = int(_bx + math.cos(_ang) * _ln)
-                    _ey2 = int(_by + math.sin(_ang) * _ln)
+                    # 激光（v2.9.43）：优先用真实终点；旧录像才退回 320px 假长度
+                    if len(_b) >= 11:
+                        _ex2, _ey2 = w2s(float(_b[9]), float(_b[10]))
+                    else:
+                        _ang = float(_b[7])
+                        _ln = max(60, int(320 * _z))
+                        _ex2 = int(_bx + math.cos(_ang) * _ln)
+                        _ey2 = int(_by + math.sin(_ang) * _ln)
                     pygame.draw.line(self.screen, (150, 150, 158), (_bx, _by), (_ex2, _ey2),
                                      max(2, int(max(2, float(len(_b) > 8 and _b[8] or 6)) * _z * 0.4)))
                     pygame.draw.line(self.screen, (245, 245, 255), (_bx, _by), (_ex2, _ey2),

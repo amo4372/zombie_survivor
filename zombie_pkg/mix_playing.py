@@ -1718,6 +1718,9 @@ class PlayingMixin:
         # 生成敌人 - 尸潮期间大量刷新，非尸潮期间少量刷新
         # 同屏多人：怪物按玩家人数调整难度（上限×1.8 + 额外刷新频率）
         spawn_type = self.horde_manager.should_spawn() if not _spawn_disabled else None
+        # v2.9.43：伪神在场 = 终局，场上不再刷新任何怪物（旧怪照常残留在场）
+        if getattr(self, "falsegod", None) is not None:
+            spawn_type = None
         mp_mult = 1.8 if self.is_multiplayer_active() else 1.0
         max_enemies = 80 if self.horde_manager.is_horde_active() else 25
         if not hasattr(self, 'time_slow_active') or not self.time_slow_active:

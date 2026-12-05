@@ -974,6 +974,8 @@ class InputMixin:
             pass
         specs += [
             ("生成Boss", (180, 60, 60), "spawn_boss"),
+            ("立即下一尸潮", (190, 120, 60), "horde_next"),
+            ("结束当前尸潮", (120, 90, 60), "horde_end"),
             ("召唤伪神", (200, 80, 160), "spawn_falsegod"),
             ("生成精英", (120, 80, 160), "spawn_elite"),
             ("生成小怪", (90, 130, 80), "spawn_zombie"),
@@ -1133,6 +1135,39 @@ class InputMixin:
         elif action == "kill_hostile":
             n = self._dev_kill_hostile_players(idx)
             self._dev_notify(idx, f"秒杀敌对玩家 x{n}", (255, 120, 120))
+        elif action == "horde_next":
+            # v2.9.43：立即开始下一波尸潮（跳过冷却倒计时）
+            try:
+                _hm = self.horde_manager
+                if getattr(_hm, "falsegod_lock", False):
+                    self._dev_notify(idx, "伪神在场：尸潮已冻结", (220, 200, 255))
+                else:
+                    if _hm.horde_active:
+                        _hm.horde_active = False
+                    _hm.timer = 0.0
+                    _hm.update(0.016)
+                    self._dev_notify(idx, f"下一波尸潮开始（第 {_hm.horde_count} 波）",
+                                     (220, 180, 120))
+            except Exception as _e:
+                logger.log_exception(_e)
+                self._dev_notify(idx, "操作失败", (255, 140, 140))
+        elif action == "horde_end":
+            # v2.9.43：立即结束当前尸潮（回到冷却阶段）
+            try:
+                _hm = self.horde_manager
+                if getattr(_hm, "falsegod_lock", False):
+                    self._dev_notify(idx, "伪神在场：尸潮已冻结", (220, 200, 255))
+                elif not _hm.horde_active:
+                    self._dev_notify(idx, "当前没有尸潮", (200, 200, 210))
+                else:
+                    _hm.horde_active = False
+                    _hm.timer = _hm._get_current_horde_cooldown()
+                    _hm.boss_spawned_this_horde = False
+                    _hm.spawn_timer = 0.0
+                    self._dev_notify(idx, "当前尸潮已强制结束", (180, 220, 200))
+            except Exception as _e:
+                logger.log_exception(_e)
+                self._dev_notify(idx, "操作失败", (255, 140, 140))
         elif action == "spawn_falsegod":
             # v2.9.35：开发者面板用「召唤伪神」替换已禁用的双子 Boss
             try:

@@ -939,6 +939,11 @@ class UiMixin:
 
         _lst = []
         try:
+            if hasattr(g, '_sync_saved_replays_from_disk'):
+                g._sync_saved_replays_from_disk()
+        except Exception:
+            pass
+        try:
             _lst = list(g.records.data.get('saved_replays', []) or [])
         except Exception:
             pass
@@ -2568,6 +2573,12 @@ class UiMixin:
                 lore_text = self.game.font_small.render(line, True, LIGHT_GRAY)
                 self.screen.blit(lore_text, (detail_x + 20, lore_y))
                 lore_y += 25
+
+            # v2.9.43：伪神专属图鉴页（整块覆盖上面的常规布局）
+            if (is_unlocked and self.game.codex_tab == "monster"
+                    and self.game.codex_selected == "BOSS_FALSEGOD"):
+                self._draw_codex_falsegod_special(
+                    detail_x, detail_y, detail_width, detail_height, scale)
         else:
             # 未选择时的提示
             hint = self.game.font_large.render("选择左侧条目查看详情", True, DARK_GRAY)
@@ -2582,6 +2593,74 @@ class UiMixin:
             self.game.codex_scroll = 0
             self.game.codex_selected = None
         back_btn.draw(self.screen, self.game.font_large, scale)
+
+    def _draw_codex_falsegod_special(self, x, y, w, h, scale):
+        """v2.9.43：伪神图鉴的专属页。
+
+        它不是"一条数值表"，而是一页**碑文**：深紫底、无数字、只有宣告与
+        规则。刻意隐藏全部数值（祂本来就是"不可窥"的东西），机制用文言短句
+        列三条，玩家读完应当只剩一个念头：先折四柱。
+        """
+        g = self.game
+        try:
+            import math as _m
+            _t = pygame.time.get_ticks() / 1000.0
+            _bg = pygame.Surface((w, h), pygame.SRCALPHA)
+            for _i in range(10):
+                _v = 8 + _i * 2
+                _bg.fill((_v, 4, _v + 10, 255), (int(_i * 3 * scale), 0,
+                                                 max(1, w - int(_i * 6 * scale)), h))
+            self.screen.blit(_bg, (x, y))
+            pygame.draw.rect(self.screen, (112, 74, 168), (x, y, w, h), 2)
+
+            # 旋转的光环（纯线框，不建每帧大 Surface）
+            _cx = x + w // 2
+            _cy = y + int(120 * scale)
+            for _k in range(3):
+                _rr = int((52 + _k * 20) * scale)
+                _rot = _t * (0.5 + 0.22 * _k) + _k * 1.1
+                _rect = pygame.Rect(_cx - _rr, _cy - _rr, _rr * 2, _rr * 2)
+                pygame.draw.arc(self.screen, (150 - _k * 20, 100 - _k * 10, 210),
+                                _rect, _rot % 6.283, (_rot + 2.1) % 6.283,
+                                max(1, int(2 * scale)))
+            pygame.draw.circle(self.screen, (236, 228, 255), (_cx, _cy),
+                              max(3, int(9 * scale)))
+            pygame.draw.circle(self.screen, (120, 70, 160), (_cx, _cy),
+                              max(5, int(15 * scale)), 1)
+
+            _nm = g.font_large.render("伪　神", True, (232, 220, 255))
+            self.screen.blit(_nm, _nm.get_rect(center=(_cx, y + int(160 * scale))))
+            _sub = g.font_small.render("终 焉 · 不 可 窥", True, (176, 150, 205))
+            self.screen.blit(_sub, _sub.get_rect(center=(_cx, y + int(188 * scale))))
+
+            # 三行规则（文言）
+            _lines = [
+                "四柱未折，其体不伤。",
+                "灰者未定，绿者可生，红者当避。",
+                "界外无立锥之地，时辰亦为吾所蔽。",
+            ]
+            _ly = y + int(228 * scale)
+            for _s2 in _lines:
+                _tx = g.font_small.render(_s2, True, (226, 220, 238))
+                self.screen.blit(_tx, (x + int(22 * scale), _ly))
+                _ly += int(30 * scale)
+
+            # 碑文
+            _ly += int(10 * scale)
+            pygame.draw.line(self.screen, (108, 74, 150),
+                             (x + int(20 * scale), _ly), (x + w - int(20 * scale), _ly), 1)
+            _ly += int(14 * scale)
+            _lore = ["吾非所造，吾即终焉。", "非吾不在，乃汝眼未开。",
+                     "此处无生门，唯余吾。"]
+            for _s3 in _lore:
+                _tx2 = g.font_small.render(_s3, True, (206, 196, 224))
+                self.screen.blit(_tx2, (x + int(22 * scale), _ly))
+                _ly += int(26 * scale)
+
+            _ft = g.font_small.render("——此页无数字，因祂不容窥测——", True, (150, 128, 176))
+            self.screen.blit(_ft, _ft.get_rect(center=(_cx, y + h - int(22 * scale))))
+        except Exception:
+            pass
 
     def _draw_codex_item_preview(self, entry_key, tab, x, y, w, h):
         """图鉴条目图片预览：怪物用真实游戏贴图，武器程序化绘制"""

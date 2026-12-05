@@ -1,48 +1,60 @@
-"""v2.9.33 伪神（False God）与四位使徒 Boss 体系。
+"""v2.9.43 伪神（False God）与四位使徒 Boss 体系。
 
 设计（严格按玩家需求）：
 * 一次刷新 = 1 个伪神 + 4 个使徒；
-* 使徒只有一种攻击：处决。以玩家为中心画出范围圈，并用**虚线**把
-  圈心与使徒自己连起来（路径）。倒计时内没逃出圈 → 玩家被定身并
-  播放处决演出，随后直接判负（结算页是特殊的"伪神处决"画面）；
+* **使徒不再是"只会处决的桩"**，它们有四种手段：
+    1. 宽幅普攻   —— 半径远大于普通僵尸的近身横扫；
+    2. 冲刺攻击   —— 先画出**长方形冲击走廊**，再沿走廊冲刺；
+    3. 冲刺处决   —— 同样画走廊，但渲染不同（更窄、更暗、带处决纹），
+                    被撞到即处决；走廊边缘可以极限躲开；
+    4. 原地处决   —— 法术型，圈直接落在玩家脚下（老版处决圈），
+                    读条结束时仍在圈内就抹除；
 * 每个存活使徒给伪神 +25% 伤害抗性（4 个 = 免疫一切伤害）；
-* 使徒存在时，伪神周期性在玩家附近刷 1~3 个灰色范围圈，一段时间后
-  变绿（安全/回血）或变红（高伤害），结算瞬间**不在任何圈内**的玩家
-  受到帧伤（近似处决）；
-* 使徒全灭后，伪神改刷「处决圈」：结算时在圈内即被处决；
-* 所有圈都会随机缓慢漂移；
-* 共同技能「王车易位」：伪神与随机使徒交换位置（带空间撕裂演出）。
+* 使徒全部存活（无人阵亡）时，所有范围圈的**倒计时数字/进度弧都是乱码**，
+  玩家读不到真实秒数（内部计时仍然是随机的合理区间，不会出现极端值）；
+* 伪神本体不再共用 Boss 框架：不投掷、不冲刺，只放领域圈 / 王车易位，
+  且施法间隔明显拉长；
+* 共同技能「王车易位」：伪神与随机使徒交换位置（带空间撕裂演出）；
+* 伪神登场 = 终局：场上不再刷怪、尸潮与死亡倒计时冻结（见 world.HordeManager
+  的 falsegod_lock 与 mix_playing / mix_story 的处理）。
 """
 import math
 import random
-
 import pygame
 
 from config import EnemyType
 
 # ---------------------------------------------------------------- 常量
 APOSTLE_COUNT = 4
-# ---------------------------------------------------------------- 神性设定 (v2.9.42)
+
+# ---------------------------------------------------------------- 神性设定 (v2.9.43)
 # 伪神不是"被制造出来的 Boss"，也不是"某种更厉害的僵尸"。
 # 设定上：它是这个世界的「终局」本身 —— 人类在崩塌的最后阶段才终于
 # 看见了它，于是给它起了个自以为是的名字：「伪神」。
-# 所以它对玩家说的不是威胁，而是**宣告**；用的是希腊语（新约与命运女神
-# 的语言），中文只是给凡人看的注解。
+# 所以它对玩家说的不是威胁，而是**宣告**：文言文，短、冷、不带情绪。
 GOD_TONGUE = {
-    "spawn":      ("ΤΕΛΟΣ", "终局"),
-    "castling":   ("ΑΛΛΑΓΗ", "易位"),
-    "circle":     ("ΟΡΟΣ", "界限"),
-    "execution":  ("ΜΟΙΡΑ", "命定"),
-    "apostle":    ("ΑΠΟΣΤΟΛΟΣ", "使徒"),
-    "death":      ("ΤΕΤΕΛΕΣΤΑΙ", "成了"),
+    "spawn":      ("终焉", "此为终局"),
+    "castling":   ("易位", "乾坤挪移"),
+    "circle":     ("立界", "画地为牢"),
+    "execution":  ("定数", "命数已定"),
+    "apostle":    ("四柱", "四柱镇世"),
+    "death":      ("劫尽", "劫数已尽"),
 }
 
 # 初次相遇：三句话把它从"怪"抬到"神"。只在第一次遭遇时播一次。
 GOD_LORE_FIRST = [
-    ("ΕΓΩ ΕΙΜΙ ΤΟ ΤΕΛΟΣ", "我不是被造出来的"),
-    ("ΟΥΚ ΕΓΕΝΕΤΟ. ΑΕΙ ΗΝ", "你们只是终于看见了我"),
-    ("ΚΑΛΩΣ ΗΛΘΕΣ, ΤΕΚΝΟΝ", "孩子，你来得正好"),
+    ("吾非所造", "吾即终焉，非造物所生"),
+    ("汝等未见吾", "非吾不在，乃汝眼未开"),
+    ("稚子，汝来得其时", "此处无生门，唯余吾"),
 ]
+
+# 乱码字符池：只挑字体里一定有的 ASCII 数字与问号，避免又变豆腐块
+_JUNK_CHARS = "？0123456789"
+
+
+def _junk(n=4):
+    """未知乱码（倒计时/时间被伪神遮蔽时显示）。"""
+    return "".join(random.choice(_JUNK_CHARS) for _ in range(max(1, int(n))))
 
 
 def _lore_dim(game):
@@ -62,10 +74,10 @@ def _lore_dim(game):
 
 
 def _speak(game, x, y, key, dy=0.0, lifetime=1.8):
-    """让伪神"说话"：希腊原文 + 中文注解，浮在它头顶。"""
+    """让伪神"说话"：大字 + 文言注解，浮在它头顶。"""
     _gr, _cn = GOD_TONGUE.get(key, ("", ""))
     try:
-        from entities_pkg.effects import FloatingText
+        from ui_pkg.fx import FloatingText
         if _gr:
             game.floating_texts.append(FloatingText(
                 x, y - 96 + dy, _gr, color=(238, 232, 255), lifetime=lifetime))
@@ -76,15 +88,34 @@ def _speak(game, x, y, key, dy=0.0, lifetime=1.8):
         pass
 
 
-APOSTLE_ZONE_R = 235.0          # 处决圈半径
-APOSTLE_WARN = 6.2              # 处决读条（秒）
-APOSTLE_ZONE_CD = 7.5           # 每个使徒的处决间隔
+APOSTLE_ZONE_R = 235.0          # 原地处决圈半径
+APOSTLE_WARN = 6.0              # 原地处决读条（秒，实际会在区间内随机）
+APOSTLE_WARN_MIN, APOSTLE_WARN_MAX = 4.6, 6.8
+APOSTLE_ZONE_CD = 9.5           # 每个使徒的处决间隔（v2.9.43：拉长）
 
-GOD_CAST_CD = 9.0               # 伪神刷圈间隔
-GOD_CIRCLE_LIFE = 4.2           # 灰 → 变色 → 结算的总时长
+# ---- 使徒新增攻击参数（v2.9.43）----
+AP_MELEE_R = 145.0              # 宽幅普攻半径（普通僵尸约 40，这是"大范围"）
+AP_MELEE_DMG = 26.0
+AP_MELEE_WIND = 0.80            # 前摇
+AP_DASH_LEN = 560.0             # 冲刺攻击走廊长度
+AP_DASH_WID = 130.0             # 走廊宽度
+AP_DASH_DMG = 52.0
+AP_DASH_WIND = 1.00
+AP_DASH_GO = 0.30
+AP_EXEC_DASH_LEN = 780.0        # 冲刺处决走廊更长
+AP_EXEC_DASH_WID = 84.0         # 更窄 —— 边缘可以极限躲
+AP_EXEC_DASH_WIND = 1.25
+AP_EXEC_DASH_GO = 0.22
+AP_ATK_CD_MIN, AP_ATK_CD_MAX = 4.2, 7.0
+AP_MAX_CONCURRENT = 2           # 同时最多 2 个使徒在读条
+
+GOD_CAST_CD = 15.0              # v2.9.43：伪神刷圈间隔 9 → 15
+GOD_CIRCLE_LIFE = 4.6           # 灰 → 变色 → 结算的总时长
+GOD_CIRCLE_LIFE_MIN, GOD_CIRCLE_LIFE_MAX = 4.2, 5.6
 GOD_GRAY_TIME = 2.0             # 灰色阶段
+GOD_GRAY_MIN, GOD_GRAY_MAX = 1.7, 2.4
 GOD_CIRCLE_R_MIN, GOD_CIRCLE_R_MAX = 130.0, 300.0
-GOD_CASTLING_CD = 12.0
+GOD_CASTLING_CD = 22.0          # v2.9.43：易位间隔 12 → 22
 
 # v2.9.41：圈外扣血大幅下调。旧值 0.18/0.3s × 3s = 扣 180% 最大生命
 # （也就是 3 秒内必死，实际等同处决）—— 一旦没踩进圈就直接判死，太狠。
@@ -110,6 +141,9 @@ COL_GRAY = (150, 150, 158)
 COL_GREEN = (86, 214, 128)
 COL_RED = (228, 58, 66)
 COL_EXEC = (176, 26, 44)
+COL_MELEE = (255, 176, 84)
+COL_DASH = (255, 132, 60)
+COL_DASH_EXEC = (168, 12, 34)
 
 
 def _players(game):
@@ -123,6 +157,16 @@ def _players(game):
 
 def _dist2(ax, ay, bx, by):
     return (ax - bx) ** 2 + (ay - by) ** 2
+
+
+def _seg_point_dist(px, py, ax, ay, bx, by):
+    """点到线段距离（冲刺走廊判定）。"""
+    dx, dy = bx - ax, by - ay
+    if dx == 0 and dy == 0:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / float(dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + dx * t), py - (ay + dy * t))
 
 
 def _push_out_of_circles(x, y, r, circles, clearance=CIRCLE_CLEARANCE, passes=3):
@@ -180,6 +224,12 @@ def spawn_falsegod_encounter(game, god):
             pass
         a = Enemy(ax, ay, EnemyType.APOSTLE_FALSEGOD, 1, game.config.difficulty)
         a.drops_vaccine = False
+        # v2.9.43：使徒不投掷、不进通用 Boss AI
+        a.can_throw = False
+        a.damage = 0
+        a.attack_range = 0
+        a._atk = None
+        a._atk_cd = random.uniform(1.6, 3.4)
         apostles.append(a)
         game.enemies.append(a)
 
@@ -205,27 +255,43 @@ def spawn_falsegod_encounter(game, god):
         "god": god,
         "god_home": (float(god.x), float(god.y)),
         "apostles": apostles,
-        "next_exec_t": 1.2,
-        "cast_t": random.uniform(1.0, 2.5),
-        "castling_t": GOD_CASTLING_CD,
+        "next_exec_t": 1.6,
+        "cast_t": random.uniform(1.6, 3.0),
+        "castling_t": GOD_CASTLING_CD + random.uniform(-1.0, 2.0),
         "circles": [],           # 伪神领域圈
-        "zones": [],             # 使徒处决圈
+        "zones": [],             # 使徒原地处决圈
         "fx": [],                # 王车易位/处决视觉
         "executions": [],        # 正在被处决的玩家
         "outer": {},             # id(player) -> 剩余帧伤时间
         "announced": False,
+        "spawn_t": 0.0,
     }
+    # v2.9.43：伪神登场 = 终局 —— 冻结尸潮/刷怪/争分夺秒倒计时
+    try:
+        _hm = getattr(game, "horde_manager", None)
+        if _hm is not None:
+            _hm.falsegod_lock = True
+    except Exception:
+        pass
+    try:
+        game._falsegod_terminal = True
+    except Exception:
+        pass
     try:
         game.replay_event("boss", "伪神降临", god.x, god.y, 0, tag="falsegod")
-        _speak(game, god.x, god.y, "spawn", lifetime=3.2)
+        _speak(game, god.x, god.y, "spawn", lifetime=3.4)
         # v2.9.42：初次相遇的三句话（一辈子只播一次）
         if _lore_dim(game):
-            from entities_pkg.effects import FloatingText
+            from ui_pkg.fx import FloatingText
             for _i, (_gr, _cn) in enumerate(GOD_LORE_FIRST):
                 game.floating_texts.append(FloatingText(
-                    god.x, god.y - 150 - _i * 30, _gr, color=(240, 236, 255), lifetime=7.0))
+                    god.x, god.y - 170 - _i * 32, _gr, color=(240, 236, 255), lifetime=7.0))
                 game.floating_texts.append(FloatingText(
-                    god.x, god.y - 126 - _i * 30, _cn, color=(198, 190, 216), lifetime=7.0))
+                    god.x, god.y - 144 - _i * 32, _cn, color=(198, 190, 216), lifetime=7.0))
+        # 终局提示（不影响 HUD 倒计时，只是气氛）
+        from ui_pkg.fx import FloatingText
+        game.floating_texts.append(FloatingText(
+            god.x, god.y + 60, "尸潮止息 · 时辰不再流逝", color=(210, 200, 225), lifetime=5.0))
     except Exception:
         pass
     return game.falsegod
@@ -254,6 +320,63 @@ def clear_falsegod(game):
     game.falsegod = None
 
 
+def _release_terminal(game):
+    """伪神死亡后解除终局锁定（无尽/争分夺秒要继续打下去的）。"""
+    try:
+        _hm = getattr(game, "horde_manager", None)
+        if _hm is not None:
+            _hm.falsegod_lock = False
+    except Exception:
+        pass
+    try:
+        game._falsegod_terminal = False
+    except Exception:
+        pass
+
+
+def _on_falsegod_slain(game):
+    """v2.9.43：击败伪神的收尾（各模式不同奖励）。"""
+    from config import GameMode
+    _mode = getattr(getattr(game, "config", None), "game_mode", None)
+    try:
+        game.records.unlock_achievement("falsegod_slain")
+    except Exception:
+        pass
+    _release_terminal(game)
+    try:
+        from ui_pkg.fx import FloatingText
+        _p = getattr(game, "player", None)
+        _x = _p.x if _p is not None else 0.0
+        _y = (_p.y - 70) if _p is not None else 0.0
+        game.floating_texts.append(FloatingText(
+            _x, _y, GOD_TONGUE["death"][0], color=(238, 232, 255), lifetime=3.2))
+        game.floating_texts.append(FloatingText(
+            _x, _y + 24, GOD_TONGUE["death"][1], color=(196, 186, 214), lifetime=3.2))
+    except Exception:
+        pass
+    if _mode == GameMode.TIMED:
+        # 争分夺秒：上限 +2 分钟，并立即把死亡倒计时拉满
+        try:
+            _hm = game.horde_manager
+            _hm.race_max_time = float(getattr(_hm, "race_max_time", 300.0)) + 120.0
+            _hm.race_time_left = float(_hm.race_max_time)
+            _m = int(_hm.race_max_time // 60)
+            _s = int(_hm.race_max_time % 60)
+            from ui_pkg.fx import FloatingText
+            _p = getattr(game, "player", None)
+            game.floating_texts.append(FloatingText(
+                (_p.x if _p else 0), (_p.y - 110 if _p else -110),
+                f"伪神已陨 · 时限增至 {_m:02d}:{_s:02d}", color=(255, 214, 120), lifetime=3.0))
+        except Exception:
+            pass
+    elif _mode == GameMode.STORY:
+        # 故事：伪神是本图终点 —— 只有击败它这一章才结束
+        try:
+            game._advance_to_next_map()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------- 更新
 def update_falsegod(game, dt):
     st = getattr(game, 'falsegod', None)
@@ -265,10 +388,19 @@ def update_falsegod(game, dt):
         try:
             for c in st.get("circles", []):
                 c['dead'] = True
+            for z in st.get("zones", []):
+                z['dead'] = True
+            for a in st.get("apostles", []):
+                try:
+                    a.alive = False
+                except Exception:
+                    pass
         except Exception:
             pass
         clear_falsegod(game)
+        _on_falsegod_slain(game)
         return
+    st["spawn_t"] = float(st.get("spawn_t", 0.0)) + dt
 
     players = _players(game)
     apostles = [a for a in st.get("apostles", []) if getattr(a, 'alive', False)]
@@ -280,10 +412,10 @@ def update_falsegod(game, dt):
         st["announced"] = True
 
     _update_players_execution(game, st, dt)
+    _update_apostle_follow(game, st, god, apostles, players, dt)
+    _update_apostle_attacks(game, st, apostles, players, dt)
     _update_apostle_zones(game, st, apostles, players, dt)
-    _update_apostle_follow(game, st, god, apostles, dt)
     _update_castling(game, st, god, apostles, dt)
-    _update_apostle_follow(game, st, god, apostles, dt)
     _update_god_circles(game, st, god, apostles, players, dt)
     _update_outer_damage(game, st, players, dt)
     _update_fx(st, dt)
@@ -301,16 +433,21 @@ def update_falsegod(game, dt):
                 pass
 
 
-def _update_apostle_follow(game, st, god, apostles, dt):
-    """v2.9.42：使徒必须围着伪神转，不能自己跑去追玩家。
+def _update_apostle_follow(game, st, god, apostles, *args):
+    """兼容旧调用 `(g, st, god, apostles, dt)` 与新调用 `(..., players, dt)`。"""
+    players, dt = None, 0.016
+    if len(args) == 1:
+        dt = float(args[0] or 0.016)
+    elif len(args) >= 2:
+        players, dt = args[0], float(args[1] or 0.016)
+    if players is None:
+        players = _players(game)
+    """v2.9.42/43：使徒必须围着伪神转，不能自己跑去追玩家。
 
-    旧版使徒和普通僵尸共用同一套追击 AI，直接朝玩家直线压过去 ——
-    打起来经常出现四个使徒全跑到地图另一头，伪神孤零零站在原地。
-
-    现在给每个使徒一个绕着伪神的轨道角：
-    - 距离 < SOFT_LEASH：完全自由（还能追附近的玩家，保留压迫感）
-    - SOFT_LEASH ~ HARD_LEASH：按比例往回拽
-    - > HARD_LEASH：直接拉回轨道环（伪神易位跑远后立刻归位）
+    - 使徒在轨道角上缓慢自转（视觉上有"环绕感"）
+    - 会朝最近的玩家压过去（否则打不到人），但被软/硬牵引半径拴住：
+      离开伪神太远就按比例拉回；超过硬牵引直接拉回轨道环。
+    - 正在读条（普攻前摇/冲刺前摇）时定身不动。
     """
     if not apostles:
         return
@@ -322,6 +459,24 @@ def _update_apostle_follow(game, st, god, apostles, dt):
                 _ang = math.pi * 2 * _i / max(1, len(apostles)) + random.uniform(-0.15, 0.15)
             _ang += (0.22 if _i % 2 == 0 else -0.22) * dt
             a._orbit_ang = _ang
+
+            _atk = getattr(a, "_atk", None)
+            _rooted = bool(_atk) and _atk.get("phase") in ("wind",)
+            if not _rooted and players:
+                # 朝最近玩家移动（速度略低于普通冲刺型僵尸，给玩家反应空间）
+                _tp = min(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
+                _dx, _dy = float(_tp.x) - float(a.x), float(_tp.y) - float(a.y)
+                _dd = math.hypot(_dx, _dy)
+                if _dd > 96.0:
+                    _sp = float(getattr(a, "speed", 2.9) or 2.9) * 1.55 * dt
+                    _nx = float(a.x) + _dx / _dd * _sp
+                    _ny = float(a.y) + _dy / _dd * _sp
+                    try:
+                        _nx, _ny = game.world.clamp_position(_nx, _ny, 22)
+                    except Exception:
+                        pass
+                    a.x, a.y = float(_nx), float(_ny)
+
             _dx, _dy = float(a.x) - _gx, float(a.y) - _gy
             _d = math.hypot(_dx, _dy)
             if _d <= APOSTLE_SOFT_LEASH:
@@ -344,11 +499,144 @@ def _update_apostle_follow(game, st, god, apostles, dt):
             continue
 
 
+def _pick_attack(a, players):
+    """按距离/概率选一种攻击；返回 (kind, target)。"""
+    if not players:
+        return None, None
+    _tp = min(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
+    _d = math.hypot(float(_tp.x) - float(a.x), float(_tp.y) - float(a.y))
+    if _d <= AP_MELEE_R * 0.9:
+        return "melee", _tp
+    _r = random.random()
+    if _d <= AP_DASH_LEN * 0.85 and _r < 0.14:
+        return "dash_exec", _tp
+    if _d <= AP_DASH_LEN * 0.9 and _r < 0.44:
+        return "dash", _tp
+    if _d <= 620.0:
+        return "melee", _tp
+    return "dash", _tp
+
+
+def _update_apostle_attacks(game, st, apostles, players, dt):
+    """v2.9.43：使徒专属攻击状态机（普攻 / 冲刺 / 冲刺处决）。
+
+    原地处决走 _update_apostle_zones（老版本的圈）。四种攻击互斥：
+    一个使徒同一时间只会有一个 _atk。
+    """
+    if not apostles:
+        return
+    _active = [a for a in apostles if getattr(a, "_atk", None)]
+    for a in apostles:
+        _atk = getattr(a, "_atk", None)
+        if not _atk:
+            a._atk_cd = float(getattr(a, "_atk_cd", random.uniform(2.0, 4.0))) - dt
+            if a._atk_cd > 0:
+                continue
+            if len(_active) >= AP_MAX_CONCURRENT:
+                a._atk_cd = 0.35
+                continue
+            _kind, _tp = _pick_attack(a, players)
+            if _kind is None or _tp is None:
+                a._atk_cd = 0.5
+                continue
+            _ang = math.atan2(float(_tp.y) - float(a.y), float(_tp.x) - float(a.x))
+            if _kind == "melee":
+                _w = {"phase": "wind", "kind": "melee", "t": 0.0,
+                      "dur": AP_MELEE_WIND, "ang": _ang,
+                      "r": AP_MELEE_R, "hit": False}
+            elif _kind == "dash_exec":
+                _w = {"phase": "wind", "kind": "dash_exec", "t": 0.0,
+                      "dur": AP_EXEC_DASH_WIND, "ang": _ang,
+                      "len": AP_EXEC_DASH_LEN, "wid": AP_EXEC_DASH_WID,
+                      "sx": float(a.x), "sy": float(a.y), "hit": False}
+            else:
+                _w = {"phase": "wind", "kind": "dash", "t": 0.0,
+                      "dur": AP_DASH_WIND, "ang": _ang,
+                      "len": AP_DASH_LEN, "wid": AP_DASH_WID,
+                      "sx": float(a.x), "sy": float(a.y), "hit": False}
+            a._atk = _w
+            a._atk_cd = random.uniform(AP_ATK_CD_MIN, AP_ATK_CD_MAX)
+            try:
+                game.replay_event("boss_skill", f"使徒-{_kind}", a.x, a.y, 0,
+                                  tag="apostle")
+            except Exception:
+                pass
+            continue
+
+        # 推进
+        _atk["t"] = float(_atk.get("t", 0.0)) + dt
+        _kind = _atk.get("kind")
+        if _atk.get("phase") == "wind":
+            if _atk["t"] < _atk.get("dur", 1.0):
+                continue
+            # 前摇结束 → 进入命中/冲刺阶段
+            if _kind == "melee":
+                _atk["phase"] = "hit"
+                _atk["t"] = 0.0
+                _hit_melee(game, a, _atk, players)
+            else:
+                _atk["phase"] = "go"
+                _atk["t"] = 0.0
+                _atk["sx"], _atk["sy"] = float(a.x), float(a.y)
+                _atk["ex"] = float(a.x) + math.cos(_atk["ang"]) * _atk["len"]
+                _atk["ey"] = float(a.y) + math.sin(_atk["ang"]) * _atk["len"]
+        elif _atk.get("phase") == "hit":
+            # 宽幅普攻的命中窗（0.22s，扫过一圈）
+            if _atk["t"] >= 0.22:
+                a._atk = None
+        elif _atk.get("phase") == "go":
+            _go_dur = AP_EXEC_DASH_GO if _kind == "dash_exec" else AP_DASH_GO
+            _k = min(1.0, _atk["t"] / max(0.01, _go_dur))
+            # 沿走廊推进（用插值，避免高速穿模）
+            a.x = float(_atk["sx"]) + (float(_atk["ex"]) - float(_atk["sx"])) * _k
+            a.y = float(_atk["sy"]) + (float(_atk["ey"]) - float(_atk["sy"])) * _k
+            try:
+                a.x, a.y = game.world.clamp_position(a.x, a.y, 24)
+            except Exception:
+                pass
+            if not _atk.get("hit"):
+                _hit_corridor(game, st, a, _atk, players)
+            if _k >= 1.0:
+                a._atk = None
+
+
+def _hit_melee(game, a, atk, players):
+    _r = float(atk.get("r", AP_MELEE_R))
+    for p in players:
+        if _dist2(p.x, p.y, a.x, a.y) <= (_r + 12) ** 2:
+            try:
+                p.take_damage(AP_MELEE_DMG, damage_type="skill")
+                game.floating_texts.append(_float(p.x, p.y - 44, "使徒·横扫", COL_MELEE))
+            except Exception:
+                pass
+
+
+def _hit_corridor(game, st, a, atk, players):
+    """冲刺命中：走廊（长方形）内的玩家。冲刺处决 = 直接处决。"""
+    _wid = float(atk.get("wid", AP_DASH_WID)) * 0.5
+    _sx, _sy = float(atk.get("sx", a.x)), float(atk.get("sy", a.y))
+    _ex, _ey = float(atk.get("ex", a.x)), float(atk.get("ey", a.y))
+    _kind = atk.get("kind")
+    for p in players:
+        if _seg_point_dist(float(p.x), float(p.y), _sx, _sy, _ex, _ey) > _wid + 14:
+            continue
+        atk["hit"] = True
+        if _kind == "dash_exec":
+            begin_execution(game, st, p, "使徒-冲刺处决")
+        else:
+            try:
+                p.take_damage(AP_DASH_DMG, damage_type="skill")
+                game.floating_texts.append(_float(p.x, p.y - 44, "使徒·冲撞", COL_DASH))
+            except Exception:
+                pass
+        break
+
+
 def _update_castling(game, st, god, apostles, dt):
     st["castling_t"] -= dt
     if st["castling_t"] > 0:
         return
-    st["castling_t"] = GOD_CASTLING_CD + random.uniform(-1.5, 2.5)
+    st["castling_t"] = GOD_CASTLING_CD + random.uniform(-2.5, 3.5)
     if not apostles:
         # v2.9.38：王车易位是伪神唯一允许的位移；没有使徒时改为短距离空间撕裂。
         ang = random.uniform(0, math.pi * 2)
@@ -378,11 +666,11 @@ def _update_castling(game, st, god, apostles, dt):
 
 
 def _update_apostle_zones(game, st, apostles, players, dt):
-    """v2.9.37：全局同时只允许 **1 个**使徒处决读条。
+    """v2.9.37/43：使徒「原地处决」读条。
 
-    旧版每个使徒各凭 _exe_cd 开圈，四个圈可能同时压上来，玩家没有
-    足够的反应/走位空间。现在改为「全局单读条 + 2.2 秒间隔」：
-    场上有圈时任何使徒都不再开新圈；圈结算后统一等冷却再轮到下一位。
+    这是**法术**型处决：圈直接落在目标玩家脚下（原地），读条结束仍在圈内
+    即被抹除 —— 中了之后不会"追着你跑"，但没跑出去就躲不掉。
+    全局同时只允许 1 个读条（+ 2.2 秒间隔），避免四圈齐压。
     """
     zones = [z for z in st.get("zones", []) if getattr(z.get('e'), 'alive', False)]
     st["zones"] = zones
@@ -390,13 +678,15 @@ def _update_apostle_zones(game, st, apostles, players, dt):
         return
     # 所有使徒的个体冷却都照常推进（不因为没轮到就停止恢复）
     for a in apostles:
-        a._exe_cd = float(getattr(a, '_exe_cd', random.uniform(1.0, 4.0)))
+        a._exe_cd = float(getattr(a, '_exe_cd', random.uniform(2.0, 5.0)))
         a._exe_cd -= dt
     st["next_exec_t"] = max(0.0, float(st.get("next_exec_t", 0.0)) - dt)
 
     # 场上已有读条：锁定，不再开第二个
     if not zones and st["next_exec_t"] <= 0.0:
-        _ready = [a for a in apostles if float(getattr(a, '_exe_cd', 0.0)) <= 0.0]
+        _ready = [a for a in apostles
+                  if float(getattr(a, '_exe_cd', 0.0)) <= 0.0
+                  and not getattr(a, "_atk", None)]
         if _ready:
             # 选离目标玩家最近的使徒，避免"远处使徒隔空处决"的突兀感
             def _near_player(a):
@@ -415,11 +705,14 @@ def _update_apostle_zones(game, st, apostles, players, dt):
                 a._exe_cd = APOSTLE_ZONE_CD
                 zones.append({
                     "e": a, "x": float(_zx), "y": float(_zy), "r": APOSTLE_ZONE_R,
-                    "t": 0.0, "warn": APOSTLE_WARN,
-                    "vx": random.uniform(-18, 18), "vy": random.uniform(-18, 18),
+                    "t": 0.0,
+                    "warn": random.uniform(APOSTLE_WARN_MIN, APOSTLE_WARN_MAX),
+                    "junk": "", "junk_t": 0.0,
+                    "vx": random.uniform(-14, 14), "vy": random.uniform(-14, 14),
                 })
                 try:
-                    game.replay_event("boss", "使徒-处决读条", _zx, _zy, 0, tag="apostle")
+                    game.replay_event("boss", "使徒-原地处决", _zx, _zy, 0, tag="apostle")
+                    _speak(game, a.x, a.y, "execution", dy=40, lifetime=1.4)
                 except Exception:
                     pass
 
@@ -444,10 +737,11 @@ def _update_apostle_zones(game, st, apostles, players, dt):
             # 一次处决结束后给玩家 2.2 秒喘息，再轮到下一位使徒
             st["next_exec_t"] = 2.2
 
+
 def _resolve_apostle_zone(game, st, z, players):
     for p in players:
         if _dist2(p.x, p.y, z["x"], z["y"]) <= (z["r"] + 14) ** 2:
-            begin_execution(game, st, p, "使徒-处决")
+            begin_execution(game, st, p, "使徒-原地处决")
 
 
 def _update_god_circles(game, st, god, apostles, players, dt):
@@ -458,6 +752,10 @@ def _update_god_circles(game, st, god, apostles, players, dt):
         c["t"] += dt
         c["x"] += c.get("vx", 0) * dt
         c["y"] += c.get("vy", 0) * dt
+        c["junk_t"] = float(c.get("junk_t", 0.0)) + dt
+        if c["junk_t"] >= 0.18:
+            c["junk_t"] = 0.0
+            c["junk"] = _junk(3)
         # v2.9.41：漂移过程中也要维持「领域圈不压处决圈」—— 4 秒漂移足够
         # 把一个圈推进处决圈里，之前的避让就白做了。
         _zx2, _zy2, _ok2 = _push_out_of_circles(c["x"], c["y"], c["r"],
@@ -467,17 +765,17 @@ def _update_god_circles(game, st, god, apostles, players, dt):
         else:
             c["vx"] = -float(c.get("vx", 0.0))
             c["vy"] = -float(c.get("vy", 0.0))
-        if c.get("state") == "gray" and c["t"] >= GOD_GRAY_TIME:
+        _gray = float(c.get("gray", GOD_GRAY_TIME))
+        _life = float(c.get("life", GOD_CIRCLE_LIFE))
+        if c.get("state") == "gray" and c["t"] >= _gray:
             # v2.9.41：颜色在刷圈时就已经定好（plan），这里只负责到点揭晓。
-            # 旧版每圈独立 34% 概率变绿 —— 会出现"一次刷 2 个圈全变红"，
-            # 玩家在场上找不到任何安全区。
             c["state"] = c.get("plan") or ("green" if random.random() < 0.45 else "red")
             c["vx"] = random.uniform(-24, 24)
             c["vy"] = random.uniform(-24, 24)
-        if c["t"] >= GOD_CIRCLE_LIFE and not c.get("resolved"):
+        if c["t"] >= _life and not c.get("resolved"):
             c["resolved"] = True
             _resolve_god_circle(game, st, c, players, bool(apostles))
-        if c["t"] >= GOD_CIRCLE_LIFE + 0.6:
+        if c["t"] >= _life + 0.6:
             c["dead"] = True
     st["circles"] = [c for c in circles if not c.get("dead")]
 
@@ -486,7 +784,7 @@ def _update_god_circles(game, st, god, apostles, players, dt):
         return
     if st["cast_t"] > 0:
         return
-    st["cast_t"] = GOD_CAST_CD
+    st["cast_t"] = GOD_CAST_CD + random.uniform(-1.5, 2.5)
     # v2.9.37：最多 2 个领域圈，并让它们分居目标两侧，避免叠在一起变成
     # 「必死合圈」。单圈难度也同步下降。
     n = random.randint(1, 2)
@@ -525,6 +823,9 @@ def _update_god_circles(game, st, god, apostles, players, dt):
             "x": _placed[0], "y": _placed[1], "r": r, "t": 0.0,
             "state": ("exec" if not apostles else "gray"),
             "plan": _plan,
+            "life": random.uniform(GOD_CIRCLE_LIFE_MIN, GOD_CIRCLE_LIFE_MAX),
+            "gray": random.uniform(GOD_GRAY_MIN, GOD_GRAY_MAX),
+            "junk": _junk(3), "junk_t": 0.0,
             "vx": random.uniform(-18, 18), "vy": random.uniform(-18, 18),
             "exec": not apostles,
         })
@@ -553,7 +854,6 @@ def _resolve_god_circle(game, st, c, players, apostles_alive):
             if id(p) in inside:
                 try:
                     p.hp = min(p.max_hp, p.hp + p.max_hp * 0.22)
-                    p.sync_hp_to_record() if hasattr(p, 'sync_hp_to_record') else None
                     game.floating_texts.append(_float(p.x, p.y - 40, "+22% 生命", COL_GREEN))
                 except Exception:
                     pass
@@ -604,7 +904,7 @@ def begin_execution(game, st, player, reason):
     st["executions"].append({"p": player, "t": 0.0, "reason": reason})
     try:
         game.replay_event("boss", reason, player.x, player.y, 0, tag="execute")
-        game.floating_texts.append(_float(player.x, player.y - 60, "ΜΟΙΡΑ 命定", COL_EXEC))
+        game.floating_texts.append(_float(player.x, player.y - 60, "定数 命数已定", COL_EXEC))
     except Exception:
         pass
 
@@ -643,29 +943,90 @@ def _kill_executed(game, st, p, reason):
 
 # ---------------------------------------------------------------- 绘制
 def _float(x, y, text, color):
-    from entities_pkg.effects import FloatingText
+    from ui_pkg.fx import FloatingText
     return FloatingText(x, y, text, color=color, lifetime=1.4)
 
 
 def draw_falsegod(game, surface, player=None):
+    """v2.9.43：**视口局部坐标**绘制（修复 P2 半屏完全不渲染伪神范围圈）。
+
+    旧版走的是全屏口径的世界→屏幕换算 —— 它会把视口原点 ox（P2 是 640）
+    一起加进坐标，而分屏时 surface 是 P2 的 subsurface（宽 640、本地原点 0），
+    于是所有图形都被画到 surface 外面，同时 set_clip 还按全屏坐标裁一刀，
+    结果 P2 屏幕上一个圈都看不到。现在统一用 view_params_for(player) 的
+    cam_x/cam_y/scale 得到**局部**坐标，裁剪到 surface 自身范围。
+    """
     st = getattr(game, 'falsegod', None)
     if not st:
         return
     _cam_x, _cam_y, _sc = game.view_params_for(player)
-    ox, oy, vw, vh = game.viewport_rect_for(player)
     _clip = surface.get_clip()
 
     def _s(wx, wy):
-        return game.world_to_screen(wx, wy, player)
+        return ((float(wx) - _cam_x) * _sc, (float(wy) - _cam_y) * _sc)
 
     try:
-        surface.set_clip(pygame.Rect(ox, oy, vw, vh))
+        surface.set_clip(surface.get_rect())
     except Exception:
         pass
 
+    _sw, _sh = surface.get_width(), surface.get_height()
+    # 没有使徒阵亡（4 个都在）→ 倒计时全部是乱码
+    _junk_mode = len(st.get("apostles", [])) >= APOSTLE_COUNT
+
     god = st.get("god")
 
-    # ---- 使徒处决圈 + 虚线路径
+    # ---- 使徒攻击预警：宽幅普攻 / 冲刺走廊 / 冲刺处决走廊
+    for a in st.get("apostles", []):
+        _atk = getattr(a, "_atk", None)
+        if not _atk:
+            continue
+        _kind = _atk.get("kind")
+        if _kind == "melee":
+            _pct = min(1.0, _atk.get("t", 0.0) / max(0.01, _atk.get("dur", 1.0))) \
+                if _atk.get("phase") == "wind" else 1.0
+            sx, sy = _s(a.x, a.y)
+            rp = float(_atk.get("r", AP_MELEE_R)) * _sc
+            _fill_circle(surface, COL_MELEE, sx, sy, rp * max(0.15, _pct), alpha=42)
+            _ring(surface, COL_MELEE, sx, sy, rp)
+            if _pct >= 1.0:
+                _fill_circle(surface, (255, 230, 170), sx, sy, rp, alpha=70)
+            _text(surface, "横扫", sx, sy - rp - 14, COL_MELEE, 13)
+            continue
+        # 走廊类：前摇阶段画预告矩形，冲刺阶段画残影
+        _sx0, _sy0 = float(_atk.get("sx", a.x)), float(_atk.get("sy", a.y))
+        _ang = float(_atk.get("ang", 0.0))
+        _len = float(_atk.get("len", AP_DASH_LEN))
+        _wid = float(_atk.get("wid", AP_DASH_WID))
+        _col = COL_DASH_EXEC if _kind == "dash_exec" else COL_DASH
+        _cx, _cy = math.cos(_ang), math.sin(_ang)
+        _nx, _ny = -_cy, _cx
+        # 走廊四角（世界坐标）
+        _q = [(_sx0 + _nx * _wid / 2, _sy0 + _ny * _wid / 2),
+              (_sx0 + _cx * _len + _nx * _wid / 2, _sy0 + _cy * _len + _ny * _wid / 2),
+              (_sx0 + _cx * _len - _nx * _wid / 2, _sy0 + _cy * _len - _ny * _wid / 2),
+              (_sx0 - _nx * _wid / 2, _sy0 - _ny * _wid / 2)]
+        _pts = [_s(*p) for p in _q]
+        if _atk.get("phase") == "wind":
+            _pct = min(1.0, _atk.get("t", 0.0) / max(0.01, _atk.get("dur", 1.0)))
+            _fill_poly(surface, _col, _pts, alpha=int(26 + 52 * _pct))
+            _poly_line(surface, _col, _pts, 2)
+            # 冲刺处决：内部再画箭头 + 处决纹，与普通冲刺区分
+            if _kind == "dash_exec":
+                _arrow_chevrons(surface, _sx0, _sy0, _ang, _len, _wid, _col, _s)
+                _mx, _my = _s(_sx0 + _cx * _len * 0.5, _sy0 + _cy * _len * 0.5)
+                _text(surface, (_junk(2) if _junk_mode else "处决"),
+                      _mx, _my - 18, (255, 190, 190), 13)
+            else:
+                _mx, _my = _s(_sx0 + _cx * _len * 0.5, _sy0 + _cy * _len * 0.5)
+                _text(surface, "冲刺", _mx, _my - 18, COL_DASH, 13)
+        else:
+            _fill_poly(surface, _col, _pts, alpha=70)
+            _poly_line(surface, (255, 240, 220), _pts, 2)
+            if _kind == "dash_exec":
+                _arrow_chevrons(surface, _sx0, _sy0, _ang, _len, _wid, (255, 220, 220), _s)
+
+    # ---- 使徒原地处决圈 + 虚线路径
     for z in st.get("zones", []):
         a = z.get("e")
         if a is None or not getattr(a, 'alive', False):
@@ -677,10 +1038,12 @@ def draw_falsegod(game, surface, player=None):
         _draw_dashed_line(surface, _s(a.x, a.y), (sx, sy), col, 7, 2)
         _ring(surface, col, sx, sy, rp)
         _ring(surface, (255, 90, 90), sx, sy, rp * (1.0 - _pct))
-        _arc(surface, (255, 210, 90), sx, sy, rp + 6, _pct)
-        if 0 <= sx <= ox + vw and 0 <= sy <= oy + vh:
-            _text(surface, f"ΜΟΙΡΑ {max(0.0, z['warn'] - z['t']):.1f}", sx, sy - rp - 18,
-                  (255, 120, 120), 15)
+        _arc(surface, (255, 210, 90), sx, sy, rp + 6,
+             (random.random() if _junk_mode else _pct))
+        if -60 <= sx <= _sw + 60 and -60 <= sy <= _sh + 60:
+            _left = max(0.0, z['warn'] - z['t'])
+            _label = _junk(3) if _junk_mode else f"{_left:.1f}"
+            _text(surface, f"定数 {_label}", sx, sy - rp - 18, (255, 120, 120), 15)
 
     # ---- 伪神领域圈
     for c in st.get("circles", []):
@@ -698,7 +1061,10 @@ def draw_falsegod(game, surface, player=None):
         _ring(surface, col, sx, sy, rp)
         if not c.get("resolved"):
             _arc(surface, (240, 240, 240), sx, sy, rp + 5,
-                 min(1.0, c["t"] / GOD_CIRCLE_LIFE))
+                 (random.random() if _junk_mode
+                  else min(1.0, c["t"] / float(c.get("life", GOD_CIRCLE_LIFE)))))
+            if _junk_mode and -40 <= sx <= _sw + 40 and -40 <= sy <= _sh + 40:
+                _text(surface, c.get("junk") or _junk(3), sx, sy, (225, 225, 232), 14)
 
     # ---- 伪神本体：抗性护盾弧 + 光环
     if god is not None and getattr(god, 'alive', False):
@@ -709,10 +1075,10 @@ def draw_falsegod(game, surface, player=None):
             for i in range(n):
                 a0 = -math.pi / 2 + i * (math.pi * 2 / 4)
                 _arc_seg(surface, (232, 226, 255), gx, gy, gr, a0, a0 + math.pi * 1.9 / 4)
-        _text(surface, f"ΑΠΟΣΤΟΛΟΙ {n}/4（抗性 {int(25 * n)}%）", gx, gy - gr - 16,
+        _text(surface, f"四柱 {n}/4（抗性 {int(25 * n)}%）", gx, gy - gr - 16,
               (226, 228, 244), 14)
         # 王车易位前兆
-        if st["castling_t"] < 1.2:
+        if st.get("castling_t", 99) < 1.4:
             _ring(surface, (240, 240, 255), gx, gy, gr + 8)
 
     # ---- 处决演出（黑日吞噬）
@@ -720,15 +1086,16 @@ def draw_falsegod(game, surface, player=None):
         p = ex["p"]
         px, py = _s(p.x, p.y)
         k = min(1.0, ex["t"] / 1.45)
-        rr = int(90 * (0.3 + k))
+        rr = int(90 * (0.3 + k) * max(1.0, _sc))
         try:
             _surf = pygame.Surface((rr * 2, rr * 2), pygame.SRCALPHA)
             pygame.draw.circle(_surf, (8, 4, 10, int(200 * k)), (rr, rr), rr)
-            pygame.draw.circle(_surf, (150, 20, 40, int(160 * (1 - k))), (rr, rr), max(2, int(rr * 0.8)), 3)
+            pygame.draw.circle(_surf, (150, 20, 40, int(160 * (1 - k))), (rr, rr),
+                               max(2, int(rr * 0.8)), 3)
             surface.blit(_surf, (px - rr, py - rr))
         except Exception:
             pass
-        _text(surface, "ΜΟΙΡΑ 处决", px, py - 70, (255, 220, 220), 20)
+        _text(surface, "定数 处决", px, py - 70, (255, 220, 220), 20)
 
     # ---- 特效
     for fx in st.get("fx", []):
@@ -794,8 +1161,57 @@ def _fill_circle(surface, col, x, y, r, alpha=45):
         return
     try:
         _s = pygame.Surface((int(r * 2) + 2, int(r * 2) + 2), pygame.SRCALPHA)
-        pygame.draw.circle(_s, (col[0], col[1], col[2], alpha), (int(r) + 1, int(r) + 1), int(r))
+        pygame.draw.circle(_s, (col[0], col[1], col[2], alpha),
+                           (int(r) + 1, int(r) + 1), int(r))
         surface.blit(_s, (int(x - r) - 1, int(y - r) - 1))
+    except Exception:
+        pass
+
+
+def _fill_poly(surface, col, pts, alpha=60):
+    """半透明多边形（冲刺走廊）。"""
+    try:
+        _xs = [p[0] for p in pts]
+        _ys = [p[1] for p in pts]
+        _x0, _y0 = int(min(_xs)) - 2, int(min(_ys)) - 2
+        _w = int(max(_xs) - min(_xs)) + 5
+        _h = int(max(_ys) - min(_ys)) + 5
+        if _w <= 1 or _h <= 1:
+            return
+        _s = pygame.Surface((_w, _h), pygame.SRCALPHA)
+        pygame.draw.polygon(_s, (col[0], col[1], col[2], alpha),
+                            [(p[0] - _x0, p[1] - _y0) for p in pts])
+        surface.blit(_s, (_x0, _y0))
+    except Exception:
+        pass
+
+
+def _poly_line(surface, col, pts, w=2):
+    """只描边不填充（走廊边框）。"""
+    try:
+        _pp = [(int(p[0]), int(p[1])) for p in pts]
+        pygame.draw.polygon(surface, col, _pp, max(1, int(w)))
+    except Exception:
+        pass
+
+
+def _arrow_chevrons(surface, sx0, sy0, ang, ln, wid, col, _s):
+    """冲刺走廊内部的箭头纹（冲刺处决专用，和普通冲刺一眼分得开）。"""
+    try:
+        _cx, _cy = math.cos(ang), math.sin(ang)
+        _nx, _ny = -_cy, _cx
+        for _i in range(4):
+            _t = (_i + 1) / 5.0 * ln
+            _bx = sx0 + _cx * _t
+            _by = sy0 + _cy * _t
+            _half = wid * 0.34
+            _tip = _s(_bx + _cx * 30.0, _by + _cy * 30.0)
+            _l = _s(_bx - _cx * 10.0 + _nx * _half, _by - _cy * 10.0 + _ny * _half)
+            _r = _s(_bx - _cx * 10.0 - _nx * _half, _by - _cy * 10.0 - _ny * _half)
+            pygame.draw.line(surface, col, (int(_l[0]), int(_l[1])),
+                             (int(_tip[0]), int(_tip[1])), 2)
+            pygame.draw.line(surface, col, (int(_r[0]), int(_r[1])),
+                             (int(_tip[0]), int(_tip[1])), 2)
     except Exception:
         pass
 

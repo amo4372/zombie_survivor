@@ -7,6 +7,7 @@
      叠加显示时间轴与相关数据（血量/敌人数/击杀/事件流水）。
 """
 
+import math
 import os
 import time
 
@@ -106,13 +107,70 @@ class ReplayMixin:
                     _col = [_to_byte(v) for v in tuple(_c)[:3]]
                 except Exception:
                     _col = [255, 220, 140]
+                # v2.9.43：激光要存**真实终点**。旧版回放里按 laser_angle 硬
+                # 拉 320px 假长度，轨道炮看起来像一根短棍。现在存
+                # laser_end_x/y，回放按真实长度画三层光束。
+                _end_x = getattr(_p, 'laser_end_x', None)
+                _end_y = getattr(_p, 'laser_end_y', None)
+                if _end_x is None or _end_y is None:
+                    _ang0 = float(getattr(_p, 'laser_angle', 0) or 0)
+                    _end_x = float(getattr(_p, 'x', 0)) + math.cos(_ang0) * 320.0
+                    _end_y = float(getattr(_p, 'y', 0)) + math.sin(_ang0) * 320.0
                 _ex["bullets"].append([
                     round(float(getattr(_p, 'x', 0)), 1), round(float(getattr(_p, 'y', 0)), 1),
                     round(float(getattr(_p, 'vx', 0)), 1), round(float(getattr(_p, 'vy', 0)), 1),
                     _col, round(float(getattr(_p, 'size', 4) or 4), 1),
                     1 if getattr(_p, 'is_laser', False) else 0,
                     round(float(getattr(_p, 'laser_angle', 0) or 0), 3),
-                    int(getattr(_p, 'laser_width', 0) or 0)])
+                    int(getattr(_p, 'laser_width', 0) or 0),
+                    round(float(_end_x), 1), round(float(_end_y), 1)])
+        except Exception:
+            pass
+        # v2.9.43：导弹 / 钩爪 / 载具 / 防爆套装 —— 旧回放完全没有这些图层，
+        # 看录像时会觉得"技能像没生效"。这里只存轻量数值。
+        _ex["missiles"] = []
+        try:
+            for _m in (getattr(self, 'missiles', []) or [])[:10]:
+                _ex["missiles"].append([
+                    round(float(_m.get('x', 0)), 1), round(float(_m.get('y', 0)), 1),
+                    round(float(_m.get('tx', 0)), 1), round(float(_m.get('ty', 0)), 1),
+                    1 if float(_m.get('delay', 0) or 0) <= 0 else 0,
+                    1 if _m.get('is_nuke') else 0,
+                    round(float(_m.get('impact_r', 0) or 0), 1)])
+        except Exception:
+            pass
+        _ex["rigs"] = []
+        try:
+            for _i0, _pp in enumerate(self.registered_players()):
+                if _pp is None:
+                    continue
+                _tag = 1 if getattr(_pp, 'team_id', 0) else 0
+                if getattr(_pp, 'grapple_active', False):
+                    _hp2 = getattr(_pp, 'grapple_head_pos', None) or (_pp.x, _pp.y)
+                    _ex["rigs"].append([0, _i0, _tag,
+                                        round(float(_hp2[0]), 1), round(float(_hp2[1]), 1),
+                                        str(getattr(_pp, 'grapple_state', '') or '')])
+                _veh = getattr(_pp, 'vehicle', None) or getattr(_pp, 'riding_vehicle', None)
+                if _veh is not None:
+                    _ex["rigs"].append([1, _i0, _tag,
+                                        round(float(getattr(_veh, 'x', 0)), 1),
+                                        round(float(getattr(_veh, 'y', 0)), 1),
+                                        round(float(getattr(_veh, 'angle', 0) or 0), 1),
+                                        round(float(getattr(_veh, 'hp', 0) or 0), 1),
+                                        round(float(getattr(_veh, 'max_hp', 0) or 0), 1),
+                                        round(float(getattr(_veh, 'size', 26) or 26), 1),
+                                        round(float(getattr(_pp, 'x', 0)), 1),
+                                        round(float(getattr(_pp, 'y', 0)), 1)])
+                elif getattr(_pp, 'riot_equipped', False) or getattr(_pp, 'riot_gear', None):
+                    _rg = getattr(_pp, 'riot_gear', None)
+                    _facing = float(getattr(_pp, 'facing_angle', 0) or 0)
+                    _brk = bool(getattr(_rg, 'shield_broken', False))
+                    _whp = float(getattr(_rg, 'viewing_window_hp', 0) or 0)
+                    _ex["rigs"].append([2, _i0, _tag,
+                                        round(float(getattr(_pp, 'x', 0)), 1),
+                                        round(float(getattr(_pp, 'y', 0)), 1),
+                                        round(_facing, 1), 1 if _brk else 0,
+                                        round(_whp, 1)])
         except Exception:
             pass
         try:
@@ -424,6 +482,53 @@ class ReplayMixin:
                 _r.save()
         except Exception:
             pass
+
+    def _sync_saved_replays_from_disk(self):
+        """v2.9.43：把 replays/saved/ 里实际存在的 .zsr 补登记进 records。
+
+        双保险：① records 落盘现在真的会写（GameRecords.save）；
+        ② 即便 records 被清空/换机/旧版本存档，只要录像文件还在，
+        列表就能把它们重新捡回来 —— 玩家不会再"重启后回放全没了"。
+        """
+        try:
+            import os
+            _dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                'replays', 'saved')
+            if not os.path.isdir(_dir):
+                return 0
+            _r = getattr(self, 'records', None)
+            if _r is None or not isinstance(getattr(_r, 'data', None), dict):
+                return 0
+            _lst = _r.data.setdefault('saved_replays', [])
+            _known = set()
+            for _it in _lst:
+                try:
+                    _known.add(os.path.basename(str(_it.get('path', ''))))
+                except Exception:
+                    continue
+            _added = 0
+            for _fn in sorted(os.listdir(_dir)):
+                if not _fn.lower().endswith('.zsr'):
+                    continue
+                if _fn in _known:
+                    continue
+                _fp = os.path.join(_dir, _fn)
+                try:
+                    _mt = os.path.getmtime(_fp)
+                    _when = time.strftime("%Y-%m-%d %H:%M", time.localtime(_mt))
+                except Exception:
+                    _when = ""
+                _lst.append({"name": _fn, "path": _fp, "kind": "saved",
+                             "duration": 0.0, "time": _when, "recovered": True})
+                _added += 1
+            if _added:
+                if hasattr(_r, 'save'):
+                    _r.save()
+                elif hasattr(_r, '_save'):
+                    _r._save()
+            return _added
+        except Exception:
+            return 0
 
     def load_saved_replay(self, path):
         """从回放列表打开一个已保存的录像"""

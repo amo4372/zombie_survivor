@@ -41,6 +41,16 @@ class GameRecords:
         except Exception as e:
             print(f"[RECORDS] 保存记录失败: {e}")
 
+    def save(self):
+        """v2.9.43：对外公开的落盘入口。
+
+        旧版只有私有 `_save()`，而 `mix_replay._register_saved_replay` 用
+        `hasattr(records, 'save')` 判断是否落盘 —— 判定永远为 False，
+        所以"保存的回放"只活在内存的 `records.data` 里，**重启游戏就没了**。
+        这是回放丢失的根因，不是文件没写（.zsr 一直在 replays/saved/）。
+        """
+        self._save()
+
     def _ensure_structure(self):
         """
         【兼容旧存档】只补缺失字段，不覆盖旧存档已有数据

@@ -79,7 +79,9 @@ check(bool(_batch), "存在非处决圈可测变色")
 if _batch:
     _c0 = _batch[0]
     _c0["plan"] = "green"
-    _c0["t"] = fg.GOD_GRAY_TIME + 0.01
+    # v2.9.43：灰→变色/结算的时长改为每圈随机（4.6~6.8s 内），
+    # 断言要用这个圈自己的 gray 值，不能再写死 GOD_GRAY_TIME。
+    _c0["t"] = float(_c0.get("gray", fg.GOD_GRAY_TIME)) + 0.01
     _c0["state"] = "gray"
     random.seed(7)
     _before = _c0["state"]

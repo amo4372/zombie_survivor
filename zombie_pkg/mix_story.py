@@ -263,7 +263,13 @@ class StoryMixin:
         self._update_survivor_npc(current_minute)
 
         # 4. 地图时间到了，切换到下一张地图
+        # v2.9.43：伪神在场时**时间不再是结束条件** —— 只有击败它这一章才结束。
+        # 旧版时间到就直接推进下一张图，玩家正在打终局却被系统强行换图。
         time_limit = self.map_config.get("time_limit", 1200)
+        if getattr(self, "falsegod", None):
+            if self.map_time_elapsed > time_limit:
+                self.map_time_elapsed = float(time_limit) - 0.01
+            return
         if self.map_time_elapsed >= time_limit:
             self._advance_to_next_map()
 
