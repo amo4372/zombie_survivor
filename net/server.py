@@ -34,6 +34,7 @@ class GameServer:
         self.ip = local_ip()
         self.players = {0: {"id": 0, "name": str(host_name or "房主")[:12], "team": 0,
                             "ready": True, "weapon": None, "character": None,
+                            "weapon_level": 1, "char_level": 1,
                             "select_sent": False, "connected": True, "host": True}}
         self.conns = {}               # pid -> {"sock","lock","addr"}
         self.inputs = {0: {}}
@@ -176,7 +177,8 @@ class GameServer:
                 p["ready"] = bool(ready)
         self.broadcast_lobby()
 
-    def set_loadout(self, pid, weapon, character):
+    def set_loadout(self, pid, weapon, character,
+                    weapon_level=None, char_level=None):
         _all_sent = False
         with self._lock:
             p = self.players.get(pid)
@@ -184,11 +186,17 @@ class GameServer:
                 return
             p["weapon"] = weapon
             p["character"] = character
+            if weapon_level is not None:
+                p["weapon_level"] = max(1, int(weapon_level))
+            if char_level is not None:
+                p["char_level"] = max(1, int(char_level))
             p["select_sent"] = True
             _all_sent = all(q.get("select_sent") for q in self.players.values())
         self.broadcast_lobby()
         self._events.put({"type": "loadout", "id": pid,
-                          "weapon": weapon, "character": character})
+                          "weapon": weapon, "character": character,
+                          "weapon_level": p.get("weapon_level", 1),
+                          "char_level": p.get("char_level", 1)})
         # v2.10.0：所有人都选完就立刻开赛（不等 30 秒超时）。
         if _all_sent:
             self.finish_select()
@@ -324,6 +332,7 @@ class GameServer:
                     "id": pid, "name": name, "team": (pid - 1) % self.teams,
                     "ready": False, "weapon": hello.get("weapon"),
                     "character": hello.get("character"),
+                    "weapon_level": 1, "char_level": 1,
                     "select_sent": False, "connected": True, "host": False,
                 }
                 self.inputs[pid] = {}
@@ -350,7 +359,9 @@ class GameServer:
                 elif cmd == "team":
                     self.set_team(pid, msg.get("team", 0))
                 elif cmd == "loadout":
-                    self.set_loadout(pid, msg.get("weapon"), msg.get("character"))
+                    self.set_loadout(pid, msg.get("weapon"), msg.get("character"),
+                                     weapon_level=msg.get("weapon_level"),
+                                     char_level=msg.get("char_level"))
                 elif cmd == "start":
                     if pid == 0:
                         self.begin_select()

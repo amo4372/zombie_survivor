@@ -21,8 +21,13 @@ from net.protocol import local_ip
 NET_MAPS = [MapType.SCHOOL, MapType.STREET, MapType.DOWNTOWN,
             MapType.SUBURB, MapType.NUCLEAR_PLANT]
 
-NET_DEFAULT_WEAPONS = ["手枪", "步枪", "霰弹枪", "狙击枪", "机枪"]
-NET_DEFAULT_CHARS = ["幸存者", "医生", "士兵", "工程师"]
+# v2.10.3：真实显示名是"突击步枪/轻机枪"，旧值"步枪/机枪"解析不到，
+# 会静默退回默认武器。
+NET_DEFAULT_WEAPONS = ["手枪", "突击步枪", "霰弹枪", "狙击枪", "轻机枪"]
+# v2.10.3：旧值是“医生/士兵/工程师”，而 config.CHARACTERS 里根本没有
+# 这三个 key（真实为 医护兵/突击手/铁壁/疾行者/死神），选人页兜底写进去
+# 时 apply_character 直接拿不到配置 → 角色永远等于没选。
+NET_DEFAULT_CHARS = ["幸存者", "医护兵", "突击手", "疾行者", "铁壁"]
 
 
 class _NetProj:
@@ -199,7 +204,9 @@ class NetMixin:
         if others and any(not p.get("ready") for p in others):
             self.net_toast("还有玩家没有准备")
             return False
-        srv.set_loadout(0, self.net_cfg.get("weapon"), self.net_cfg.get("character"))
+        srv.set_loadout(0, self.net_cfg.get("weapon"), self.net_cfg.get("character"),
+                        weapon_level=self.net_cfg.get("weapon_level"),
+                        char_level=self.net_cfg.get("char_level"))
         return srv.begin_select()
 
     # ==================================================================
@@ -315,15 +322,39 @@ class NetMixin:
             self.net_toast("超时，已按当前选择（或默认）锁定配装", 2.5)
 
     def net_confirm_loadout(self, weapon, character):
+        """确认配装：统一转成「显示名 + 等级」，主机与客户端都能正确落地。"""
         self._net_ensure()
-        self.net_cfg["weapon"] = str(weapon or self.net_cfg.get("weapon"))
-        self.net_cfg["character"] = str(character or self.net_cfg.get("character"))
+        _wt = self._net_resolve_weapon(weapon or self.net_cfg.get("weapon"))
+        _wdisp = self.net_cfg.get("weapon")
+        _wlvl = 1
+        if _wt is not None:
+            try:
+                from weapons import Weapon as _W
+                _wdisp = _W(_wt).name
+                _wlvl = max(1, int(self.records.get_weapon_level(_wdisp)))
+            except Exception:
+                _wdisp = str(getattr(_wt, "name", _wdisp))
+        self.net_cfg["weapon"] = str(_wdisp or "")
+        self.net_cfg["weapon_key"] = getattr(_wt, "name", None) or ""
+        self.net_cfg["weapon_level"] = _wlvl
+        _cname = str(character or self.net_cfg.get("character") or "幸存者")
+        _clvl = 1
+        try:
+            _clvl = max(1, int(self.records.get_character_level(_cname)))
+        except Exception:
+            _clvl = 1
+        self.net_cfg["character"] = _cname
+        self.net_cfg["char_level"] = _clvl
         self.net_selected = True
         if self.net_role == "host" and self.net_server:
-            self.net_server.set_loadout(0, self.net_cfg["weapon"], self.net_cfg["character"])
+            self.net_server.set_loadout(0, self.net_cfg["weapon"], _cname,
+                                        weapon_level=_wlvl, char_level=_clvl)
         elif self.net_role == "client" and self.net_client:
             self.net_client.send({"cmd": "loadout", "weapon": self.net_cfg["weapon"],
-                                  "character": self.net_cfg["character"]})
+                                  "character": _cname,
+                                  "weapon_level": _wlvl, "char_level": _clvl})
+        # 注意：此时还没开赛，self.player 是上一局残留对象，配装在开赛
+        # （_net_host_start_match / _net_client_start_match）时统一应用。
 
     def net_send_chat(self, text):
         self._net_ensure()
@@ -424,21 +455,115 @@ class NetMixin:
     # ==================================================================
     # 开赛（主机）
     # ==================================================================
-    def _net_apply_loadout(self, player, weapon_name, char_name):
+    def _net_resolve_weapon(self, weapon):
+        """武器标识 → WeaponType。
+
+        v2.10.3：旧版 `_net_apply_loadout` 里 `from weapon_pool import
+        create_weapon_by_name` —— 这个模块/函数**在项目里根本不存在**，
+        ImportError 被 except 静默吃掉，于是联机选的武器从未生效
+        （永远是 start_game 给的默认手枪/单机选择）。现在按名字解析枚举，
+        同时兼容直接传 WeaponType / 枚举名（"RIFLE"）两种写法。
+        """
+        if weapon is None:
+            return None
         try:
-            from weapon_pool import create_weapon_by_name
-            if weapon_name:
-                w = create_weapon_by_name(weapon_name)
-                if w is not None:
-                    player.weapons = [w]
+            from config import WeaponType as _WT
+            from weapons import Weapon as _W
+        except Exception:
+            return None
+        if isinstance(weapon, _WT):
+            return weapon
+        _s = str(weapon).strip()
+        if not _s:
+            return None
+        try:
+            return _WT[_s.upper()]
+        except Exception:
+            pass
+        for _wt in _WT:
+            try:
+                if _W(_wt).name == _s:
+                    return _wt
+            except Exception:
+                continue
+        # 模糊兜底：老存档/旧版联机默认值里写的是"步枪""机枪"这类简称，
+        # 而真实显示名是"突击步枪""轻机枪"，直接找不到就会被静默忽略。
+        _cands = []
+        for _wt in _WT:
+            try:
+                _dn = _W(_wt).name
+            except Exception:
+                continue
+            if _s and (_s in _dn or _dn in _s):
+                _cands.append((abs(len(_dn) - len(_s)), _wt))
+        if _cands:
+            _cands.sort(key=lambda x: x[0])
+            return _cands[0][1]
+        return None
+
+    def _net_apply_loadout(self, player, weapon_name, char_name,
+                           weapon_level=None, char_level=None):
+        """把联机选好的武器/角色真正套到玩家身上（主机与客户端共用）。"""
+        if player is None:
+            return
+        # ---- 武器：替换武器列表并重置当前槽位 ----
+        _wt = self._net_resolve_weapon(weapon_name)
+        if _wt is not None:
+            try:
+                from weapons import Weapon as _W
+                from config import WeaponType as _WT
+                _lvl = 1
+                try:
+                    if weapon_level is not None:
+                        _lvl = max(1, int(weapon_level))
+                    else:
+                        _lvl = max(1, int(self.records.get_weapon_level(_W(_wt).name)))
+                except Exception:
+                    _lvl = 1
+                _w = _W(_wt, level=_lvl)
+                player.weapons = [_w]
+                # 投掷物开局附带手枪备用（与 Player.__init__ 同一规则）
+                if getattr(_w, "is_throwable", False):
+                    player.weapons.append(_W(_WT.PISTOL))
+                player.current_weapon_idx = 0
+                # 旧字段名兼容（部分渲染/HUD 代码读 current_weapon_index）
+                try:
                     player.current_weapon_index = 0
-        except Exception:
-            pass
-        try:
-            if char_name:
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        # ---- 角色：走统一入口 apply_character（词条真正生效）----
+        if char_name:
+            try:
+                from gamedata.models import apply_character
+                _cl = 1
+                try:
+                    if char_level is not None:
+                        _cl = max(1, int(char_level))
+                    else:
+                        _cl = max(1, int(self.records.get_character_level(char_name)))
+                except Exception:
+                    _cl = 1
+                # 名字不认识时回落到幸存者，避免"点了角色但什么都没发生"
+                try:
+                    from config import CHARACTERS as _CH
+                    if _CH and char_name not in _CH:
+                        char_name = "幸存者" if "幸存者" in _CH else char_name
+                except Exception:
+                    pass
+                apply_character(player, char_name, _cl)
                 player.character_name = char_name
-        except Exception:
-            pass
+                player._character_key = char_name
+                # 立即使血量/速度/暴击等合成属性生效
+                if hasattr(player, "_update_stats"):
+                    player._update_stats()
+                try:
+                    player.hp = player.max_hp
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
     def _net_host_start_match(self, match):
         self._net_ensure()
@@ -448,12 +573,34 @@ class NetMixin:
         self.net_cfg["map"] = int(match.get("map", 0) or 0)
         self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1, max(0, int(match.get("map", 0) or 0)))]
         self.config.pvp_enabled = self.net_cfg["teams"] > 1
+        # v2.10.3：先清掉单机装备页的角色，避免联机角色与单机角色叠加两次加成
+        self.selected_character = None
         self.human_player_count = max(1, len(players))
         self.net_team_count = self.net_cfg["teams"]
-        # 地图在 start_game 里被强制使用（避免双方地图不一致）
+        # v2.10.3：联机统一按限时对局跑（否则上一局是剧情/无尽快照会串规则）
+        try:
+            from config import GameMode as _GM
+            self.config.game_mode = _GM.TIMED
+        except Exception:
+            pass
+        # 地图在 start_game 里被强制使用（避免两端地图不一致）
         self.start_game()
         self.state = GameState.PLAYING
         self.net_player_map = {0: self.player}
+        # v2.10.3：房主自己也要吃联机选好的配装
+        # 旧版循环里 `pid == 0` 直接跳过，房主的武器/角色仍然是单机装备页那套
+        _me = next((q for q in players if int(q.get("id", -1)) == 0), None)
+        if _me:
+            try:
+                self.player.player_name = _me.get("name", "房主")
+            except Exception:
+                pass
+            try:
+                self.player.team_id = int(_me.get("team", 0) or 0) % max(1, self.net_cfg["teams"])
+            except Exception:
+                pass
+            self._net_apply_loadout(self.player, _me.get("weapon"), _me.get("character"),
+                                    _me.get("weapon_level"), _me.get("char_level"))
         _slot = 1
         for p in players:
             pid = int(p.get("id", 0))
@@ -476,7 +623,8 @@ class NetMixin:
                 pl.team_id = int(p.get("team", 0) or 0) % self.net_cfg["teams"]
             except Exception:
                 pl.team_id = 0
-            self._net_apply_loadout(pl, p.get("weapon"), p.get("character"))
+            self._net_apply_loadout(pl, p.get("weapon"), p.get("character"),
+                                    p.get("weapon_level"), p.get("char_level"))
             self.net_player_map[pid] = pl
         self.human_player_count = len(self.net_player_map)
         # 僵尸规模按玩家数放大（每个队附近都会刷，见 _net_host_frame）
@@ -685,12 +833,23 @@ class NetMixin:
         self.net_team_count = int(msg.get("teams", 1) or 1)
         self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1, max(0, int(msg.get("map", 0) or 0)))]
         self.config.pvp_enabled = self.net_team_count > 1
+        try:
+            from config import GameMode as _GM
+            self.config.game_mode = _GM.TIMED
+        except Exception:
+            pass
+        self.selected_character = None       # 同上：避免角色加成叠加两次
         self.start_game()
         self.state = GameState.PLAYING
-        # 自己的配装
+        # 自己的配装（武器 + 角色词条，等级由服务端随 match 一并下发）
         for p in players:
             if int(p.get("id", -1)) == int(self.net_you):
-                self._net_apply_loadout(self.player, p.get("weapon"), p.get("character"))
+                self._net_apply_loadout(self.player, p.get("weapon"), p.get("character"),
+                                        p.get("weapon_level"), p.get("char_level"))
+                try:
+                    self.player.player_name = p.get("name", "玩家")
+                except Exception:
+                    pass
                 try:
                     self.player.team_id = int(p.get("team", 0) or 0)
                 except Exception:

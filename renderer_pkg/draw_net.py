@@ -569,6 +569,18 @@ class NetUiMixin:
         _wn = g.net_cfg.get("weapon") or "步枪"
         _cn = g.net_cfg.get("character") or "幸存者"
         self._ntext("配装：%s / %s" % (_wn, _cn), 30, 524, (160, 200, 220))
+        # v2.10.3：把主机选定的地图明示出来（之前只写进协议，界面上看不到，
+        # 玩家选完地图毫无反馈，也分不清到底有没有生效）
+        try:
+            from zombie_pkg.mix_net import NET_MAPS
+            from config import MAP_CONFIGS as _MC
+            _mi = int(_rmeta.get("map", _lob.get("map", g.net_cfg.get("map", 0))) or 0)
+            _mk = NET_MAPS[min(len(NET_MAPS) - 1, max(0, _mi))]
+            _mname = (_MC.get(_mk) or {}).get("name") or str(_mk)
+        except Exception:
+            _mname = ""
+        if _mname:
+            self._ntext("地图：%s" % _mname, 30, 500, (210, 190, 150))
         if g.net_role == "host":
             if self._nbtn(DW - 420, DH - 92, 220, 56, "开始游戏", "lb_start",
                           color=(36, 130, 90)):

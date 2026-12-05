@@ -1162,6 +1162,21 @@ class GameCore:
                     MapType.SUBURB, MapType.NUCLEAR_PLANT])
                 self.map_config = MAP_CONFIGS[self.current_map]
                 logger.info(f"争分夺秒模式随机地图: {self.map_config['name']}")
+            # v2.10.3：联机地图必须在**任何模式**下生效。
+            # 旧版只写在 TIMED 分支里 —— 玩家上一局打过剧情/无尽后，
+            # game_mode 不是 TIMED，建房选的地图就被上面的 SCHOOL 兜底覆盖，
+            # 表现为"选哪张图都是校园"。
+            _nfm = getattr(self, "net_force_map", None)
+            if _nfm is not None:
+                self.current_map = _nfm
+                self.map_config = MAP_CONFIGS.get(_nfm, self.map_config)
+                try:
+                    self.current_map_index = STORY_MAP_ORDER.index(_nfm)
+                except Exception:
+                    pass
+                logger.info(f"联机强制地图: {self.map_config.get('name')}")
+                # 用掉即清，避免退出联机后单机局继续被这张图钉死
+                self.net_force_map = None
 
             # v2.4.0 全模式有限大地图（12000² 正方形）：删除无限地图
             self.world = GameWorld(map_type=self.current_map, limited=True)

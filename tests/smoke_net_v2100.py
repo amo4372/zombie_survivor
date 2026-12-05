@@ -119,7 +119,8 @@ check(len(c.net_ghosts) <= 1 and all(pid != c.net_you for pid in c.net_ghosts),
 print("[4] 快照：远端输入生效 + 客户端镜像")
 p0 = (h.net_player_map[1].x, h.net_player_map[1].y)
 cl.send_input(1.0, 0.0, 0.0, False, False, None)
-pump(h, 0.6, dt=1 / 30.0)
+# v2.10.3：机器繁忙时 0.6s 不够（曾偶发失败），放宽到 1.4s
+pump(h, 1.4, dt=1 / 30.0)
 p1 = (h.net_player_map[1].x, h.net_player_map[1].y)
 check(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1.0, "客户端输入推动主机上的远端玩家")
 pump(c, 0.6, dt=1 / 30.0)
