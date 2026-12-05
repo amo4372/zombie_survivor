@@ -1,0 +1,861 @@
+# -*- coding: utf-8 -*-
+"""NetMixin —— 网络联机（v2.10.0）
+
+架构（主机权威）：
+  host  : 唯一跑完整模拟的机器。其它玩家的输入（移动/瞄准/开火/技能）
+          由 GameServer 收上来，主机把输入套到对应的 Player 对象上，
+          再按 12Hz 广播「玩家 + 僵尸 + 子弹」快照。
+  client: 本地跑同一张地图、只负责自己的输入采集与画面渲染；
+          `enemies / projectiles / 其它玩家` 每帧用主机快照覆盖，
+          僵尸不跑本地 AI（否则会出现两套世界）。
+"""
+import math
+import random
+import time
+
+from config import GameState, SkillType, MapType
+from net import (GameServer, GameClient, RoomAnnouncer, RoomBrowser,
+                 DEFAULT_TCP_PORT)
+from net.protocol import local_ip
+
+NET_MAPS = [MapType.SCHOOL, MapType.STREET, MapType.DOWNTOWN,
+            MapType.SUBURB, MapType.NUCLEAR_PLANT]
+
+NET_DEFAULT_WEAPONS = ["手枪", "步枪", "霰弹枪", "狙击枪", "机枪"]
+NET_DEFAULT_CHARS = ["幸存者", "医生", "士兵", "工程师"]
+
+
+class _NetProj:
+    """客户端用来渲染主机子弹的轻量对象（只带渲染层需要的字段）。"""
+    __slots__ = ("x", "y", "prev_x", "prev_y", "vx", "vy", "color", "size",
+                 "alive", "tracer", "tracer_color", "is_laser", "is_flame",
+                 "pierce", "damage", "max_range", "traveled")
+
+    def __init__(self, x, y, vx, vy, color=(255, 230, 150), size=3):
+        self.x, self.y = float(x), float(y)
+        self.prev_x, self.prev_y = float(x), float(y)
+        self.vx, self.vy = float(vx), float(vy)
+        self.color, self.size = color, size
+        self.alive = True
+        self.tracer = True
+        self.tracer_color = (255, 232, 180)
+        self.is_laser = False
+        self.is_flame = False
+        self.pierce = 1
+        self.damage = 1
+        self.max_range = 10000
+        self.traveled = 0
+
+
+class _NetGhost:
+    """其它玩家在客户端上的替身（渲染层只需要位置/朝向/标签）。"""
+    __slots__ = ("x", "y", "tx", "ty", "facing_angle", "team_id", "name", "hp",
+                 "max_hp", "alive", "downed", "color", "size", "weapon_name")
+
+    def __init__(self, pid, name, team, x, y):
+        self.x, self.y = float(x), float(y)
+        self.facing_angle = 0.0
+        self.team_id = int(team or 0)
+        self.name = str(name or ("玩家%d" % pid))
+        self.hp, self.max_hp = 100, 100
+        self.alive = True
+        self.downed = False
+        self.color = [(90, 200, 255), (255, 170, 80), (150, 255, 120),
+                      (230, 130, 255), (255, 220, 90), (150, 200, 255)][pid % 6]
+        self.size = 16
+        self.weapon_name = ""
+
+
+class NetMixin:
+    NET_TICK_HZ = 12.0
+    NET_INPUT_HZ = 20.0
+
+    # ==================================================================
+    # 状态初始化
+    # ==================================================================
+    def _net_ensure(self):
+        if getattr(self, "_net_inited", False):
+            return
+        self._net_inited = True
+        self.net_role = None            # None / "host" / "client"
+        self.net_server = None
+        self.net_client = None
+        self.net_announcer = None
+        self.net_browser = None
+        self.net_error = ""
+        self.net_notice = ""
+        self.net_notice_timer = 0.0
+        self.net_rooms = []
+        self.net_room_sel = 0
+        self.net_lobby = {}
+        self.net_you = 0
+        self.net_chat_log = []
+        self.net_chat_scroll = 0
+        self.net_chat_open = False
+        self.net_field = None
+        self.net_kb_open = False
+        self.net_chat_draft = ""
+        self.net_kb_shift = False
+        self.net_selected = False
+        self.net_select_left = 0.0
+        self.net_player_map = {}
+        self.net_mirror = {}
+        self.net_ghosts = {}
+        self.net_last_snap_t = 0.0
+        self.net_last_input_t = 0.0
+        self.net_snap = {}
+        self.net_cfg = {
+            "room_name": "我的房间",
+            "port": DEFAULT_TCP_PORT,
+            "password": "",
+            "player_name": "幸存者",
+            "teams": 2,
+            "map": 0,
+            "mode": "timed",
+            "weapon": "步枪",
+            "character": "幸存者",
+            "join_ip": "",
+            "join_port": DEFAULT_TCP_PORT,
+            "join_password": "",
+            "max_players": 8,
+        }
+        self.net_local_ip = local_ip()
+        self._net_known_enemies = set()
+        self.net_force_map = None
+        self._net_spawn_scaled = False
+        self.net_client_ready = False
+
+    # ==================================================================
+    # 通用：提示 / 聊天
+    # ==================================================================
+    def net_toast(self, text, seconds=2.4):
+        self._net_ensure()
+        self.net_notice = str(text or "")
+        self.net_notice_timer = float(seconds)
+
+    def net_chat_append(self, name, text, system=False):
+        self._net_ensure()
+        self.net_chat_log.append({"name": str(name or "系统"), "text": str(text or "")[:160],
+                                  "t": time.time(), "system": bool(system)})
+        if len(self.net_chat_log) > 120:
+            del self.net_chat_log[:-120]
+        if getattr(self, "net_chat_open", False):
+            self.net_chat_scroll = 0
+
+    # ==================================================================
+    # 主机：建房 / 开赛
+    # ==================================================================
+    def net_create_room(self):
+        self._net_ensure()
+        self.net_leave_session(quiet=True)
+        cfg = self.net_cfg
+        srv = GameServer(port=cfg.get("port", DEFAULT_TCP_PORT),
+                         room_name=cfg.get("room_name", "我的房间"),
+                         host_name=cfg.get("player_name", "房主"),
+                         password=cfg.get("password", ""),
+                         max_players=cfg.get("max_players", 8),
+                         map_id=cfg.get("map", 0), mode=cfg.get("mode", "timed"),
+                         teams=cfg.get("teams", 2))
+        if not srv.start():
+            self.net_error = srv.error
+            return False
+        self.net_server = srv
+        self.net_role = "host"
+        self.net_you = 0
+        self.net_selected = False
+        self.net_lobby = srv.lobby_payload()
+        self.net_chat_log = []
+        self.net_chat_append("系统", "房间已创建：%s（%s:%d）" %
+                             (srv.room_name, srv.ip, srv.port), system=True)
+        try:
+            self.net_announcer = RoomAnnouncer(srv.room_summary)
+            self.net_announcer.start()
+        except Exception:
+            self.net_announcer = None
+        self.state = GameState.NET_LOBBY
+        return True
+
+    def net_host_set_teams(self, n):
+        self._net_ensure()
+        n = max(1, min(4, int(n)))
+        self.net_cfg["teams"] = n
+        if self.net_server:
+            self.net_server.teams = n
+            for p in self.net_server.players.values():
+                p["team"] = int(p.get("team", 0)) % n
+            self.net_server.broadcast_lobby()
+            self.net_lobby = self.net_server.lobby_payload()
+
+    def net_host_start(self):
+        self._net_ensure()
+        srv = self.net_server
+        if not srv:
+            return False
+        others = [p for p in srv.players.values() if not p.get("host")]
+        if others and any(not p.get("ready") for p in others):
+            self.net_toast("还有玩家没有准备")
+            return False
+        srv.set_loadout(0, self.net_cfg.get("weapon"), self.net_cfg.get("character"))
+        return srv.begin_select()
+
+    # ==================================================================
+    # 客户端：搜索 / 加入 / 离开
+    # ==================================================================
+    def net_start_browsing(self):
+        self._net_ensure()
+        if self.net_browser is None:
+            try:
+                self.net_browser = RoomBrowser()
+                self.net_browser.start()
+            except Exception:
+                self.net_browser = None
+        self.net_rooms = []
+
+    def net_refresh_rooms(self):
+        self._net_ensure()
+        if self.net_browser is not None:
+            self.net_rooms = self.net_browser.rooms()
+        else:
+            self.net_rooms = []
+
+    def net_join_room(self, ip=None, port=None, password=None):
+        self._net_ensure()
+        cfg = self.net_cfg
+        ip = str(ip or cfg.get("join_ip") or "").strip()
+        port = int(port or cfg.get("join_port") or DEFAULT_TCP_PORT)
+        password = cfg.get("join_password", "") if password is None else password
+        if not ip:
+            self.net_error = "请先填写房间 IP（局域网列表里点房间会自动填）"
+            return False
+        if self.net_client is not None:
+            try:
+                self.net_client.close()
+            except Exception:
+                pass
+        cl = GameClient(ip, port, name=cfg.get("player_name", "玩家"),
+                        password=password,
+                        weapon=cfg.get("weapon"), character=cfg.get("character"))
+        if not cl.connect_now():
+            self.net_error = cl.error
+            return False
+        self.net_client = cl
+        self.net_role = "client"
+        self.net_you = cl.you
+        self.net_lobby = cl.lobby or {}
+        self.net_selected = False
+        self.net_chat_log = []
+        self.net_chat_append("系统", "已加入房间：%s（%s:%d）" %
+                             (cl.room.get("name", "房间"), cl.room.get("ip", ip), cl.room.get("port", port)),
+                             system=True)
+        self.state = GameState.NET_LOBBY
+        return True
+
+    def net_leave_session(self, quiet=False):
+        self._net_ensure()
+        try:
+            if self.net_announcer is not None:
+                self.net_announcer.stop()
+        except Exception:
+            pass
+        try:
+            if self.net_server is not None:
+                self.net_server.stop()
+        except Exception:
+            pass
+        try:
+            if self.net_client is not None:
+                self.net_client.close()
+        except Exception:
+            pass
+        self.net_announcer = None
+        self.net_server = None
+        self.net_client = None
+        self.net_role = None
+        self.net_player_map = {}
+        self.net_mirror = {}
+        self.net_ghosts = {}
+        # 注意：绝不能在这里把 _net_inited 复位 —— 建房/加入内部会先调
+        # leave_session，复位后再 _net_ensure 会把刚建好的房间实例清空。
+        if not quiet:
+            self.net_chat_log = []
+
+    def net_select_tick(self, dt):
+        """选人页倒计时：30 秒没选自动给默认配装。"""
+        self._net_ensure()
+        if self.state != GameState.NET_LOADOUT:
+            return
+        self.net_select_left -= float(dt)
+        if self.net_select_left <= 0 and not self.net_selected:
+            self.net_confirm_loadout(self.net_cfg.get("weapon") or NET_DEFAULT_WEAPONS[0],
+                                     self.net_cfg.get("character") or NET_DEFAULT_CHARS[0])
+            self.net_toast("超时，已自动选择默认武器与角色", 2.5)
+
+    def net_confirm_loadout(self, weapon, character):
+        self._net_ensure()
+        self.net_cfg["weapon"] = str(weapon or self.net_cfg.get("weapon"))
+        self.net_cfg["character"] = str(character or self.net_cfg.get("character"))
+        self.net_selected = True
+        if self.net_role == "host" and self.net_server:
+            self.net_server.set_loadout(0, self.net_cfg["weapon"], self.net_cfg["character"])
+        elif self.net_role == "client" and self.net_client:
+            self.net_client.send({"cmd": "loadout", "weapon": self.net_cfg["weapon"],
+                                  "character": self.net_cfg["character"]})
+
+    def net_send_chat(self, text):
+        self._net_ensure()
+        text = str(text or "").strip()
+        if not text:
+            return
+        if self.net_role == "host" and self.net_server:
+            self.net_server.chat(0, text)
+        elif self.net_role == "client" and self.net_client:
+            self.net_client.send({"cmd": "chat", "text": text})
+        else:
+            self.net_chat_append(self.net_cfg.get("player_name", "我"), text)
+
+    # ==================================================================
+    # 每帧轮询（大厅/选人/局内都走这里）
+    # ==================================================================
+    def net_poll(self, dt):
+        self._net_ensure()
+        if self.net_notice_timer > 0:
+            self.net_notice_timer -= dt
+        if self.net_role == "host":
+            self._net_poll_host(dt)
+        elif self.net_role == "client":
+            self._net_poll_client(dt)
+        self.net_select_tick(dt)
+
+    def _net_poll_host(self, dt):
+        srv = self.net_server
+        if srv is None:
+            return
+        srv.tick()
+        for ev in srv.poll():
+            et = ev.get("type")
+            if et == "chat":
+                self.net_chat_append(ev.get("name"), ev.get("text"))
+            elif et == "join":
+                self.net_chat_append("系统", "%s 加入了房间" % ev.get("name"), system=True)
+            elif et == "leave":
+                self.net_chat_append("系统", "%s 离开了房间" % ev.get("name"), system=True)
+            elif et == "select_start":
+                self.net_selected = False
+                self.net_select_left = float(ev.get("seconds", 30.0))
+                self.state = GameState.NET_LOADOUT
+            elif et == "match_start":
+                self._net_host_start_match(ev.get("match") or {})
+        self.net_lobby = srv.lobby_payload()
+
+    def _net_poll_client(self, dt):
+        cl = self.net_client
+        if cl is None:
+            return
+        for msg in cl.poll():
+            mt = msg.get("type")
+            if mt == "lobby":
+                self.net_lobby = msg
+            elif mt == "chat":
+                self.net_chat_append(msg.get("name"), msg.get("text"))
+            elif mt == "select_start":
+                self.net_selected = False
+                self.net_select_left = float(msg.get("seconds", 30.0))
+                self.state = GameState.NET_LOADOUT
+            elif mt == "match_start":
+                self._net_client_start_match(msg)
+            elif mt == "match_end":
+                self.net_toast("对局结束：%s" % (msg.get("result") or {}).get("title", ""), 4)
+            elif mt == "error":
+                self.net_error = str(msg.get("text", "网络错误"))
+                self.net_toast(self.net_error, 4)
+            elif mt == "player_left":
+                self.net_chat_append("系统", "%s 掉线了" % msg.get("name"), system=True)
+            elif mt == "disconnected":
+                if self.state in (GameState.PLAYING, GameState.NET_LOBBY,
+                                  GameState.NET_LOADOUT):
+                    self.net_toast("与主机断开连接", 4)
+                    self.net_leave_session(quiet=True)
+                    self.state = GameState.NET_ROOM_LIST
+            elif mt == "welcome":
+                self.net_you = int(msg.get("you", 0))
+                self.net_you_name = msg.get("name")
+            elif mt == "snapshot":
+                self.net_snap = msg
+        # 从大厅同步自己的队伍
+        try:
+            for p in (self.net_lobby or {}).get("players", []) or []:
+                if int(p.get("id", -1)) == int(self.net_you):
+                    self.net_my_team = int(p.get("team", 0) or 0)
+        except Exception:
+            pass
+
+    # ==================================================================
+    # 开赛（主机）
+    # ==================================================================
+    def _net_apply_loadout(self, player, weapon_name, char_name):
+        try:
+            from weapon_pool import create_weapon_by_name
+            if weapon_name:
+                w = create_weapon_by_name(weapon_name)
+                if w is not None:
+                    player.weapons = [w]
+                    player.current_weapon_index = 0
+        except Exception:
+            pass
+        try:
+            if char_name:
+                player.character_name = char_name
+        except Exception:
+            pass
+
+    def _net_host_start_match(self, match):
+        self._net_ensure()
+        self.multiplayer_mode = "net"
+        players = match.get("players") or []
+        self.net_cfg["teams"] = int(match.get("teams", 2) or 2)
+        self.net_cfg["map"] = int(match.get("map", 0) or 0)
+        self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1, max(0, int(match.get("map", 0) or 0)))]
+        self.config.pvp_enabled = self.net_cfg["teams"] > 1
+        self.human_player_count = max(1, len(players))
+        self.net_team_count = self.net_cfg["teams"]
+        # 地图在 start_game 里被强制使用（避免双方地图不一致）
+        self.start_game()
+        self.state = GameState.PLAYING
+        self.net_player_map = {0: self.player}
+        _slot = 1
+        for p in players:
+            pid = int(p.get("id", 0))
+            if pid == 0 or not p.get("connected", True):
+                continue
+            _slot += 1
+            if _slot > 10:
+                break
+            tag = "P%d" % _slot
+            pl = self.ensure_player(tag, x=self.player.x + 60 * _slot,
+                                    y=self.player.y + 30 * _slot)
+            if pl is None:
+                continue
+            _slot_name = p.get("name", tag)
+            try:
+                pl.player_name = _slot_name
+            except Exception:
+                pass
+            try:
+                pl.team_id = int(p.get("team", 0) or 0) % self.net_cfg["teams"]
+            except Exception:
+                pl.team_id = 0
+            self._net_apply_loadout(pl, p.get("weapon"), p.get("character"))
+            self.net_player_map[pid] = pl
+        self.human_player_count = len(self.net_player_map)
+        # 僵尸规模按玩家数放大（每个队附近都会刷，见 _net_host_frame）
+        try:
+            hm = self.horde_manager
+            n = max(1, len(self.net_player_map))
+            hm.base_spawn_rate_normal = max(0.10, hm.base_spawn_rate_normal / (0.8 + 0.6 * (n - 1)))
+            hm.base_spawn_rate_horde = max(0.06, hm.base_spawn_rate_horde / (0.8 + 0.6 * (n - 1)))
+        except Exception:
+            pass
+        self._net_spawn_scaled = True
+        self._net_known_enemies = set(id(e) for e in self.enemies)
+        self.net_last_snap_t = 0.0
+        self.net_chat_append("系统", "联机对局开始：%d 名玩家 / %d 队" %
+                             (len(self.net_player_map), self.net_cfg["teams"]), system=True)
+
+    # ==================================================================
+    # 每帧（主机）
+    # ==================================================================
+    def net_host_frame(self, dt):
+        self._net_ensure()
+        self.net_poll(dt)
+        if self.state != GameState.PLAYING or self.net_role != "host":
+            return
+        for pid, pl in list(self.net_player_map.items()):
+            if pid == 0 or pl is None:
+                continue
+            inp = self.net_server.get_input(pid) if self.net_server else {}
+            if not inp:
+                continue
+            try:
+                self._net_apply_remote_input(pl, inp, dt)
+            except Exception:
+                pass
+        # 新刷出来的僵尸：往「随机队伍」附近挪，保证每队都有压力
+        try:
+            if self._net_spawn_scaled and len(self.net_player_map) > 1:
+                _new = [e for e in self.enemies if id(e) not in self._net_known_enemies]
+                for e in _new:
+                    self._net_relocate_spawn(e)
+                self._net_known_enemies = set(id(x) for x in self.enemies)
+        except Exception:
+            pass
+        # 快照
+        if time.time() - self.net_last_snap_t >= 1.0 / self.NET_TICK_HZ:
+            self.net_last_snap_t = time.time()
+            try:
+                self.net_server.broadcast_snapshot(self.net_build_snapshot())
+            except Exception:
+                pass
+
+    def _net_relocate_spawn(self, enemy):
+        try:
+            _teams = {}
+            for pid, pl in self.net_player_map.items():
+                if pl is None or not getattr(pl, "alive", True):
+                    continue
+                _teams.setdefault(int(getattr(pl, "team_id", 0) or 0), []).append(pl)
+            if not _teams:
+                return
+            team = random.choice(list(_teams.keys()))
+            anchor = random.choice(_teams[team]) if _teams[team] else self.player
+            ang = random.uniform(0, math.pi * 2)
+            dist = random.uniform(420, 760)
+            enemy.x = anchor.x + math.cos(ang) * dist
+            enemy.y = anchor.y + math.sin(ang) * dist
+        except Exception:
+            pass
+
+    def _net_apply_remote_input(self, pl, inp, dt):
+        aim = math.radians(float(inp.get("aim", 0) or 0))
+        mx = float(inp.get("mx", 0) or 0)
+        my = float(inp.get("my", 0) or 0)
+        _len = math.hypot(mx, my)
+        if _len > 1.0:
+            mx, my = mx / _len, my / _len
+        if getattr(pl, "can_act", lambda: True)():
+            pl.update(dt, mx, my, aim, self.world,
+                      sprinting=bool(inp.get("sprint")))
+            try:
+                pl.x, pl.y = self.world.clamp_position(pl.x, pl.y, pl.size)
+            except Exception:
+                pass
+        if inp.get("shoot"):
+            self._net_player_fire(pl, aim)
+        _skill = inp.get("skill")
+        if _skill:
+            self._net_player_cast(pl, _skill,
+                                  math.radians(float(inp.get("skill_angle", 0) or 0)),
+                                  float(inp.get("skill_ratio", 1) or 1))
+
+    def _net_player_fire(self, pl, angle):
+        try:
+            if getattr(pl, "riot_gear", None) is not None and pl.riot_gear.equipped:
+                return
+            w = pl.get_current_weapon() if hasattr(pl, "get_current_weapon") else None
+            if w is None or getattr(w, "cooldown_timer", 0) > 0:
+                return
+            projs = w.fire(pl.x, pl.y, angle, 1.0, getattr(pl, "speed_mult", 1.0),
+                           player=pl)
+            for p in projs:
+                p.owner = pl
+            self.projectiles.extend(projs)
+            try:
+                self.assets.play_sound("shoot")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _net_player_cast(self, pl, skill_name, angle, ratio):
+        try:
+            skill_type = getattr(SkillType, str(skill_name), None)
+            if skill_type is None:
+                return
+            if skill_type in getattr(pl, "active_skills", {}):
+                return
+            from config import get_skill_cooldown
+            cd = get_skill_cooldown(skill_type, getattr(pl, "cooldown_mult", 1.0))
+            _aimed = (skill_type in (SkillType.GRENADE, SkillType.AIRSTRIKE,
+                                     SkillType.BLACK_HOLE, SkillType.MEDIC_POD,
+                                     SkillType.DASH, SkillType.BLINK,
+                                     SkillType.GRAPPLE_PULL))
+            with self.acting_as(pl):
+                if _aimed:
+                    ok = bool(self._use_skill_aimed(skill_type, angle, ratio))
+                else:
+                    ok = bool(self._execute_skill(skill_type))
+            if ok:
+                pl.active_skills[skill_type] = cd
+        except Exception:
+            pass
+
+    def _net_after_update(self, dt):
+        """对局结束后把结果广播给客户端（主机权威）。"""
+        if self.net_role == "host" and self.net_server is not None:
+            if self.state in (GameState.GAME_OVER, GameState.VICTORY) and \
+                    self.net_server.state == "playing":
+                try:
+                    self.net_server.end_match({
+                        "title": str(getattr(self, "result_title", "") or "对局结束"),
+                        "victory": self.state == GameState.VICTORY,
+                    })
+                except Exception:
+                    pass
+
+    # ==================================================================
+    # 快照
+    # ==================================================================
+    def net_build_snapshot(self):
+        _players = []
+        for pid, pl in self.net_player_map.items():
+            if pl is None:
+                continue
+            _players.append({
+                "id": int(pid),
+                "x": round(float(pl.x), 1), "y": round(float(pl.y), 1),
+                "a": round(float(getattr(pl, "facing_angle", 0) or 0), 1),
+                "hp": int(getattr(pl, "hp", 0) or 0),
+                "mhp": int(getattr(pl, "max_hp", 100) or 100),
+                "alive": bool(getattr(pl, "alive", True)),
+                "down": bool(getattr(pl, "downed", False)),
+                "team": int(getattr(pl, "team_id", 0) or 0),
+                "name": str(getattr(pl, "player_name", "P%d" % pid)),
+            })
+        _enemies = []
+        for e in self.enemies[:400]:
+            try:
+                _enemies.append({
+                    "i": id(e),
+                    "t": getattr(getattr(e, "enemy_type", None), "name", "ZOMBIE_NORMAL"),
+                    "x": round(float(e.x), 1), "y": round(float(e.y), 1),
+                    "hp": int(getattr(e, "hp", 0) or 0),
+                    "mhp": int(getattr(e, "max_hp", 100) or 100),
+                    "s": int(getattr(e, "size", 16) or 16),
+                    "w": int(getattr(e, "wave", 1) or 1),
+                })
+            except Exception:
+                continue
+        _bullets = []
+        for b in self.projectiles[:220]:
+            try:
+                _bullets.append([round(float(b.x), 1), round(float(b.y), 1),
+                                 round(float(b.vx), 1), round(float(b.vy), 1)])
+            except Exception:
+                continue
+        return {
+            "players": _players,
+            "enemies": _enemies,
+            "bullets": _bullets,
+            "meta": {
+                "wave": int(getattr(getattr(self, "horde_manager", None), "horde_count", 0) or 0),
+                "horde": bool(getattr(getattr(self, "horde_manager", None), "horde_active", False)),
+                "alive": len(self.enemies),
+                "time": round(time.time(), 1),
+            },
+        }
+
+    # ==================================================================
+    # 开赛（客户端）
+    # ==================================================================
+    def _net_client_start_match(self, msg):
+        self._net_ensure()
+        self.multiplayer_mode = "net"
+        players = msg.get("players") or []
+        self.net_team_count = int(msg.get("teams", 1) or 1)
+        self.net_force_map = NET_MAPS[min(len(NET_MAPS) - 1, max(0, int(msg.get("map", 0) or 0)))]
+        self.config.pvp_enabled = self.net_team_count > 1
+        self.start_game()
+        self.state = GameState.PLAYING
+        # 自己的配装
+        for p in players:
+            if int(p.get("id", -1)) == int(self.net_you):
+                self._net_apply_loadout(self.player, p.get("weapon"), p.get("character"))
+                try:
+                    self.player.team_id = int(p.get("team", 0) or 0)
+                except Exception:
+                    pass
+        self.human_player_count = 1
+        self.net_mirror = {}
+        self.net_ghosts = {}
+        self.net_last_snap_t = 0.0
+        self.net_client_ready = True
+        self.net_chat_append("系统", "已进入联机对局", system=True)
+
+    # ==================================================================
+    # 每帧（客户端）
+    # ==================================================================
+    def net_client_frame(self, dt):
+        """客户端每帧：采输入 → 本地只跑自己的动作 → 用主机快照覆盖世界。"""
+        self._net_ensure()
+        self.net_poll(dt)
+        self._net_client_capture_input(dt)
+        # 本地 AI/子弹全部清空：客户端不跑第二套世界
+        self.enemies = []
+        self.projectiles = []
+        try:
+            self._update_playing(dt)
+        except Exception:
+            pass
+        self._net_apply_snapshot(dt)
+
+    def _net_client_capture_input(self, dt):
+        if self.net_client is None or time.time() - self.net_last_input_t < 1.0 / self.NET_INPUT_HZ:
+            return
+        self.net_last_input_t = time.time()
+        mx = my = 0.0
+        try:
+            mx, my = float(self.joystick.value_x), float(self.joystick.value_y)
+        except Exception:
+            pass
+        aim = 0.0
+        shoot = False
+        try:
+            aim = float(self.player.facing_angle) * math.pi / 180.0
+        except Exception:
+            pass
+        try:
+            self.aim_button.handle_touch(self.touch_events, self.scale)
+            aim = float(self.aim_button.angle)
+            shoot = bool(self.aim_button.is_shooting)
+        except Exception:
+            pass
+        # 键控：WASD + 鼠标
+        try:
+            keys = pygame.key.get_pressed() if False else None
+        except Exception:
+            keys = None
+        _skill = None
+        _skill_angle = aim
+        _skill_ratio = 1.0
+        try:
+            _camx, _camy, _vsc = self.view_params_for(self.player)
+            self.skill_caster.set_player_pos(self.player.x, self.player.y, _camx, _camy)
+            self.skill_caster.set_max_distance(self._get_skill_max_distance(self.selected_skill))
+            _cast = self.skill_caster.handle_touch(self.touch_events, self.scale)
+            if _cast and self.selected_skill is not None:
+                _skill = getattr(self.selected_skill, "name", str(self.selected_skill))
+                _skill_angle = float(self.skill_caster.angle)
+                _skill_ratio = float(getattr(self.skill_caster, "distance_ratio", 1.0))
+        except Exception:
+            pass
+        try:
+            self.net_client.send_input(mx, my, aim, shoot, False, _skill, _skill_angle, _skill_ratio)
+        except Exception:
+            pass
+
+    def _net_apply_snapshot(self, dt):
+        snap = self.net_snap
+        if not snap:
+            return
+        # 玩家
+        _me = None
+        for p in snap.get("players", []):
+            pid = int(p.get("id", -1))
+            if pid == self.net_you:
+                _me = p
+                continue
+            g = self.net_ghosts.get(pid)
+            if g is None:
+                g = _NetGhost(pid, p.get("name"), p.get("team"), p.get("x"), p.get("y"))
+                self.net_ghosts[pid] = g
+            g.tx, g.ty = float(p.get("x", 0)), float(p.get("y", 0))
+            g.facing_angle = float(p.get("a", 0) or 0)
+            g.team_id = int(p.get("team", 0) or 0)
+            g.hp = int(p.get("hp", 0) or 0)
+            g.max_hp = int(p.get("mhp", 100) or 100)
+            g.alive = bool(p.get("alive", True))
+            g.downed = bool(p.get("down", False))
+            # 平滑
+            g.x += (g.tx - g.x) * 0.35
+            g.y += (g.ty - g.y) * 0.35
+        if _me is not None:
+            _tx, _ty = float(_me.get("x", self.player.x)), float(_me.get("y", self.player.y))
+            self.player.x += (_tx - self.player.x) * 0.55
+            self.player.y += (_ty - self.player.y) * 0.55
+            self.player.hp = max(1, int(_me.get("hp", self.player.hp) or 1))
+            self.player.max_hp = int(_me.get("mhp", self.player.max_hp) or 100)
+            self.player.alive = bool(_me.get("alive", True))
+            self.player.downed = bool(_me.get("down", False))
+        # 僵尸
+        from entities_pkg.enemy import Enemy
+        from config import EnemyType
+        _cur = {}
+        for e in snap.get("enemies", []):
+            try:
+                _id = int(e.get("i"))
+                obj = self.net_mirror.get(_id)
+                if obj is None:
+                    _type = getattr(EnemyType, str(e.get("t", "ZOMBIE_NORMAL")), EnemyType.ZOMBIE_NORMAL)
+                    obj = Enemy(float(e.get("x", 0)), float(e.get("y", 0)), _type,
+                                int(e.get("w", 1) or 1))
+                    obj.alive = True
+                obj.tx, obj.ty = float(e.get("x", 0)), float(e.get("y", 0))
+                obj.x += (obj.tx - obj.x) * 0.45
+                obj.y += (obj.ty - obj.y) * 0.45
+                obj.hp = int(e.get("hp", 0) or 0)
+                obj.max_hp = int(e.get("mhp", 100) or 100)
+                obj.alive = True
+                _cur[_id] = obj
+            except Exception:
+                continue
+        self.net_mirror = _cur
+        self.enemies = list(_cur.values())
+        # 子弹
+        self.projectiles = []
+        for b in snap.get("bullets", []):
+            try:
+                self.projectiles.append(_NetProj(b[0], b[1], b[2], b[3]))
+            except Exception:
+                continue
+
+    # ==================================================================
+    # 客户端渲染：队友 + 局内聊天
+    # ==================================================================
+    def draw_net_ghosts(self, screen, cam_x, cam_y, scale):
+        if getattr(self, "net_role", None) is None:
+            return
+        # 主机：远端玩家是真实 Player（net_player_map），客户端：快照替身
+        _list = []
+        try:
+            if self.net_role == "host":
+                for pid, pl in (self.net_player_map or {}).items():
+                    if pid == 0 or pl is None:
+                        continue
+                    _list.append({
+                        "x": pl.x, "y": pl.y, "a": getattr(pl, "facing_angle", 0),
+                        "name": getattr(pl, "player_name", "P%d" % pid),
+                        "team": getattr(pl, "team_id", 0),
+                        "hp": getattr(pl, "hp", 100), "mhp": getattr(pl, "max_hp", 100),
+                        "alive": getattr(pl, "alive", True),
+                        "down": getattr(pl, "downed", False),
+                        "color": [(90, 200, 255), (255, 170, 80), (150, 255, 120),
+                                  (230, 130, 255), (255, 220, 90)][pid % 5],
+                    })
+            else:
+                _list = [{"x": g.x, "y": g.y, "a": g.facing_angle, "name": g.name,
+                          "team": g.team_id, "hp": g.hp, "mhp": g.max_hp,
+                          "alive": g.alive, "down": g.downed, "color": g.color}
+                         for g in (self.net_ghosts or {}).values()]
+        except Exception:
+            return
+        try:
+            import pygame
+            from config import WHITE, GRAY, RED, GREEN
+            for g in _list:
+                if not g["alive"] and not g["down"]:
+                    continue
+                sx = int((g["x"] - cam_x) * scale)
+                sy = int((g["y"] - cam_y) * scale)
+                if not (-40 < sx < screen.get_width() + 40 and -40 < sy < screen.get_height() + 40):
+                    continue
+                _r = max(6, int(14 * scale))
+                pygame.draw.circle(screen, g["color"], (sx, sy), _r)
+                pygame.draw.circle(screen, (20, 24, 30), (sx, sy), _r, 2)
+                _ang = math.radians(float(g["a"] or 0))
+                pygame.draw.line(screen, WHITE, (sx, sy),
+                                 (sx + math.cos(_ang) * _r * 1.4,
+                                  sy + math.sin(_ang) * _r * 1.4), 2)
+                try:
+                    _f = self.font_small
+                    _txt = _f.render(str(g["name"] or "队友"), True, WHITE)
+                    screen.blit(_txt, (sx - _txt.get_width() // 2, sy - _r - 16))
+                except Exception:
+                    pass
+                # 血条
+                pygame.draw.rect(screen, (40, 40, 44),
+                                 (sx - _r, sy + _r + 4, _r * 2, max(3, int(4 * scale))))
+                _hp = max(0.0, min(1.0, (g["hp"] or 0) / max(1, g["mhp"] or 1)))
+                pygame.draw.rect(screen, GREEN if _hp > 0.4 else RED,
+                                 (sx - _r, sy + _r + 4, int(_r * 2 * _hp), max(3, int(4 * scale))))
+        except Exception:
+            pass
+

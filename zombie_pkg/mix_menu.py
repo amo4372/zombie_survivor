@@ -295,7 +295,8 @@ class MenuMixin:
         ]
         # 多人游戏：同屏双人
         self.multiplayer_select_buttons = [
-            Button(cx, 240, 240, 55, "同屏双人", color=GOLD),
+            Button(cx, 210, 260, 55, "同屏双人", color=GOLD),
+            Button(cx, 300, 260, 55, "网络联机", color=(60, 150, 210)),
             Button(cx, 420, 200, 45, "返回", color=RED),
         ]
         # 剧情资料库相关

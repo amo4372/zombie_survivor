@@ -92,6 +92,31 @@ class RenderCore:
             self._draw_hud_edit()
         elif state == GameState.PLAY_SELECT:
             self._draw_play_select()
+        elif state == GameState.NET_ROOM_LIST:
+            try:
+                self._draw_net_room_list()
+            except Exception:
+                import traceback; traceback.print_exc()
+        elif state == GameState.NET_CREATE_ROOM:
+            try:
+                self._draw_net_create_room()
+            except Exception:
+                import traceback; traceback.print_exc()
+        elif state == GameState.NET_JOIN_ROOM:
+            try:
+                self._draw_net_join()
+            except Exception:
+                import traceback; traceback.print_exc()
+        elif state == GameState.NET_LOBBY:
+            try:
+                self._draw_net_lobby()
+            except Exception:
+                import traceback; traceback.print_exc()
+        elif state == GameState.NET_LOADOUT:
+            try:
+                self._draw_net_loadout()
+            except Exception:
+                import traceback; traceback.print_exc()
         elif state == GameState.MULTIPLAYER_SELECT:
             self._draw_multiplayer_select()
         elif state == GameState.MULTI_ROOM_CONFIG:
@@ -108,6 +133,11 @@ class RenderCore:
             self._draw_tutorial()
         elif state == GameState.PLAYING:
             self._draw_playing()
+            try:
+                self._draw_net_hud()
+                self._draw_net_toast()
+            except Exception:
+                pass
             # v2.5.8：开发者面板每玩家独立——任一玩家面板打开就绘制（各自锁在自己视口内）
             if getattr(self.game, 'dev_mode', False):
                 try:
@@ -118,6 +148,11 @@ class RenderCore:
                     self._draw_dev_panel()
         elif state == GameState.PAUSED:
             self._draw_playing()
+            try:
+                self._draw_net_hud()
+                self._draw_net_toast()
+            except Exception:
+                pass
             self._draw_pause()
         elif state == GameState.SKILL_SELECT:
             self._draw_playing()

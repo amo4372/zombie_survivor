@@ -117,6 +117,12 @@ class PlayMixin:
                 pass
             return
         self._draw_playing_core(self.game.player, self.game.camera)
+        # v2.10.0 联机：把其它玩家画进来（主机画远端 Player，客户端画快照替身）
+        try:
+            self.draw_net_ghosts(self.screen, getattr(self.game.camera, "x", 0),
+                                 getattr(self.game.camera, "y", 0), self.game.scale)
+        except Exception:
+            pass
         self._draw_hud()
         self._draw_subtitles()
         # v2.8.0 打击反馈：命中标记 + 受伤红晕

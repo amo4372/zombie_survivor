@@ -1255,6 +1255,9 @@ class InputMixin:
 
     def _handle_keydown(self, key):
         import time
+        # v2.10.0 联机聊天/输入框聚焦时，键盘只用于打字，不触发技能/暂停热键
+        if getattr(self, "net_field", None):
+            return
         # v2.9.12 主动格挡：B(P1) / M(P2)，轻点短格挡、按住长按蓄力
         if key in (pygame.K_b, pygame.K_m):
             self.on_block_key(key, True)

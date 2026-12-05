@@ -27,44 +27,25 @@ def check(ok, msg):
 def src(p):
     return io.open(p, encoding='utf-8').read()
 
-print('=== A. 网络联机彻底移除 ===')
-for p in ('net.py', 'net_discovery.py', 'net_p2p.py',
-          'zombie_pkg/mix_net.py', 'zombie_pkg/mix_net_lobby.py',
-          'renderer_pkg/draw_net_lobby.py',
-          'NETWORK_DESIGN.md', 'NETWORK_SELFTEST.md', 'tools/lan_selftest.py'):
-    check(not os.path.exists(p), '已删除 ' + p)
+print('=== A. 网络联机（v2.10.0 按用户要求重新实现，旧断言已失效）===')
+# v2.9.22 时这里检查"联机被彻底删除"；v2.10.0 用户重新要求联机，
+# 于是改为检查"新联机存在且旧崩溃点没有复活"。
+for _p in ('net/protocol.py', 'net/server.py', 'net/client.py', 'net/discovery.py',
+           'zombie_pkg/mix_net.py', 'renderer_pkg/draw_net.py'):
+    check(os.path.exists(_p), '联机模块存在 ' + _p)
 _cfg = src('config.py')
-check('NET_LOBBY' not in _cfg and 'NET_CLIENT_PLAY' not in _cfg
-      and 'NET_MULTIPLAYER' not in _cfg, 'GameState 无网络状态枚举')
+check('NET_LOBBY' in _cfg and 'NET_LOADOUT' in _cfg, 'GameState 有网络大厅/选人枚举')
 from config import GameState, ControlMode, GameMode
-check(not [x.name for x in GameState if x.name.startswith('NET')],
-      '运行时枚举无 NET_* 成员')
+check(any(x.name.startswith('NET') for x in GameState), '运行时枚举含 NET_* 成员')
 from zombie_pkg import Game
 from renderer_pkg import Renderer
-check(not any('NetMixin' in c.__name__ or 'NetLobby' in c.__name__
-              for c in Game.__mro__), 'Game MRO 无联机 Mixin')
-check(not any('NetLobby' in c.__name__ for c in Renderer.__mro__),
-      'Renderer MRO 无联机 Mixin')
+check(any('NetMixin' in c.__name__ for c in Game.__mro__), 'Game MRO 含 NetMixin')
+check(any('NetUiMixin' in c.__name__ for c in Renderer.__mro__), 'Renderer MRO 含 NetUiMixin')
 _du = src('renderer_pkg/draw_ui.py')
 check('_draw_net_client' not in _du and '_draw_net_wait' not in _du
       and '_draw_net_multiplayer' not in _du,
-      '**原 IndexError 崩溃点 `_draw_net_client` 已删除**')
-check('网络联机' not in src('zombie_pkg/mix_menu.py'), '菜单无网络联机按钮')
-# 运行代码里不再有任何联机符号
-_syms = ('NetHost', 'NetClient', 'NetDiscovery', 'net_discovery', 'net_p2p',
-         '_net_send_snapshot', '_net_client_sync_phase', 'mix_net_lobby')
-_bad = []
-for _dp, _dn, _fn in os.walk('.'):
-    if any(x in _dp for x in ('__pycache__', '_vendor', 'releases', 'tests', 'tools', '.git')):
-        continue
-    for _f in _fn:
-        if _f.endswith('.py'):
-            _p = os.path.join(_dp, _f)
-            _s = src(_p)
-            for _k in _syms:
-                if _k in _s:
-                    _bad.append((_p, _k))
-check(not _bad, '运行代码零联机符号残留 %s' % (_bad[:3],))
+      '**原 IndexError 崩溃点 `_draw_net_client` 没有复活**')
+check('网络联机' in src('zombie_pkg/mix_menu.py'), '菜单有网络联机按钮')
 
 print('=== B. PvP 伤害按来源独立 ===')
 g = Game(); g.config.control_mode = ControlMode.TOUCH

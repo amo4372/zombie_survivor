@@ -334,6 +334,11 @@ class GameCore:
 
         self.state = GameState.MENU
         self.previous_state = None
+        # v2.10.0：网络联机字段必须早于任何 __getattr__ 访问初始化
+        try:
+            self._net_ensure()
+        except Exception:
+            pass
 
         self.player = None
         # 观战模式
@@ -1151,7 +1156,8 @@ class GameCore:
                 self.map_transition_timer = 0.0
             # v2.2.0 争分夺秒：随机地图（替代原固定校园）
             if self.config.game_mode == GameMode.TIMED:
-                self.current_map = random.choice([
+                # v2.10.0：联机时用主机指定的固定地图，避免两端地图不一致
+                self.current_map = getattr(self, "net_force_map", None) or random.choice([
                     MapType.SCHOOL, MapType.STREET, MapType.DOWNTOWN,
                     MapType.SUBURB, MapType.NUCLEAR_PLANT])
                 self.map_config = MAP_CONFIGS[self.current_map]
@@ -2298,9 +2304,30 @@ class GameCore:
             else:
                 dt *= 0.3
 
+        # v2.10.0：大厅/选人页也要收网络消息（放在 PLAYING 分支之前）
+        try:
+            if self.state in (GameState.NET_LOBBY, GameState.NET_LOADOUT,
+                              GameState.NET_ROOM_LIST, GameState.NET_CREATE_ROOM,
+                              GameState.NET_JOIN_ROOM):
+                self.net_poll(dt)
+        except Exception:
+            pass
         if self.state == GameState.PLAYING:
-            # v2.2.5：决策树 AI 无批处理需求（即时 decide），无模型加载
-            self._update_playing(dt)
+            # v2.10.0 网络联机：主机跑完整模拟 + 收远端输入；客户端只跑本地动作
+            try:
+                if getattr(self, "net_role", None) == "client":
+                    self.net_client_frame(dt)
+                    self._net_after_update(dt)
+                elif getattr(self, "net_role", None) == "host":
+                    self.net_host_frame(dt)
+                    self._update_playing(dt)
+                    self._net_after_update(dt)
+                else:
+                    self._update_playing(dt)
+            except Exception:
+                if getattr(self, "net_role", None) is None:
+                    raise
+                self._update_playing(dt)
             # 开发者调试面板（v2.5.8：任一玩家面板打开即处理，各自独立）
             if self.dev_mode:
                 try:

@@ -87,6 +87,9 @@ class UiMixin:
                     if self.game.has_saved_game():
                         self.game.load_game_state()
                 elif i == 1:
+                    self.game.net_leave_session(quiet=True)
+                    self.game.state = GameState.NET_ROOM_LIST
+                elif i == 2:
                     self.game.state = GameState.PLAY_SELECT
                 elif i == 2:
                     self.game.state = GameState.STORY_ARCHIVE
@@ -3292,7 +3295,8 @@ class UiMixin:
         self.screen.blit(title, title.get_rect(center=(sw // 2, int(100 * scale))))
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
-        descs = ["同一屏幕，两个游戏画面，共享战场"]
+        descs = ["同一屏幕，两个游戏画面，共享战场",
+                 "局域网/热点联机：建房或加入，最多 8 人 · N 队"]
         for i, btn in enumerate(self.game.multiplayer_select_buttons):
             if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
                 if i == 0:
@@ -3312,11 +3316,14 @@ class UiMixin:
                         pass
                     self.game.state = GameState.MULTI_ROOM_CONFIG
                 elif i == 1:
+                    self.game.net_leave_session(quiet=True)
+                    self.game.state = GameState.NET_ROOM_LIST
+                elif i == 2:
                     self.game.state = GameState.PLAY_SELECT
             btn.draw(self.screen, self.game.font_large, scale)
             if i < len(descs):
                 d = self.game.font_small.render(descs[i], True, LIGHT_GRAY)
-                self.screen.blit(d, d.get_rect(center=(sw // 2, int((300 + i * 80) * scale))))
+                self.screen.blit(d, d.get_rect(center=(sw // 2, int((262 + i * 92) * scale))))
 
     def _draw_multi_room_config(self):
         """v2.2.11 同屏多人房间配置（下拉栏 + 逐玩家设置）：
