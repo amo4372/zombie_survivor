@@ -98,6 +98,10 @@ class NetMixin:
         self.net_kb_shift = False
         self.net_selected = False
         self.net_select_left = 0.0
+        # v2.10.2：联机选人页走同屏双人那套「先武器后角色」的分步流程
+        self.net_setup_step = "weapon"
+        self.net_sel_weapon = None      # WeaponType
+        self.net_sel_char = None        # 角色名
         self.net_player_map = {}
         self.net_mirror = {}
         self.net_ghosts = {}
@@ -250,6 +254,16 @@ class NetMixin:
         self.state = GameState.NET_LOBBY
         return True
 
+    def _net_close_ime(self):
+        """切页时收起输入法，避免大厅聊天框焦点残留到选人页。"""
+        self.net_field = None
+        self.net_kb_open = False
+        try:
+            import pygame
+            pygame.key.stop_text_input()
+        except Exception:
+            pass
+
     def net_leave_session(self, quiet=False):
         self._net_ensure()
         try:
@@ -286,9 +300,19 @@ class NetMixin:
             return
         self.net_select_left -= float(dt)
         if self.net_select_left <= 0 and not self.net_selected:
-            self.net_confirm_loadout(self.net_cfg.get("weapon") or NET_DEFAULT_WEAPONS[0],
-                                     self.net_cfg.get("character") or NET_DEFAULT_CHARS[0])
-            self.net_toast("超时，已自动选择默认武器与角色", 2.5)
+            # v2.10.2：优先用玩家在列表里已经点中的武器/角色，没有才回落默认
+            _w = None
+            try:
+                if getattr(self, "net_sel_weapon", None) is not None:
+                    from weapons import Weapon as _W
+                    _w = _W(self.net_sel_weapon).name
+            except Exception:
+                _w = None
+            _c = (getattr(self, "net_sel_char", None)
+                  or self.net_cfg.get("character") or NET_DEFAULT_CHARS[0])
+            self.net_confirm_loadout(_w or self.net_cfg.get("weapon") or NET_DEFAULT_WEAPONS[0],
+                                     _c)
+            self.net_toast("超时，已按当前选择（或默认）锁定配装", 2.5)
 
     def net_confirm_loadout(self, weapon, character):
         self._net_ensure()
@@ -342,6 +366,10 @@ class NetMixin:
             elif et == "select_start":
                 self.net_selected = False
                 self.net_select_left = float(ev.get("seconds", 30.0))
+                self.net_setup_step = "weapon"
+                self.net_sel_weapon = None
+                self.net_sel_char = None
+                self._net_close_ime()
                 self.state = GameState.NET_LOADOUT
             elif et == "match_start":
                 self._net_host_start_match(ev.get("match") or {})
@@ -360,6 +388,10 @@ class NetMixin:
             elif mt == "select_start":
                 self.net_selected = False
                 self.net_select_left = float(msg.get("seconds", 30.0))
+                self.net_setup_step = "weapon"
+                self.net_sel_weapon = None
+                self.net_sel_char = None
+                self._net_close_ime()
                 self.state = GameState.NET_LOADOUT
             elif mt == "match_start":
                 self._net_client_start_match(msg)

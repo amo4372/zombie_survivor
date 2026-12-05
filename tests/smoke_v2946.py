@@ -52,7 +52,8 @@ finally:
 # ======================================================================
 print("[2] 超重型机炮：射程 / 射速 / ADS / 防空")
 check(float(_t["range"]) >= 425.0, "射程 ≥ 425（Lv1 基准，旧版 200）")
-check(float(g._turret_fire_interval(1)) <= 0.10, "Lv1 射速 ≤ 0.10s/发（密集弹雨）")
+check(0.15 <= float(g._turret_fire_interval(1)) <= 0.20,
+      "Lv1 射速 0.15~0.20s/发（v2.10.2 由 0.10 下调）")
 check(float(g._turret_fire_interval(5)) < float(g._turret_fire_interval(1)) + 1e-9,
       "等级越高射速越快")
 # 打空中目标：造一个带 is_air 的假敌人

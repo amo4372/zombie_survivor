@@ -784,7 +784,7 @@ SKILL_COOLDOWNS = {
     # 基础主动技
     SkillType.DASH: 5.0,
     SkillType.GRENADE: 8.0,
-    SkillType.TURRET: 15.0,
+    SkillType.TURRET: 24.0,   # v2.10.2：15s → 24s（旧值配合 14~22s 待机近乎永久在线）
     SkillType.AIRSTRIKE: 35.0,   # v2.9.33 前摇/CD 拉长（导弹改为拖拽选点）
     SkillType.GRAPPLE_PULL: 2.0,
     SkillType.TIME_SLOW: 25.0,
@@ -832,6 +832,10 @@ def get_skill_cooldown(skill_type, cooldown_mult=1.0):
         mult = 1.0
     if mult < 0:
         mult = 1.0
+    # v2.10.2：机炮冷却下限保护 —— 老存档的数据库里仍写着 15s，
+    # 只改常量对已安装的玩家无效，这里统一兜底（与待机 8.7~13.5s 拉开）。
+    if skill_type == SkillType.TURRET:
+        return max(float(base) * mult, 24.0)
     return base * mult
 
 

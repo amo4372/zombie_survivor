@@ -62,22 +62,56 @@ class NetUiMixin:
 
     def _nbtn(self, x, y, w, h, label, key, color=NET_PANEL2, text_color=WHITE,
               enabled=True, big=True):
-        rect = self._nrect(x, y, w, h)
-        mouse_pos = pygame.mouse.get_pos()
-        mouse_pressed = pygame.mouse.get_pressed()
-        _bg = color if enabled else (44, 48, 54)
-        if enabled and rect.collidepoint(mouse_pos):
-            _bg = tuple(min(255, c + 22) for c in _bg)
-        pygame.draw.rect(self.screen, _bg, rect, border_radius=self._n(10))
+        """v2.10.2：复用项目自带的 ui.Button + _ui_page_click。
+
+        旧版直接读 pygame.mouse.get_pressed()[0] 的**持续按下态**，手指按住
+        期间每帧都判定一次点击 —— 表现为"点一下按钮，动作触发好几次"。
+        Button/_ui_page_click 走「down 记账、up 配对」的边沿判定，且触控与
+        鼠标分账，一次物理点击只放行一次；再加 260ms 去抖兜住 FINGER 与
+        MOUSE 合成事件分别抬起的双触发。
+        """
+        from ui import Button as _Btn
+        g = self.game
+        cache = getattr(g, "_net_btn_cache", None)
+        if cache is None:
+            cache = {}
+            g._net_btn_cache = cache
+        btn = cache.get(key)
+        if btn is None:
+            btn = _Btn(int(x), int(y), int(w), int(h), str(label),
+                       color=color,
+                       hover_color=tuple(min(255, c + 22) for c in color),
+                       text_color=text_color)
+            cache[key] = btn
+        else:
+            btn.base_x, btn.base_y = int(x), int(y)
+            btn.base_w, btn.base_h = int(w), int(h)
+        btn.text = str(label)
+        btn.color = color if enabled else (44, 48, 54)
+        btn.hover_color = tuple(min(255, c + 22) for c in btn.color)
+        btn.text_color = text_color if enabled else (120, 124, 132)
+        btn.enabled = bool(enabled)
+        btn.visible = True
+        btn.border_radius = 10
+        _f = self._nfont(big=big)
+        btn.draw(self.screen, _f, self._nscale())
+        # Button.draw 用 text_color 画描边（会是白边），这里补一层细描边
+        _r = btn.get_scaled_rect(self._nscale())
         pygame.draw.rect(self.screen, (72, 82, 98) if enabled else (56, 60, 66),
-                         rect, 1, border_radius=self._n(10))
-        f = self._nfont(big=big)
-        t = f.render(str(label), True, text_color if enabled else (120, 124, 132))
-        self.screen.blit(t, t.get_rect(center=rect.center))
+                         _r, 1, border_radius=10)
         if not enabled:
             return False
-        return self._clicked(rect, mouse_pos, mouse_pressed,
-                             self.game.touch_events, "net_%s" % key)
+        if self._ui_page_click({key: btn}, "netb:" + key) != key:
+            return False
+        _now = pygame.time.get_ticks()
+        ts = getattr(g, "_net_btn_ts", None)
+        if ts is None:
+            ts = {}
+            g._net_btn_ts = ts
+        if _now - int(ts.get(key, -10 ** 9)) < 260:
+            return False
+        ts[key] = _now
+        return True
 
     def _npanel(self, x, y, w, h, color=NET_PANEL, border=(52, 62, 78)):
         r = self._nrect(x, y, w, h)
@@ -86,6 +120,11 @@ class NetUiMixin:
         return r
 
     def _npage(self, title, subtitle=""):
+        # v2.10.2：每页重置本帧输入框矩形，并收集本帧"抬起"点，
+        # 供「点输入框以外的区域 → 失焦」使用（与开发者模式输入框一致）。
+        g = self.game
+        g._net_field_rects = []
+        self._net_collect_taps()
         self.screen.fill((12, 14, 19))
         _h = self._n(96)
         _band = pygame.Surface((self.screen.get_width(), _h), pygame.SRCALPHA)
@@ -106,6 +145,50 @@ class NetUiMixin:
             pygame.key.stop_text_input()
         except Exception:
             pass
+
+    # ---- v2.10.2：输入框交互（照开发者模式：点框聚焦、点其它区域失焦） ----
+    def _net_collect_taps(self):
+        """收集本帧"按下又抬起"的位置（手指 / 鼠标统一事件流）。"""
+        g = self.game
+        pts = []
+        for ev in list(getattr(g, "touch_events", []) or []):
+            try:
+                if ev.get("type") == "up":
+                    pts.append(tuple(ev.get("pos") or (0, 0)))
+            except Exception:
+                continue
+        g._net_tap_pts = pts
+        g._net_field_rects = []
+
+    def _net_tap_in(self, rect):
+        for p in getattr(self.game, "_net_tap_pts", []) or []:
+            if rect.collidepoint(p):
+                return True
+        return False
+
+    def _net_focus(self, fkey):
+        g = self.game
+        g.net_field = fkey
+        try:
+            pygame.key.start_text_input()
+        except Exception:
+            pass
+
+    def _net_blur_if_outside(self):
+        """点输入框与兜底键盘以外的任何区域 → 失焦（开发者输入框同款行为）。"""
+        g = self.game
+        if not getattr(g, "net_field", None):
+            return
+        _rects = list(getattr(g, "_net_field_rects", []) or [])
+        for p in getattr(g, "_net_tap_pts", []) or []:
+            if any(r.collidepoint(p) for r in _rects):
+                continue
+            # 兜底键盘区域不算"外部"，否则点键位会把输入框关掉
+            if getattr(g, "net_kb_open", False) and \
+                    p[1] >= self.screen.get_height() - self._n(300):
+                continue
+            self._net_blur()
+            return
 
     def _net_back(self, state, label="返回", key="back"):
         """统一返回按钮：右下角固定位置，任何页面都点得到。"""
@@ -159,10 +242,9 @@ class NetUiMixin:
                     self._net_submit_field(fkey)
                 elif ev.key == pygame.K_ESCAPE:
                     self._net_blur()
-                else:
-                    _u = getattr(ev, "unicode", "") or ""
-                    if _u and _u.isprintable():
-                        self._net_append(fkey, _u, limit)
+                # v2.10.2：字符只走 TEXTINPUT（含中文候选），KEYDOWN 不再补字，
+                # 否则系统输入法会「TEXTINPUT + KEYDOWN」各来一次 → 双字。
+                # 与开发者模式输入框的处理保持一致。
 
     def _net_append(self, fkey, ch, limit):
         cur = self._net_field_value(fkey)
@@ -193,9 +275,19 @@ class NetUiMixin:
             g.net_join_room()
 
     def _nfield(self, x, y, w, label, fkey, hint="", secret=False):
-        """设计坐标输入框；点击唤起系统输入法，右侧 ⌨ 键切换兜底键盘。"""
+        """设计坐标输入框；点击唤起系统输入法，右侧 KB 键切换兜底键盘。
+
+        v2.10.2：判定改为「抬起点落在框内」的边沿点击（不再读按住态），
+        并把框矩形登记到 _net_field_rects，页面结束时由 _net_blur_if_outside
+        统一处理"点其它区域失焦"。
+        """
         g = self.game
         rect = self._nrect(x, y, w, 52)
+        rects = getattr(g, "_net_field_rects", None)
+        if rects is None:
+            rects = []
+            g._net_field_rects = rects
+        rects.append(rect)
         pygame.draw.rect(self.screen, NET_INPUT, rect, border_radius=self._n(10))
         _focus = (getattr(g, "net_field", None) == fkey)
         pygame.draw.rect(self.screen, NET_ACCENT if _focus else (58, 68, 84),
@@ -214,15 +306,15 @@ class NetUiMixin:
             pygame.draw.line(self.screen, NET_ACCENT,
                              (_cx, rect.y + self._n(12)),
                              (_cx, rect.y + rect.height - self._n(12)), 2)
-        # ⌨ 兜底键盘切换
+        # KB 兜底键盘切换（也登记为输入区，避免切键盘时误判失焦）
         _kb_r = pygame.Rect(rect.right - self._n(40), rect.y + self._n(8),
                             self._n(32), rect.height - self._n(16))
+        rects.append(_kb_r)
         pygame.draw.rect(self.screen, (40, 48, 60) if not g.net_kb_open else (36, 90, 140),
                          _kb_r, border_radius=self._n(6))
         _kb = self._nfont().render("KB", True, WHITE)
         self.screen.blit(_kb, _kb.get_rect(center=_kb_r.center))
-        if self._clicked(_kb_r, pygame.mouse.get_pos(), pygame.mouse.get_pressed(),
-                         g.touch_events, "netkb_%s" % fkey):
+        if self._net_tap_in(_kb_r):
             g.net_field = fkey
             g.net_kb_open = not bool(g.net_kb_open)
             if not g.net_kb_open:
@@ -231,14 +323,10 @@ class NetUiMixin:
                 except Exception:
                     pass
             return val
-        if self._clicked(rect, pygame.mouse.get_pos(), pygame.mouse.get_pressed(),
-                         g.touch_events, "netf_%s" % fkey):
-            g.net_field = fkey
-            g.net_kb_open = False
-            try:
-                pygame.key.start_text_input()
-            except Exception:
-                pass
+        if self._net_tap_in(rect):
+            if not _focus:
+                g.net_kb_open = False
+                self._net_focus(fkey)
         return val
 
     _KB_ROWS = [
@@ -279,8 +367,7 @@ class NetUiMixin:
                 pygame.draw.rect(self.screen, (60, 70, 86), rect, 1, border_radius=self._n(8))
                 _lab = self._nfont().render(k, True, WHITE)
                 self.screen.blit(_lab, _lab.get_rect(center=rect.center))
-                if self._clicked(rect, pygame.mouse.get_pos(), pygame.mouse.get_pressed(),
-                                 g.touch_events, "netk_%d_%d" % (ri, ci)):
+                if self._net_tap_in(rect):
                     if k == "⌫":
                         self._net_backspace(g.net_field)
                     elif k == "完成":
@@ -355,6 +442,7 @@ class NetUiMixin:
             self._net_blur()
             g.state = GameState.NET_JOIN_ROOM
         self._net_keyboard()
+        self._net_blur_if_outside()
         self._draw_net_toast()
 
     # ==================================================================
@@ -394,6 +482,7 @@ class NetUiMixin:
                 g.state = GameState.NET_CREATE_ROOM
         self._net_back(GameState.NET_ROOM_LIST, key="cr_back")
         self._net_keyboard()
+        self._net_blur_if_outside()
         self._draw_net_toast()
 
     # ==================================================================
@@ -428,6 +517,7 @@ class NetUiMixin:
                     g.net_cfg["join_port"] = int(r.get("port", 0) or 0)
         self._net_back(GameState.NET_ROOM_LIST, key="jn_back")
         self._net_keyboard()
+        self._net_blur_if_outside()
         self._draw_net_toast()
 
     # ==================================================================
@@ -498,6 +588,7 @@ class NetUiMixin:
             g.net_leave_session()
             g.state = GameState.NET_ROOM_LIST
         self._net_keyboard()
+        self._net_blur_if_outside()
         self._draw_net_toast()
 
     def _net_change_team(self, pid, delta):
@@ -552,41 +643,25 @@ class NetUiMixin:
     # 5) 选武器 / 角色（30 秒）
     # ==================================================================
     def _draw_net_loadout(self):
+        """v2.10.2：复用同屏双人的分阶段选择界面（只选自己的）。
+
+        旧版是自绘的 5 武器 + 4 角色小按钮，和项目里的选择列表完全不同
+        （武器/角色数量、解锁状态、详情、滚动都对不上）。现在直接走
+        `_draw_setup_pages()` 的同一套列表与流程：先武器、再角色，
+        "下一步"= 切换步骤，"确定开战"= 提交配装给主机。
+        """
         g = self.game
         self.net_text_pump()
-        _left = max(0, int(getattr(g, "net_select_left", 0) or 0))
-        self._npage("选择武器与角色",
-                    "全部玩家选完即开战 · 剩余 %d 秒（超时自动默认）" % _left)
-        from zombie_pkg.mix_net import NET_DEFAULT_WEAPONS, NET_DEFAULT_CHARS
-        _wsel = g.net_cfg.get("weapon") or NET_DEFAULT_WEAPONS[0]
-        _csel = g.net_cfg.get("character") or NET_DEFAULT_CHARS[0]
-        self._ntext("武器", 34, 132, (150, 162, 180), big=True)
-        for i, nm in enumerate(NET_DEFAULT_WEAPONS):
-            _sel = (nm == _wsel)
-            if self._nbtn(34 + i * 206, 166, 190, 64, nm, "lo_w_%d" % i,
-                          color=(36, 110, 150) if _sel else NET_PANEL2):
-                g.net_cfg["weapon"] = nm
-        self._ntext("角色", 34, 274, (150, 162, 180), big=True)
-        for i, nm in enumerate(NET_DEFAULT_CHARS):
-            _sel = (nm == _csel)
-            if self._nbtn(34 + i * 206, 308, 190, 64, nm, "lo_c_%d" % i,
-                          color=(36, 110, 150) if _sel else NET_PANEL2):
-                g.net_cfg["character"] = nm
-        if self._nbtn(34, DH - 92, 260, 56, "确定（准备好了）", "lo_ok",
-                      color=(36, 130, 90), enabled=not getattr(g, "net_selected", False)):
-            g.net_confirm_loadout(g.net_cfg.get("weapon"), g.net_cfg.get("character"))
-            g.net_toast("配装已确认，等待其他玩家…", 2)
-        if getattr(g, "net_selected", False):
-            self._ntext("已确认：%s / %s" % (g.net_cfg.get("weapon"), g.net_cfg.get("character")),
-                        320, DH - 76, NET_OK)
-        self._ntext("倒计时 %ds" % _left, 0, DH - 76,
-                    NET_WARN if _left <= 8 else (150, 162, 180), right_x=DW - 200)
-        if self._nbtn(DW - 160, DH - 92, 130, 56, "离开", "lo_back", color=(110, 50, 50)):
-            self._net_blur()
-            g.net_leave_session()
-            g.state = GameState.NET_ROOM_LIST
-        self._net_keyboard()
-        self._draw_net_toast()
+        if self._draw_setup_pages():
+            self._net_blur_if_outside()
+            self._draw_net_toast()
+            return
+        # 兜底（理论上不会走到）：回大厅
+        self._npage("选择武器与角色", "全部玩家选完即开战")
+        self._ntext("选择界面不可用，正在返回大厅…", 0, 300, NET_WARN,
+                    center_x=DW // 2)
+        if self._nbtn(DW - 160, DH - 92, 130, 56, "返回", "lo_back", color=(110, 50, 50)):
+            g.state = GameState.NET_LOBBY
 
     # ==================================================================
     # 6) 局内聊天按钮 + 聊天页
@@ -595,6 +670,9 @@ class NetUiMixin:
         g = self.game
         if getattr(g, "net_role", None) is None:
             return
+        # 局内聊天页：同样需要本帧抬起点来判定失焦
+        self._net_field_rects = []
+        self._net_collect_taps()
         _recent = [m for m in (g.net_chat_log or []) if not m.get("system")][-4:]
         _ry = 120
         for m in _recent:
@@ -624,6 +702,7 @@ class NetUiMixin:
             self._net_blur()
         self._net_chat_panel(56, 124, DW - 112, DH - 200, in_game=True)
         self._net_keyboard()
+        self._net_blur_if_outside()
 
     # ==================================================================
     # 提示条

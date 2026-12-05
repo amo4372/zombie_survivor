@@ -207,8 +207,10 @@ class EffectsMixin:
     # ------------------------------------------------------------------
     TURRET_BASE_RANGE = 380.0
     TURRET_RANGE_PER_LEVEL = 45.0
-    TURRET_BASE_SECONDS = 12.0
-    TURRET_SECONDS_PER_LEVEL = 2.0
+    # v2.10.2：待机时间与射速一起砍 —— 旧版 12+2×等级 秒持续 + 15s CD，
+    # 满级等于永久在线，且 0.055s 一发 × 双弹丸输出爆表。
+    TURRET_BASE_SECONDS = 7.5
+    TURRET_SECONDS_PER_LEVEL = 1.2
     TURRET_ADS_RADIUS = 260.0
 
     def _turret_target_is_air(self, target):
@@ -262,6 +264,8 @@ class EffectsMixin:
             "damage": t_damage,
             "range": t_range,
             "level": _lv,
+            # v2.10.2：记录归属玩家 —— 弹丸 owner 要用它，PvP 才能正确结算阵营
+            "owner": self.player,
             "multi": 1 if _lv < 4 else (2 if _lv < 5 else 3),
             "aim": -math.pi / 2.0,
             "ads_timer": 0.0,
@@ -273,25 +277,93 @@ class EffectsMixin:
             self.session.add_turret_deployed()
 
     def _turret_fire_interval(self, level):
-        """射速：Lv1 0.10s 一发，Lv5 0.055s —— 密集弹雨的手感。"""
-        return max(0.055, 0.10 - 0.011 * (max(1, int(level)) - 1))
+        """射速：Lv1 0.18s 一发，Lv5 0.12s（v2.10.2 由 0.10/0.055 下调）。"""
+        return max(0.12, 0.18 - 0.015 * (max(1, int(level)) - 1))
+
+    def _turret_is_player(self, target):
+        """目标是不是玩家实体（PvP 索敌/提前量用）。"""
+        if target is None:
+            return False
+        return (hasattr(target, "skill_tree") and
+                hasattr(target, "get_current_weapon"))
 
     def _turret_pick_targets(self, turret, count):
-        """挑目标：空中单位优先，其次按距离；返回 [(dist, enemy)]"""
-        targets = []
+        """v2.10.2 智能选目标；返回 [(dist, target)]
+
+        优先级：
+          1. PvP 下的敌对玩家（多人模式"优先锁人"，压过一切僵尸）
+          2. 空中单位（防空本职）
+          3. 残血小怪（场上残血怪 ≥3 且存在 Boss 时，优先扫掉它们，
+             避免炮塔把弹雨全喂给血厚的 Boss，小怪趁机贴脸）
+          4. 普通僵尸（按距离）
+          5. Boss（没有残血小怪时正常参与；有残血潮时排最后）
+        """
         rng = float(turret.get("range", 520) or 520)
-        for enemy in getattr(self, "enemies", [])[:]:
-            if not getattr(enemy, "alive", True):
+        owner = turret.get("owner") or getattr(self, "player", None)
+        ranked = []
+
+        # ---- 敌对玩家（仅 PvP）----
+        if owner is not None and bool(getattr(self.config, "pvp_enabled", False)):
+            _team = getattr(owner, "team_id", 0)
+            try:
+                _players = self._all_players()
+            except Exception:
+                _players = []
+            for _pp in _players:
+                if _pp is owner or not getattr(_pp, "alive", True) \
+                        or getattr(_pp, "downed", False):
+                    continue
+                if getattr(_pp, "team_id", 0) == _team:
+                    continue
+                try:
+                    _d = math.hypot(_pp.x - turret["x"], _pp.y - turret["y"])
+                except Exception:
+                    continue
+                if _d <= rng:
+                    ranked.append((0, _d, _pp))
+
+        # ---- 僵尸候选 ----
+        _mobs = []
+        _low_count = 0
+        _boss_present = False
+        for _e in getattr(self, "enemies", [])[:]:
+            if not getattr(_e, "alive", True):
                 continue
             try:
-                dist = math.hypot(enemy.x - turret["x"], enemy.y - turret["y"])
+                _d = math.hypot(_e.x - turret["x"], _e.y - turret["y"])
             except Exception:
                 continue
-            if dist <= rng:
-                _air = 1 if self._turret_target_is_air(enemy) else 0
-                targets.append((0 if _air else 1, dist, enemy))
-        targets.sort(key=lambda t: (t[0], t[1]))
-        return [(d, e) for _, d, e in targets[:max(1, count)]]
+            if _d > rng:
+                continue
+            _air = bool(self._turret_target_is_air(_e))
+            _boss = bool(getattr(_e, "is_boss", False))
+            try:
+                _hp = float(getattr(_e, "hp", 0) or 0)
+                _mhp = float(getattr(_e, "max_hp", 0) or 0)
+                _ratio = (_hp / _mhp) if _mhp > 0 else 1.0
+            except Exception:
+                _ratio = 1.0
+            _low = (not _boss) and _ratio <= 0.35
+            if _low:
+                _low_count += 1
+            if _boss:
+                _boss_present = True
+            _mobs.append((_d, _e, _air, _low, _boss))
+
+        _crowd = (_low_count >= 3 and _boss_present)
+        for _d, _e, _air, _low, _boss in _mobs:
+            if _air:
+                _rank = 1
+            elif _low:
+                _rank = 2          # 残血小怪优先补刀
+            elif _crowd and _boss:
+                _rank = 5          # 有残血潮时 Boss 排最后
+            else:
+                _rank = 3
+            ranked.append((_rank, _d, _e))
+
+        ranked.sort(key=lambda t: (t[0], t[1]))
+        return [(d, t) for _, d, t in ranked[:max(1, int(count))]]
 
     def _update_turrets(self, dt):
         if not hasattr(self, 'turrets'):
@@ -372,18 +444,22 @@ class EffectsMixin:
                             pass
                         _ang = math.atan2(dy, dx)
                         _spread = math.radians(1.6)
+                        _owner = turret.get("owner") or getattr(self, "player", None)
+                        _fast = (self._turret_target_is_air(tgt) or
+                                 self._turret_is_player(tgt))
                         for _r in range(2):
                             _a = _ang + random.uniform(-_spread, _spread)
-                            _spd = 26.0 if self._turret_target_is_air(tgt) else 24.0
+                            _spd = 26.0 if _fast else 24.0
                             proj = Projectile(
                                 turret["x"], turret["y"],
                                 math.cos(_a) * _spd, math.sin(_a) * _spd,
-                                max(6, int(turret.get("damage", 30) * 0.5)),
+                                # v2.10.2：单发系数 0.5 → 0.30，配合射速下调
+                                max(4, int(turret.get("damage", 30) * 0.30)),
                                 float(turret.get("range", 520) or 520),
                                 (255, 236, 140), 3, pierce=1
                             )
                             try:
-                                proj.owner = self.player
+                                proj.owner = _owner
                             except Exception:
                                 pass
                             self.projectiles.append(proj)

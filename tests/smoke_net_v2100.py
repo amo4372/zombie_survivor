@@ -261,7 +261,7 @@ _UI_BACK = [
     (GameState.NET_CREATE_ROOM, (1185, 656), "创建房间返回"),
     (GameState.NET_JOIN_ROOM, (1185, 656), "加入房间返回"),
     (GameState.NET_LOBBY, (1185, 656), "大厅离开"),
-    (GameState.NET_LOADOUT, (1185, 656), "选人页离开"),
+    (GameState.NET_LOADOUT, (120, 668), "选人页离开（复用分步选择页的「返回/离开」）"),
 ]
 for _st, (_bx, _by), _name in _UI_BACK:
     try:

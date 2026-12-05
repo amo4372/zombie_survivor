@@ -1148,7 +1148,13 @@ class UiMixin:
                 _GS.CHARACTER_SELECT_P1: ("char", "P1"),
                 _GS.WEAPON_SELECT_P2: ("weapon", "P2"),
                 _GS.CHARACTER_SELECT_P2: ("char", "P2")}
-        _info = _map.get(_st)
+        # v2.10.2：网络联机选人页复用同一套列表 —— 只选自己的武器/角色
+        _net_mode = (_st == _GS.NET_LOADOUT)
+        if _net_mode:
+            _step = str(getattr(g, "net_setup_step", "weapon") or "weapon")
+            _info = ("char" if _step == "char" else "weapon", "P1")
+        else:
+            _info = _map.get(_st)
         if _info is None:
             return False
         _kind, _who = _info
@@ -1158,22 +1164,37 @@ class UiMixin:
         self.screen.fill((14, 14, 20))
 
         # ---- 标题 ----
-        _title = {"map": "选择地图", "weapon": f"{_who} · 选择武器",
-                  "char": f"{_who} · 选择角色"}[_kind]
+        if _net_mode:
+            _pname = str((getattr(g, "net_cfg", {}) or {}).get("player_name") or "你")
+            _title = f"{_pname} · " + ("选择角色" if _kind == "char" else "选择武器")
+        else:
+            _title = {"map": "选择地图", "weapon": f"{_who} · 选择武器",
+                      "char": f"{_who} · 选择角色"}[_kind]
         try:
             _t = g.font_title.render(_title, True, (240, 240, 250))
             self.screen.blit(_t, _t.get_rect(center=(sw // 2, int(34 * sc))))
         except Exception:
             pass
         try:
-            _idx = int(getattr(g, 'setup_index', 0) or 0)
-            _tot = len(getattr(g, 'setup_steps', []) or [])
-            _sub = g.font_small.render(f"第 {_idx + 1} / {_tot} 步", True, (150, 150, 175))
+            if _net_mode:
+                _left = max(0, int(getattr(g, "net_select_left", 0) or 0))
+                _sub_txt = ("全部玩家选完即开战 · 剩余 %d 秒" % _left)
+                _sub_col = (255, 176, 72) if _left <= 8 else (150, 150, 175)
+                if getattr(g, "net_selected", False):
+                    _sub_txt = "配装已确认，等待其他玩家…"
+                    _sub_col = (120, 220, 150)
+            else:
+                _idx = int(getattr(g, 'setup_index', 0) or 0)
+                _tot = len(getattr(g, 'setup_steps', []) or [])
+                _sub_txt = f"第 {_idx + 1} / {_tot} 步"
+                _sub_col = (150, 150, 175)
+            _sub = g.font_small.render(_sub_txt, True, _sub_col)
             self.screen.blit(_sub, _sub.get_rect(center=(sw // 2, int(66 * sc))))
         except Exception:
             pass
 
         # ---- 数据行 ----
+        _locked = {}
         if _kind == "map":
             try:
                 from config import STORY_MAP_ORDER, MAP_CONFIGS
@@ -1182,12 +1203,20 @@ class UiMixin:
                 rows = []
         elif _kind == "weapon":
             try:
-                rows = [(r[0], r[1]) for r in g.get_weapon_shop_rows()]
+                _wrows = list(g.get_weapon_shop_rows())
+                rows = [(_r[0], _r[1]) for _r in _wrows]
+                for _r in _wrows:
+                    if len(_r) > 5 and _r[5]:
+                        _locked[_r[0]] = _r[5]
             except Exception:
                 rows = []
         else:
             try:
-                rows = [(r[0], r[0]) for r in g.get_character_shop_rows()]
+                _crows = list(g.get_character_shop_rows())
+                rows = [(_r[0], _r[0]) for _r in _crows]
+                for _r in _crows:
+                    if len(_r) > 6 and _r[6]:
+                        _locked[_r[0]] = _r[6]
             except Exception:
                 rows = []
         if not rows:
@@ -1249,8 +1278,24 @@ class UiMixin:
         except Exception:
             pass
 
-        _sel_field = self._setup_sel_field(_who, _kind)
-        _cur = getattr(g, _sel_field, None)
+        _sel_field = None
+        if _net_mode:
+            # 联机：选择存在自己的临时字段里（不污染单机/同屏双人的选中项）
+            if _kind == "weapon":
+                if getattr(g, "net_sel_weapon", None) is None and rows:
+                    _defw = (getattr(g, "net_cfg", {}) or {}).get("weapon")
+                    g.net_sel_weapon = next(
+                        (v for v, n in rows if n == _defw), rows[0][0])
+                _cur = getattr(g, "net_sel_weapon", None)
+            else:
+                if getattr(g, "net_sel_char", None) is None and rows:
+                    _defc = (getattr(g, "net_cfg", {}) or {}).get("character")
+                    g.net_sel_char = (_defc if any(n == _defc for _, n in rows)
+                                      else rows[0][0])
+                _cur = getattr(g, "net_sel_char", None)
+        else:
+            _sel_field = self._setup_sel_field(_who, _kind)
+            _cur = getattr(g, _sel_field, None)
         for _i, (_val, _name) in enumerate(rows[_scroll:_scroll + _visible]):
             _ry = _ly + _i * _row_h
             _rect = pygame.Rect(_lx + 6, _ry + 3, _lw - 12, _row_h - 8)
@@ -1262,9 +1307,15 @@ class UiMixin:
                 if _is_sel:
                     pygame.draw.rect(self.screen, (255, 200, 70), _rect, 2,
                                      border_radius=8)
-                _nt = g.font.render(str(_name), True,
-                                    (255, 255, 255) if _is_sel else (190, 190, 205))
+                _lk = _locked.get(_val)
+                _ncol = ((255, 120, 120) if _lk else
+                         ((255, 255, 255) if _is_sel else (190, 190, 205)))
+                _nt = g.font.render(str(_name), True, _ncol)
                 self.screen.blit(_nt, (_rect.x + 12, _rect.y + 12))
+                if _lk:
+                    _lkt = g.font_small.render(str(_lk), True, (255, 120, 120))
+                    self.screen.blit(_lkt, _lkt.get_rect(
+                        midright=(_rect.right - 10, _rect.centery)))
             except Exception:
                 pass
             # v2.9.9：命中判定按**行索引**而非严格矩形碰撞 ——
@@ -1275,10 +1326,16 @@ class UiMixin:
                 if not _hit and _lx <= _clicked[0] <= _lx + _lw \
                         and _ly <= _clicked[1] <= _ly + _lh:
                     _hit = (int((_clicked[1] - _ly) // _row_h) == _i)
-            if _hit:
+            if _hit and not _locked.get(_val):
                 try:
-                    setattr(g, _sel_field, _val)
-                    g.setup_choice_made = True
+                    if _net_mode:
+                        if _kind == "weapon":
+                            g.net_sel_weapon = _val
+                        else:
+                            g.net_sel_char = _val
+                    else:
+                        setattr(g, _sel_field, _val)
+                        g.setup_choice_made = True
                 except Exception:
                     pass
 
@@ -1302,8 +1359,13 @@ class UiMixin:
         _last = int(getattr(g, 'setup_index', 0)) >= \
             len(getattr(g, 'setup_steps', []) or []) - 1
         try:
-            _btns["next"].text = ("返回" if _detail_mode else
-                                  ("开始游戏" if _last else "下一步"))
+            if _net_mode:
+                _btns["next"].text = ("确定开战" if _kind == "char" else "下一步")
+                _btns["back"].text = ("上一步" if _kind == "char" else "离开房间")
+            else:
+                _btns["next"].text = ("返回" if _detail_mode else
+                                      ("开始游戏" if _last else "下一步"))
+                _btns["back"].text = "上一步"
         except Exception:
             pass
         for _k in ("next", "back"):
@@ -1313,6 +1375,29 @@ class UiMixin:
             _b.visible = (not _detail_mode) if _k == "back" else True
             _b.enabled = True
             if _hits == _k:
+                if _net_mode:
+                    # 联机选人：不启动本地对局，只推进自己的配装流程
+                    try:
+                        if _k == "next":
+                            if _kind == "char":
+                                _wn = (Weapon(g.net_sel_weapon).name
+                                       if getattr(g, "net_sel_weapon", None) is not None
+                                       else (g.net_cfg.get("weapon") or "手枪"))
+                                _cn = (getattr(g, "net_sel_char", None)
+                                       or g.net_cfg.get("character") or "幸存者")
+                                g.net_confirm_loadout(_wn, _cn)
+                                g.net_toast("配装已确认，等待其他玩家…", 2)
+                            else:
+                                g.net_setup_step = "char"
+                        else:
+                            if _kind == "char":
+                                g.net_setup_step = "weapon"
+                            else:
+                                g.net_leave_session()
+                                g.state = _GS.NET_ROOM_LIST
+                    except Exception:
+                        pass
+                    return True
                 if _k == "next":
                     if getattr(g, 'info_page_back', None) is not None:
                         _back = g.info_page_back
