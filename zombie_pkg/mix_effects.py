@@ -826,7 +826,7 @@ class EffectsMixin:
                 scaled_radius = grenade_skill.get_effective_radius()
             else:
                 scaled_damage = 300
-                scaled_radius = 200
+                scaled_radius = 150      # v2.9.44：无技能兜底半径同步下调（旧 200）
             explosion_radius = int(scaled_radius * 1.5 if has_nuke else scaled_radius)
             base_damage = int(scaled_damage * 1.6 if has_nuke else scaled_damage)
             # v2.5.0 燃烧弹机制：直接爆炸伤害低（转地面持续高伤，"踩上才持续受高伤"）

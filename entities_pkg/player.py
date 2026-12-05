@@ -715,6 +715,11 @@ class Player:
 
         # v2.9.31 护甲减伤：按等级换算减伤，并消耗耐久（耐久归零即爆甲）
         damage = self.absorb_with_armor(damage)
+        # v2.9.44：护甲的**爆炸抗性** —— 爆炸是钝性冲击，硬质护甲对它的吸收
+        # 明显好过刀砍/子弹（手雷、制导导弹、集束弹、核弹都属这一类）。
+        # 只在护甲还有耐久时生效，爆甲后自然归零。
+        if str(damage_type).lower() in self.EXPLOSION_DAMAGE_TYPES:
+            damage *= (1.0 - self.get_explosion_resist())
         # 魔法抗性：仅对魔法/爆炸/元素类伤害生效
         if damage_type in ("magic", "explosion", "fire", "poison", "energy", "thunder"):
             damage *= (1.0 - self.magic_resist)
@@ -834,12 +839,26 @@ class Player:
     # ==================== v2.9.31 护甲体系 ====================
     ARMOR_REDUCTION = (0.0, 0.10, 0.17, 0.24, 0.31, 0.38, 0.46)
     ARMOR_MAX_DUR = (0.0, 120.0, 170.0, 220.0, 280.0, 340.0, 420.0)
+    # v2.9.44：护甲附带的爆炸抗性（在护甲减伤之后**再乘一次**，不叠加到别的抗性表里）
+    ARMOR_EXPLOSION_RESIST = (0.0, 0.06, 0.09, 0.12, 0.15, 0.18, 0.22)
+    EXPLOSION_DAMAGE_TYPES = ("explosion", "blast", "grenade", "nuke",
+                              "airstrike", "missile", "fireball")
 
     def get_armor_reduction(self):
         _lv = int(getattr(self, "armor_level", 0) or 0)
         _rune = max(0.0, float(getattr(self, "armor_rune_bonus", 0.0) or 0.0))
         _eq = 0.0 if (_lv <= 0 or float(getattr(self, "armor_durability", 0.0) or 0.0) <= 0.0)             else self.ARMOR_REDUCTION[min(_lv, 6)]
         return min(0.75, _eq + _rune)
+
+    def get_explosion_resist(self):
+        """护甲爆炸抗性（0~22%）。耐久耗尽/未穿护甲 = 0。"""
+        _lv = int(getattr(self, "armor_level", 0) or 0)
+        if _lv <= 0 or float(getattr(self, "armor_durability", 0.0) or 0.0) <= 0.0:
+            return 0.0
+        try:
+            return min(0.35, float(self.ARMOR_EXPLOSION_RESIST[min(_lv, 6)]))
+        except Exception:
+            return 0.0
 
     def equip_armor(self, level):
         """拾取护甲：同级只修补，更高等级则替换（耐久按满值）"""

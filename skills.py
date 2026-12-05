@@ -304,7 +304,10 @@ class SkillTree:
                                       5: "次元跳跃：距离25m，无敌1.5秒，穿越造成范围伤害+短暂残影迷惑敌人"}),
             Skill(SkillType.GRENADE, "手雷", "投掷爆炸手雷，造成范围伤害。升级可解锁附魔：火焰/冰霜/剧毒/核弹", 5, icon_color=ORANGE,
                   requires=[(SkillType.DAMAGE_UP, 1)], is_active=True, weight=2.0,
-                  base_damage=250, damage_per_level=50, base_radius=180, radius_per_level=20,
+                  # v2.9.44：爆炸范围削减 —— 旧版 Lv5 半径 280（核弹 420），
+                  # 一颗手雷能把半个屏幕的走位封死。现在 Lv1 130 / Lv5 190
+                  # （核弹 285），约缩减 32%，预瞄圈与真实爆炸同步变小的。
+                  base_damage=250, damage_per_level=50, base_radius=130, radius_per_level=12,
                   max_level_bonus="核弹：范围+50%，附加燃烧+减速+中毒三重效果",
                   level_descriptions={1: "破片手雷：普通范围爆炸", 2: "燃烧附魔：爆炸后留下燃烧区域",
                                       3: "冰霜附魔：爆炸减速敌人50%，持续3秒", 4: "剧毒附魔：爆炸施加中毒，持续掉血",

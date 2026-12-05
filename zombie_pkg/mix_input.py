@@ -1213,7 +1213,14 @@ class InputMixin:
                 self.enemies.append(e)
         elif action == "clear_enemies":
             self.enemies.clear()
-            self._dev_notify(idx, "已清空敌人", (200, 200, 210))
+            # v2.9.44：清空敌人必须连伪神的领域圈/处决圈/走廊/特效一起抹掉，
+            # 否则本体会从敌人列表消失，但 update_falsegod 还在跑，圈留在场上。
+            try:
+                from zombie_pkg.mix_falsegod import clear_falsegod_scene
+                clear_falsegod_scene(self)
+            except Exception:
+                pass
+            self._dev_notify(idx, "已清空敌人（伪神圈一并清除）", (200, 200, 210))
         elif action == "coins":
             try:
                 self.records.add_coins(5000)

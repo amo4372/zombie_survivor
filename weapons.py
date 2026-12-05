@@ -562,7 +562,8 @@ class Weapon:
                 "range": 300, "speed": 8, "spread": 0, "pierce": 1,
                 "color": GREEN, "projectile_size": 6, "shake": 10,
                 "desc": "范围爆炸伤害",
-                "ammo": 3, "reload": 0, "is_throwable": True, "explosion_radius": 100
+                # v2.9.44：投掷手雷爆炸范围 100 → 78（配合技能手雷同步收窄）
+                "ammo": 3, "reload": 0, "is_throwable": True, "explosion_radius": 78
             },
             WeaponType.MOLOTOV: {
                 "name": "燃烧瓶", "damage": 15, "fire_rate": 1.5,

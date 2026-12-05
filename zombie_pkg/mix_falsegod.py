@@ -32,20 +32,22 @@ APOSTLE_COUNT = 4
 # 设定上：它是这个世界的「终局」本身 —— 人类在崩塌的最后阶段才终于
 # 看见了它，于是给它起了个自以为是的名字：「伪神」。
 # 所以它对玩家说的不是威胁，而是**宣告**：文言文，短、冷、不带情绪。
+# v2.9.44：语气改成「西化的文言」——它不威胁，只**宣告**（如经卷里的
+# "I am the Alpha and the Omega"），但句式仍是文言：吾/汝/此界/凡有血气者。
 GOD_TONGUE = {
-    "spawn":      ("终焉", "此为终局"),
-    "castling":   ("易位", "乾坤挪移"),
-    "circle":     ("立界", "画地为牢"),
-    "execution":  ("定数", "命数已定"),
-    "apostle":    ("四柱", "四柱镇世"),
-    "death":      ("劫尽", "劫数已尽"),
+    "spawn":      ("吾为始亦为终", "此界至吾而止"),
+    "castling":   ("易位", "乾坤在吾掌中，易之则易之"),
+    "circle":     ("立界", "画地为牢，汝不得出"),
+    "execution":  ("定数", "汝之数，尽于此刻"),
+    "apostle":    ("四柱", "四柱既立，吾界不倾"),
+    "death":      ("吾亦终焉", "然汝等，仍在劫中"),
 }
 
 # 初次相遇：三句话把它从"怪"抬到"神"。只在第一次遭遇时播一次。
 GOD_LORE_FIRST = [
-    ("吾非所造", "吾即终焉，非造物所生"),
-    ("汝等未见吾", "非吾不在，乃汝眼未开"),
-    ("稚子，汝来得其时", "此处无生门，唯余吾"),
+    ("吾非受造", "吾非受造之物；吾自太初便在"),
+    ("汝等未见吾", "非吾匿形，乃汝目未启"),
+    ("稚子，汝来得其时", "凡有血气者，终须见吾一面"),
 ]
 
 # 乱码字符池：只挑字体里一定有的 ASCII 数字与问号，避免又变豆腐块
@@ -320,6 +322,58 @@ def clear_falsegod(game):
     game.falsegod = None
 
 
+def clear_falsegod_scene(game, resume_horde=True):
+    """v2.9.44：开发者「清空敌人」时同步抹掉伪神的一切残留。
+
+    旧版只 `self.enemies.clear()` —— 伪神本体与使徒虽然从敌人列表里消失，
+    `game.falsegod` 字典还在，`update_falsegod` 每帧继续跑，于是**范围圈、
+    虚线、处决演出全部留在场上**，而且刷怪/倒计时还锁着。现在一起清。
+    """
+    st = getattr(game, 'falsegod', None)
+    if st:
+        for _c in (st.get('circles') or []):
+            _c['dead'] = True
+        for _z in (st.get('zones') or []):
+            _z['dead'] = True
+        st['circles'] = []
+        st['zones'] = []
+        st['fx'] = []
+        st['executions'] = []
+        st['outer'] = {}
+        for _a in (st.get('apostles') or []):
+            try:
+                _a.alive = False
+                _a._atk = None
+            except Exception:
+                pass
+        st['apostles'] = []
+        try:
+            _g = st.get('god')
+            if _g is not None:
+                _g.alive = False
+        except Exception:
+            pass
+    clear_falsegod(game)
+    try:
+        game.falsegod_executed = False
+        game.falsegod_exec_reason = None
+    except Exception:
+        pass
+    try:
+        game._falsegod_terminal = False
+    except Exception:
+        pass
+    try:
+        _hm = getattr(game, "horde_manager", None)
+        if _hm is not None:
+            if resume_horde:
+                _hm.falsegod_lock = False
+            # 伪神已经被"清掉"，不该再排队重来
+            _hm.falsegod_spawned = True
+    except Exception:
+        pass
+
+
 def _release_terminal(game):
     """伪神死亡后解除终局锁定（无尽/争分夺秒要继续打下去的）。"""
     try:
@@ -499,22 +553,89 @@ def _update_apostle_follow(game, st, god, apostles, *args):
             continue
 
 
-def _pick_attack(a, players):
-    """按距离/概率选一种攻击；返回 (kind, target)。"""
+def _corridor_hits_circles(sx, sy, ang, ln, wid, circles, clearance=CIRCLE_CLEARANCE):
+    """冲刺走廊（长方形）是否压在伪神领域圈上。
+
+    v2.9.44：**伪神圈内不允许出现使徒的技能攻击**（普攻除外）。
+    旧版使徒会在领域圈里划一道冲刺走廊 —— 玩家站在伪神圈里躲技能，
+    结果被走廊正面撞上，等于"两个机制互相打脸"。
+    """
+    if not circles:
+        return False
+    _ex = float(sx) + math.cos(ang) * float(ln)
+    _ey = float(sy) + math.sin(ang) * float(ln)
+    for c in circles:
+        try:
+            _r = float(c.get("r", 0.0))
+            _pad = _r + float(wid) * 0.5 + float(clearance)
+            if _seg_point_dist(float(c["x"]), float(c["y"]), sx, sy, _ex, _ey) <= _pad:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _circle_hits_corridors(cx, cy, r, apostles, clearance=CIRCLE_CLEARANCE):
+    """反向：领域圈是否压在某个**已经在读条**的冲刺走廊上。"""
+    for a in apostles or []:
+        _atk = getattr(a, "_atk", None)
+        if not _atk or _atk.get("kind") not in ("dash", "dash_exec"):
+            continue
+        _sx = float(_atk.get("sx", getattr(a, "x", 0.0)))
+        _sy = float(_atk.get("sy", getattr(a, "y", 0.0)))
+        _ln = float(_atk.get("len", AP_DASH_LEN))
+        _wid = float(_atk.get("wid", AP_DASH_WID))
+        _ang = float(_atk.get("ang", 0.0))
+        _ex = _sx + math.cos(_ang) * _ln
+        _ey = _sy + math.sin(_ang) * _ln
+        if _seg_point_dist(float(cx), float(cy), _sx, _sy, _ex, _ey) <= \
+                float(r) + _wid * 0.5 + float(clearance):
+            return True
+    return False
+
+
+def _pick_attack(a, players, circles=None):
+    """按距离/概率选一种攻击；返回 (kind, target)。
+
+    v2.9.44：冲刺类攻击（普通冲刺 / 冲刺处决）的走廊**不得压住伪神领域圈**；
+    压住就换成别的目标或改用普攻（普攻允许与领域圈重叠）。
+    """
     if not players:
         return None, None
-    _tp = min(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
+    _cands = sorted(players, key=lambda p: _dist2(p.x, p.y, a.x, a.y))
+    _tp = _cands[0]
     _d = math.hypot(float(_tp.x) - float(a.x), float(_tp.y) - float(a.y))
     if _d <= AP_MELEE_R * 0.9:
         return "melee", _tp
     _r = random.random()
-    if _d <= AP_DASH_LEN * 0.85 and _r < 0.14:
-        return "dash_exec", _tp
-    if _d <= AP_DASH_LEN * 0.9 and _r < 0.44:
-        return "dash", _tp
+    _want_exec = (_d <= AP_EXEC_DASH_LEN * 0.85 and _r < 0.14)
+    _want_dash = (_d <= AP_DASH_LEN * 0.9 and _r < 0.44)
+    if _want_exec or _want_dash:
+        for _p in _cands:
+            _pd = math.hypot(float(_p.x) - float(a.x), float(_p.y) - float(a.y))
+            _ang = math.atan2(float(_p.y) - float(a.y), float(_p.x) - float(a.x))
+            if _want_exec and _pd <= AP_EXEC_DASH_LEN * 0.9:
+                if not _corridor_hits_circles(a.x, a.y, _ang, AP_EXEC_DASH_LEN,
+                                              AP_EXEC_DASH_WID, circles):
+                    return "dash_exec", _p
+            if _pd <= AP_DASH_LEN * 0.9:
+                if not _corridor_hits_circles(a.x, a.y, _ang, AP_DASH_LEN,
+                                              AP_DASH_WID, circles):
+                    return "dash", _p
+        # 走廊全被领域圈挡住 → 退回普攻（普攻不受限制）
+        _near = [p for p in _cands
+                 if math.hypot(float(p.x) - float(a.x), float(p.y) - float(a.y))
+                 <= AP_MELEE_R * 0.95]
+        if _near:
+            return "melee", _near[0]
+        return None, None
     if _d <= 620.0:
         return "melee", _tp
-    return "dash", _tp
+    # 远距离只能靠冲刺：同样要避开领域圈，否则这次不攻击
+    _ang = math.atan2(float(_tp.y) - float(a.y), float(_tp.x) - float(a.x))
+    if not _corridor_hits_circles(a.x, a.y, _ang, AP_DASH_LEN, AP_DASH_WID, circles):
+        return "dash", _tp
+    return None, None
 
 
 def _update_apostle_attacks(game, st, apostles, players, dt):
@@ -535,7 +656,7 @@ def _update_apostle_attacks(game, st, apostles, players, dt):
             if len(_active) >= AP_MAX_CONCURRENT:
                 a._atk_cd = 0.35
                 continue
-            _kind, _tp = _pick_attack(a, players)
+            _kind, _tp = _pick_attack(a, players, st.get("circles", []))
             if _kind is None or _tp is None:
                 a._atk_cd = 0.5
                 continue
@@ -814,6 +935,9 @@ def _update_god_circles(game, st, god, apostles, players, dt):
             x, y = base.x + math.cos(_a) * off, base.y + math.sin(_a) * off
             # v2.9.41：领域圈也不能盖住使徒处决圈（双向避让）
             _x, _y, _ok = _push_out_of_circles(x, y, r, _zone_list)
+            # v2.9.44：也不许压住正在读条的冲刺走廊（否则圈内又出现技能攻击）
+            if _ok and _circle_hits_corridors(_x, _y, r, apostles):
+                _ok = False
             if _ok:
                 _placed = (_x, _y)
                 break
@@ -921,16 +1045,70 @@ def _update_players_execution(game, st, dt):
             _kill_executed(game, st, p, ex["reason"])
 
 
+def _same_team_survivor(game, p):
+    """同阵营是否还有能继续打的队友（倒地的不算，AI 算）。"""
+    try:
+        _team = int(getattr(p, "team_id", 0) or 0)
+        for _o in game.registered_players():
+            if _o is None or _o is p:
+                continue
+            if int(getattr(_o, "team_id", 0) or 0) != _team:
+                continue
+            if getattr(_o, "permanently_dead", False):
+                continue
+            if getattr(_o, "alive", True) and not getattr(_o, "downed", False):
+                return True
+        return False
+    except Exception:
+        return False
+
+
 def _kill_executed(game, st, p, reason):
+    """处决结算。
+
+    v2.9.44：**合作模式里队友被处决不该直接结束整局**。
+    旧版无论几人，被处决一律 `permanently_dead=True` + `_begin_death_reaction()`，
+    于是 P2 被抹除的瞬间整局就结算了 —— 但合作模式本来就该"倒地等救援"。
+    现在：同阵营还有活人 → 处决只是把人打成**倒地**（走现有救援系统，
+    计时 45 秒没人救才彻底死亡）；只有真的全灭（solo / PvP 1v1 最后一人）
+    才进死亡结算。
+    """
+    _fx = {"kind": "execute_burst", "x": p.x, "y": p.y, "t": 0.0}
     try:
         p.execution_locked = False
         p.hp = 0
+    except Exception:
+        pass
+    st.setdefault("fx", []).append(_fx)
+
+    if _same_team_survivor(game, p):
+        # → 倒地（可被队友救起；45 秒无人救援才彻底死亡）
+        try:
+            p.alive = False
+            p.downed = True
+            p.downed_timer = 0.0
+            p.rescue_progress = 0.0
+            p.permanently_dead = False
+            p.rescue_cd_hint = 0.0
+            p._rescue_mate_last_hp = 0.0
+            from ui_pkg.fx import FloatingText
+            game.floating_texts.append(FloatingText(
+                p.x, p.y - 46, "被伪神处决 · 倒地", color=(240, 90, 110), lifetime=2.4))
+        except Exception:
+            pass
+        try:
+            game.replay_event("boss", f"{reason}（倒地）", p.x, p.y, 0, tag="execute")
+        except Exception:
+            pass
+        return
+
+    # 全灭 / 单人流：维持原来的死亡结算
+    try:
         p.alive = False
         p.permanently_dead = True
         p.downed = False
     except Exception:
         pass
-    st["fx"].append({"kind": "execute_burst", "x": p.x, "y": p.y, "t": 0.0})
     try:
         game.falsegod_executed = True
         game.falsegod_exec_reason = reason

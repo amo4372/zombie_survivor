@@ -357,6 +357,12 @@ def on_render_hud(screen, game):
 
 def _kill_all_enemies(game):
     count = 0
+    # v2.9.44：Mod 的清场也要清伪神残留（范围圈/处决/终局锁）
+    try:
+        from zombie_pkg.mix_falsegod import clear_falsegod_scene
+        clear_falsegod_scene(game)
+    except Exception:
+        pass
     try:
         for enemy in list(game.enemies):
             try:
