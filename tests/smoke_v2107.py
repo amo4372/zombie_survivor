@@ -110,25 +110,33 @@ if _rp:
     check(_rp[0].damage >= 8.0, "反射弹带真实伤害（%.1f），不是看不见的迷你弹" % _rp[0].damage)
 check(len(_rp) <= 8, "一束光不会刷出几十发碎弹（%d 发）" % len(_rp))
 
-print("[3] 爆炸类技能：真的能炸死自己（且 P1/P2 归属正确）")
+print("[3] 爆炸类技能：自己的技能不伤自己，但仍能伤到敌人")
 _g = new_game()
 _p = _g.player
+_hp0 = _p.hp
+_z = Enemy(_p.x + 30, _p.y, EnemyType.ZOMBIE_NORMAL, 1, _g.config.difficulty)
+_g.enemies = [_z]
 _g._explode_airstrike(_p.x, _p.y, ["basic"], False, owner=_p)
-check(_p.hp <= 0 and not _p.alive, "制导导弹落在脚下把自己炸死（hp=%.0f）" % _p.hp)
+check(_p.hp == _hp0 and _p.alive, "自己的制导导弹落在脚下不伤自己（hp=%.0f）" % _p.hp)
+check(_z.hp < _z.max_hp or not _z.alive, "同一发爆炸仍然炸到范围内的僵尸")
 
 _g = new_game()
 _p = _g.player
+_hp0 = _p.hp
 _g.grenades_in_flight = [{"type": "frag", "effects": ["frag"], "owner": _p,
                           "x": _p.x, "y": _p.y, "vx": 0, "vy": 0, "timer": 0.0}]
 _g._update_grenades(0.02)
-check(_p.hp <= 0 and not _p.alive, "自己的技能手雷同样能炸死自己（hp=%.0f）" % _p.hp)
+check(_p.hp == _hp0 and _p.alive, "自己的技能手雷不炸自己（hp=%.0f）" % _p.hp)
 
 _g = new_game(coop=True)
 _p1, _p2 = _g.player, _g.player2
+_g.config.pvp_enabled = True
+_p1.team_id, _p2.team_id = 0, 1
 _d1, _d2 = _p1.hp, _p2.hp
+_p2.x, _p2.y = _p1.x + 40, _p1.y
 _g._explode_airstrike(_p2.x, _p2.y, ["basic"], False, owner=_p2)
-check(_p2.hp < _d2, "P2 的导弹炸到 P2 自己（%.0f → %.0f）" % (_d2, _p2.hp))
-check(_p1.hp == _d1, "不会误伤旁边的 P1（P1 %.0f）" % _p1.hp)
+check(_p2.hp == _d2, "P2 自己的导弹不伤 P2（%.0f）" % _p2.hp)
+check(_p1.hp < _d1, "但敌方玩家 P1 吃到伤害（%.0f → %.0f）" % (_d1, _p1.hp))
 
 print("[4] 超重型机炮：ADS 拦截来袭制导导弹")
 _g = new_game()

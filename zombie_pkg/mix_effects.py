@@ -938,9 +938,9 @@ class EffectsMixin:
                 status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
                 status_duration=(5.0 if has_fire else (4.0 if has_nuke else 2.0)),
                 cover_scale=(1.0 if has_nuke else 0.35), cover_from=(x, y),
-                # v2.9.46：施法者自己也在爆炸范围内 → 一起结算（导弹是"真会炸死
-                # 自己"的武器，P1/P2 同一套规则，不再出现只有 P2 吃伤害的怪现象）
-                include_owner=True)
+                # v2.10.8：自己的技能不伤自己 —— 技能爆炸只结算敌方目标。
+                # （v2.10.7 曾让施法者吃满额自伤，实战里等于"放技能自杀"，已回退）
+                include_owner=False)
         except Exception:
             pass
 
@@ -948,8 +948,10 @@ class EffectsMixin:
         if has_nuke:
             for _p in self._alive_players():
                 pdist = math.hypot(_p.x - x, _p.y - y)
+                if _p is owner:
+                    continue      # v2.10.8：自己的核爆不再伤到自己
                 if pdist < explosion_radius * 0.5:
-                    _p.take_damage(20)  # 轻微自伤
+                    _p.take_damage(20)  # 对他人仍保留轻微波及
 
     def _spawn_nuke_mushroom(self, x, y):
         """核爆冲天蘑菇云单独渲染：底部火球 + 冲天烟柱 + 顶部蘑菇帽"""
@@ -1153,7 +1155,7 @@ class EffectsMixin:
                 self.apply_area_damage(x, y, 180, 50, "magic",
                                        _owner,
                                        players_only=True, scale_by_dist=True,
-                                       stun=3.0, include_owner=True)
+                                       stun=3.0, include_owner=False)
             except Exception:
                 pass
             self.floating_texts.append(FloatingText(x, y - 30, "EMP脉冲!", color=CYAN, lifetime=2.0))
@@ -1241,10 +1243,8 @@ class EffectsMixin:
                     x, y, explosion_radius, base_damage * 0.55, "explosion",
                     _owner, players_only=True,
                     scale_by_dist=True,
-                    # v2.10.7：手雷同样炸得死自己（旧版漏了 include_owner，
-                    # 只有别人的手雷能炸死你，自己的永远无伤）。
-                    # 对敌 55% 的压低倍率不套在自己身上 —— 自伤按满额算。
-                    include_owner=True, owner_damage=base_damage,
+                    # v2.10.8：自己的手雷不炸自己（对敌仍按 55% 压低）
+                    include_owner=False,
                     status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
                     status_duration=(5.0 if has_fire else 3.0))
             except Exception as _e:
