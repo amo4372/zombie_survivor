@@ -138,7 +138,14 @@ class Skill:
         elif key == "berserker":
             return (f"+{old_val * 100:.0f}%", f"+{new_val * 100:.0f}%")
         elif key == "combo":
-            return (f"每层+{old_val * 100:.0f}%", f"每层+{new_val * 100:.0f}%")
+            # v2.10.7：连击不是线性叠加 —— 实现按「层数上限 + 每层增伤」双表，
+            # 旧版按 effect_per_level 线性显示，2/3 级会写成 +10%/+15%（实际 8%/10%）。
+            _per = [0.0, 0.05, 0.08, 0.10]
+            _cap = [0, 5, 8, 10]
+            _c = max(0, min(3, int(self.current_level)))
+            _c2 = max(0, min(3, int(self.current_level) + 1))
+            return (f"每层+{_per[_c] * 100:.0f}%（{_cap[_c]}层）",
+                    f"每层+{_per[_c2] * 100:.0f}%（{_cap[_c2]}层）")
         elif key == "fearless_duration":
             # v2.7.0 无畏冲锋：持续时间 + 冷却 一起对比
             try:
@@ -182,7 +189,7 @@ class SkillTree:
                 s.requires = [(rt, 1) for rt, _ in s.requires]
 
     def _create_skills(self):
-        return [
+        _skills = [
             # === 被动技能 ===
             Skill(SkillType.HEALTH_UP, "生命强化", "最大生命值+20%", 99, icon_color=RED,
                   level_descriptions={1: "体魄强健：最大生命+20%", 2: "钢筋铁骨：最大生命+40%",
@@ -247,10 +254,10 @@ class SkillTree:
                                       5: "无冷却：技能冷却-50%"},
                   effect_key="cooldown", effect_per_level=0.1),
             Skill(SkillType.ARMOR_UP, "魔法抗性强化", "魔法/爆炸/元素伤害-5%（每级）", 99, icon_color=GRAY,
-                  level_descriptions={1: "皮甲：减伤8%", 2: "锁甲：减伤16%",
-                                      3: "板甲：减伤24%", 4: "重甲：减伤32%",
-                                      5: "金刚不坏：减伤40%"},
-                  effect_key="armor", effect_per_level=0.08, requires=[(SkillType.HEALTH_UP, 1)]),
+                  level_descriptions={1: "皮甲：魔法/爆炸/元素伤害-5%", 2: "锁甲：-10%",
+                                      3: "板甲：-15%", 4: "重甲：-20%",
+                                      5: "金刚不坏：-25%"},
+                  effect_key="armor", effect_per_level=0.05, requires=[(SkillType.HEALTH_UP, 1)]),
             Skill(SkillType.REGENERATION, "生命恢复", "每秒恢复1%最大生命值", 99, icon_color=GREEN,
                   requires=[(SkillType.HEALTH_UP, 2)],
                   level_descriptions={1: "自愈：每秒回血1%", 2: "恢复：每秒回血2%",
@@ -263,20 +270,29 @@ class SkillTree:
                                       3: "飘忽：闪避15%", 4: "幻影：闪避20%",
                                       5: "无形：闪避25%"},
                   effect_key="dodge", effect_per_level=0.05),
-            Skill(SkillType.VAMPIRE_AURA, "吸血光环", "击杀敌人时恢复5%生命", 3, icon_color=RUST,
-                  requires=[(SkillType.LIFE_STEAL, 2)]),
+            Skill(SkillType.VAMPIRE_AURA, "吸血光环", "击杀敌人时恢复生命（每级1.2%，单次不超过3%最大生命）", 3,
+                  icon_color=RUST, requires=[(SkillType.LIFE_STEAL, 2)],
+                  level_descriptions={1: "血雾：击杀回血1.2%（≤3%最大生命）",
+                                      2: "血潮：击杀回血2.4%（≤3%最大生命）",
+                                      3: "血海：击杀回血3%（封顶）"},
+                  max_level_bonus="同一次回血有 1.5 秒间隔，尸潮里也不会瞬间满血"),
             Skill(SkillType.FORTRESS, "不动堡垒", "静止不动时受到伤害-30%", 3, icon_color=TEAL,
-                  requires=[(SkillType.ARMOR_UP, 2)]),
+                  requires=[(SkillType.ARMOR_UP, 2)],
+                  level_descriptions={1: "原地据守：静止时受伤-30%",
+                                      2: "扎稳脚跟：静止时受伤-36%",
+                                      3: "不动如山：静止时受伤-42%"}),
             # v2.10.6：涅槃残响（被动·唯一 1 级，无前置）
             Skill(SkillType.NIRVANA_ECHO, "涅槃残响",
-                  "死亡瞬间强制满血复活：30 秒内免疫处决，伤害×2、攻速+80%、移速+40%、受伤-50%；结束后生命快速衰减至 1",
+                  "「祂」留在血肉里的一声余息：命数被写死的那一刻，它会替你顶掉一次。",
                   1, icon_color=(255, 226, 140), weight=0.8,
                   level_descriptions={
-                      1: "残响：死亡→满血复活，30 秒神性（免处决/伤害×2/攻速+80%/移速+40%/减伤50%），"
-                         "结束瞬间生命快速衰减到 1，加成全清（每局仅一次）"},
-                  max_level_bonus="每局一次：真正的死亡只有一次机会",
-                  lore="观察者档案·第 37 号：「她死过一次，又站了起来。第二次心跳的三十秒里，"
-                       "连伪神都得退半步 —— 代价是她再也数不清自己还剩几口气。」"),
+                      1: "残响·初次：死不被承认。命数归零的一瞬，你仍会站起来——"
+                         "之后那三十秒，伪神的名册上读不到你的名字，骸骨也会替你多挨几下。"
+                         "三十秒走完，血肉开始归还，你只剩最后一口气。"},
+                  max_level_bonus="每局一次：有些门，只为你开一次。",
+                  lore="观察者档案·第 41 号：「祂走的时候什么都没留下，除了一声回响。"
+                       "第一个从死亡里走回来的人说，那三十秒里她听得见自己的骨头在替她数数。"
+                       "之后她再没提过，那三十秒看见了什么。」"),
             # === 近战专属技能 ===
             Skill(SkillType.MELEE_DAMAGE, "近战精通", "近战武器伤害+25%", 5, icon_color=CRIMSON,
                   level_descriptions={1: "利刃：近战伤害+25%", 2: "嗜血：近战伤害+50%",
@@ -286,7 +302,7 @@ class SkillTree:
             Skill(SkillType.MELEE_RANGE, "长臂", "近战攻击范围+15%", 3, icon_color=ORANGE,
                   requires=[(SkillType.MELEE_DAMAGE, 1)],
                   level_descriptions={1: "伸展：近战范围+15%", 2: "长臂：近战范围+30%",
-                                      3: "触不可及：近战范围+50%"},
+                                      3: "触不可及：近战范围+45%"},
                   effect_key="melee_range", effect_per_level=0.15),
             Skill(SkillType.MELEE_SPEED, "疾风斩", "近战攻击速度+20%", 3, icon_color=YELLOW,
                   requires=[(SkillType.MELEE_DAMAGE, 1)],
@@ -296,12 +312,12 @@ class SkillTree:
             Skill(SkillType.MELEE_LIFESTEAL, "吸血斩", "近战攻击造成伤害的10%转化为生命", 3, icon_color=RED,
                   requires=[(SkillType.MELEE_DAMAGE, 2)],
                   level_descriptions={1: "吸血：10%生命偷取", 2: "嗜血：20%生命偷取",
-                                      3: "汲取：35%生命偷取"},
+                                      3: "汲取：30%生命偷取"},
                   effect_key="melee_lifesteal", effect_per_level=0.1),
             Skill(SkillType.BERSERKER, "狂暴", "生命值低于50%时，近战伤害+30%", 3, icon_color=BLOOD_RED,
                   requires=[(SkillType.MELEE_DAMAGE, 2), (SkillType.HEALTH_UP, 2)],
                   level_descriptions={1: "狂战士：半血以下近战+30%", 2: "浴血：半血以下近战+60%",
-                                      3: "不死不休：半血以下近战+100%，20%血以下额外+50%"},
+                                      3: "不死不休：半血以下近战+90%，20%血以下额外+50%"},
                   effect_key="berserker", effect_per_level=0.30),
             Skill(SkillType.COMBO_MASTER, "连击大师", "连续近战攻击每次叠加5%伤害，最多5层", 3, icon_color=PURPLE,
                   requires=[(SkillType.MELEE_SPEED, 1)],
@@ -389,12 +405,13 @@ class SkillTree:
                                       4: "过载爆发：伤害 x4.6，攻速 +45%，受伤 +10%，持续 10 秒",
                                       5: "神化：伤害 x5.8，攻速 +70%，无受伤惩罚，持续 12 秒"}),
             Skill(SkillType.RIOT_GEAR, "防爆套装", "解锁防爆盾牌、肘击系统（钩爪已独立）", 1, icon_color=BLUE,
-                  requires=[(SkillType.HEALTH_UP, 2)], is_active=True),
+                  requires=[(SkillType.HEALTH_UP, 2)], is_active=True,
+                  level_descriptions={1: "警用遗产：举盾正面挡弹、近身肘击破防；观察窗可被重击打碎"}),
             Skill(SkillType.STEEL_WILL, "钢铁意志", "生命值低于30%时获得大幅减伤", 5, icon_color=CRIMSON,
                   requires=[(SkillType.HEALTH_UP, 3)], is_active=True,
-                  level_descriptions={1: "坚韧：30%血以下减伤30%", 2: "不屈：30%血以下减伤45%，20%血以下额外+15%",
-                                      3: "钢铁：30%血以下减伤60%，10%血以下免疫即死", 4: "不灭：30%血以下减伤75%，每秒回复2%最大生命",
-                                      5: "泰坦之躯：30%血以下减伤90%，受到攻击有50%几率完全免疫，血量越低越强"}),
+                  level_descriptions={1: "坚韧：生命低于30%时受伤-40%", 2: "不屈：低于30%时受伤-50%",
+                                      3: "钢铁：低于30%时受伤-60%", 4: "不灭：低于30%时受伤-70%",
+                                      5: "泰坦之躯：低于30%时受伤-80%"}),
             Skill(SkillType.BLINK, "闪烁", "瞬移到鼠标/瞄准方向位置", 5, icon_color=CYAN,
                   requires=[(SkillType.DASH, 2)], is_active=True,
                   level_descriptions={1: "短距闪烁：距离10m，冷却8秒", 2: "中距闪烁：距离15m，冷却6秒，瞬移后短暂隐身",
@@ -534,6 +551,8 @@ class SkillTree:
                                       3: "湮灭·超载：宽55激光，爆炸范围+40%", 4: "湮灭·坍缩：宽70激光，命中区域灼烧",
                                       5: "湮灭·末日：宽85激光，贯穿+爆炸+灼烧+短暂黑洞"}),
         ]
+        _apply_skill_lore(_skills)
+        return _skills
 
     def get_skill(self, skill_type):
         for s in self.skills:
@@ -719,3 +738,80 @@ class SkillTree:
             if skill.is_active and skill.current_level > 0:
                 unlocked.append(skill.skill_type)
         return unlocked
+
+
+# ======================================================================
+# v2.10.7：技能背景介绍（lore）
+# 玩家反馈「技能卡只有数值、没有世界观」，这里给每个技能补一段 1~2 句的
+# 背景文本，展示在技能详情页的可滚动 lore 框里。措辞只写"来历/现场感"，
+# 不复述数值（数值在词条区），避免两处数字打架。
+# ======================================================================
+SKILL_LORE = {
+    "HEALTH_UP": "幸存者体检记录：「他把伤口缝起来，又缝了一层。」在尸潮里，多出来的每一寸皮肉都是时间。",
+    "SPEED_UP": "跑得快的人不一定活得久，但跑得慢的人，最早被记进死亡名单。",
+    "DAMAGE_UP": "军械库备注：把子弹磨尖没用，真正致命的是扣扳机时那点不肯松手的决心。",
+    "FIRE_RATE_UP": "他的手在扳机上停不下来。队友后来说，那不是紧张，是习惯。",
+    "RELOAD_SPEED": "换弹的两秒里，世界只剩心跳。能把这两秒压到一秒的人，往往活得到第三波。",
+    "CRIT_CHANCE": "伪神档案·准星：「凡人的眼睛都会抖，但有些人抖得比别人更准。」",
+    "CRIT_DAMAGE": "同样的弹孔，有人只打穿皮肉，有人能打碎骨头里的名字。",
+    "LIFE_STEAL": "血不是白流的。有些人喝下去，就再也没吐出来。",
+    "PICKUP_RANGE": "经验散在地上像碎玻璃，弯腰去捡的人常被咬断喉咙——所以有人学会了不弯腰。",
+    "EXP_BOOST": "观察者档案·第 12 号：「他学得太快了，像是提前读过自己这一生的死法。」",
+    "COOLDOWN_REDUCTION": "技能之间的空隙，是留给伪神插手的。有人把这道缝削得越来越薄。",
+    "ARMOR_UP": "魔法、爆炸、元素都不认血肉，只认阻挡。皮甲到板甲的距离，就是能不能站着回家的距离。",
+    "REGENERATION": "伤口在夜里自己合上，像有人在里面一针一针缝。第二天他只说了一句：「睡得好。」",
+    "DODGE_CHANCE": "「打不中」不是运气，是身体先于脑子做了决定。",
+    "VAMPIRE_AURA": "击杀之后，血雾会顺着脚边流回来。老一辈说这是代价，年轻人说这是补给。",
+    "FORTRESS": "站着不动的人反而最难杀——因为不动，就没有破绽。",
+    "MELEE_DAMAGE": "子弹会用完，刀刃不会。近战的人把命握在手里，所以下手更重。",
+    "MELEE_RANGE": "镰刀的长度，就是死神的脾气。多一寸，名单上就多一个人。",
+    "MELEE_SPEED": "挥砍太快会看不清血是从哪里溅出来的。他们不在乎。",
+    "MELEE_LIFESTEAL": "「刀口舔血」这句老话，在沦陷区是字面意思。",
+    "BERSERKER": "半血以下的近战者最危险：他已经接受了自己会死，所以不再护着自己。",
+    "COMBO_MASTER": "第一刀是试探，第二刀是习惯，第三刀之后就是节奏——节奏起来了，砍多少刀都不算多。",
+    "DASH": "「冲」在战术手册里写作「位移」，在老兵嘴里写作「别死在那儿」。",
+    "GRENADE": "手雷是穷人版的火炮：扔出去，然后祈祷它落在你看不见的地方。",
+    "TURRET": "Mk-IX「雷霆」：三根枪管，一套主动防御。它不需要勇气，只需要电。",
+    "AIRSTRIKE": "制导导弹不认人，只认坐标。呼叫之前，请确认自己的坐标不在里面。",
+    "SCAN": "看得见的人才谈得上活。扫描不是作弊，是把黑暗暂时买下来。",
+    "GRAPPLE_PULL": "钩爪原本是工程兵的东西，后来被用来把敌人拽到刀口上——用途变了，绳子没变。",
+    "TIME_SLOW": "时间没有真的变慢，只是你比它快了一点点。那一点点，通常够用。",
+    "OVERLOAD": "过载核心一直在尖叫。操作员的耳膜早就破了，所以听不见。",
+    "RIOT_GEAR": "防爆套装是旧警察局的遗产：盾面上全是弹痕，肘击位磨得发亮。",
+    "STEEL_WILL": "钢铁意志不是不怕死，是怕死得不够体面。",
+    "BLINK": "眨眼之间挪开三米。有人说是幻觉，活下来的人不解释。",
+    "BLACK_HOLE": "把一小块「无」扔在地上，敌人会自己走进去。伪神管这个叫亵渎。",
+    "ICE_NOVA": "冰环炸开的那一瞬，世界安静得像停电。碎冰声之后，才是尖叫。",
+    "CHAIN_LIGHTNING": "闪电不喜欢孤单，它总在找下一个。",
+    "BERSERK": "血怒上来时，痛觉会先走一步。剩下的，交给刀。",
+    "PHANTOM_STRIKE": "环形幻影不是分身，是他挥刀太快留下的残影——敌人常常数错。",
+    "KILL_CD_SLASH": "每杀一个，咏唱就快一分。有人说，那是技能在吸气。",
+    "VEHICLE_SUMMON": "大运重卡：车身比尸潮硬，喇叭比枪响。老司机只在最后一档才踩油门。",
+    "MEDIC_POD": "医疗舱会一直亮着绿灯，直到里面的人不再需要它。",
+    "FLAME_ENCHANT": "火是最好的消毒剂，也是最慢的处决方式。",
+    "FROST_ENCHANT": "冻住的敌人不会喊，只会碎。",
+    "POISON_ENCHANT": "毒不着急，它知道时间站在自己这边。",
+    "BLOODLUST": "杀完一个之后腿会自己跑起来——那不是兴奋，是血在催。",
+    "ELEMENTAL_MASTERY": "元素之间有自己的语言。所谓精通，只是学会了替它们说话。",
+    "WAR_CRY": "战吼不是喊给敌人听的，是喊给自己的骨头听的。",
+    "PURIFY": "把脏东西从血里赶出去，需要一点蛮力，和一点信仰。",
+    "SCYTHE_DANCE": "死神镰刀的满月斩：一圈走完，地上只剩收割后的安静。",
+    "MINIGUN_OVERDRIVE": "加特林过热时枪管会发白。操作员说，那是它笑的样子。",
+    "RAILGUN_ANNIHILATION": "轨道炮蓄能的声音，像有人在很远的地方拉长了一口气。射线过后，那口气就断了。",
+}
+
+# 兜底：没有专门 lore 的技能也至少有一句来历，避免详情页空白
+_FALLBACK_LORE = "观察者档案残页：「这一招是从沦陷区带回来的，写它的人没活到写完最后一句。」"
+
+
+def _apply_skill_lore(skills):
+    """给所有技能补齐 lore（已有自定义 lore 的不覆盖）。"""
+    for _s in skills:
+        if getattr(_s, "lore", None):
+            continue
+        try:
+            _key = _s.skill_type.name
+        except Exception:
+            _key = ""
+        _s.lore = SKILL_LORE.get(_key) or _FALLBACK_LORE
+    return skills

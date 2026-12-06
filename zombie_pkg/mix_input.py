@@ -313,6 +313,37 @@ class InputMixin:
                     self._apply_skill_card(_picked, player=_up_pl, tag=_tag)
             # 不 return：另一玩家 / 正常流程输入继续
 
+        # v2.10.7：联机升级选卡页（全屏覆盖，世界照跑；确认后立刻收起并压掉开火）
+        if (getattr(self, "net_role", None) in ("host", "client")
+                and hasattr(self, "net_upgrade_local_visible")
+                and self.net_upgrade_local_visible()):
+            _n_sel, _n_cards, _n_remain = self._net_upgrade_local_state()
+            _n_picked = None
+            if _n_sel is not None and _n_cards:
+                _num_net = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2}
+                for _ev in all_events:
+                    if _ev.type != pygame.KEYDOWN:
+                        continue
+                    if _ev.key in _num_net and _num_net[_ev.key] < len(_n_cards):
+                        _n_sel.select_tab(_num_net[_ev.key])
+                    elif _ev.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        _n_picked = _n_sel.confirm()
+                        break
+                if _n_picked is None:
+                    _n_picked = _n_sel.handle_input(
+                        mouse_pos, mouse_pressed, list(self.touch_events or []), self.scale)
+            if _n_picked is not None:
+                try:
+                    _n_idx = int(list(_n_cards).index(_n_picked))
+                except Exception:
+                    _n_idx = int(getattr(_n_sel, "selected_index", 0) or 0)
+                try:
+                    self.net_upgrade_pick(_n_idx)
+                except Exception:
+                    pass
+            # 选卡期间不许开枪（否则点卡片会顺带打空一梭子）
+            return mouse_pos, (0, 0, 0)
+
         # 技能卡选择界面
         if self.state == GameState.SKILL_SELECT:
             _up_pl = self.player2 if getattr(self, 'pending_upgrade_for', None) == "P2" and self.player2 else self.player

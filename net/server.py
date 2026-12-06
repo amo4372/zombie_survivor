@@ -420,6 +420,14 @@ class GameServer:
                                 "wi": int(msg.get("wi", 0) or 0),
                                 "t": time.time(),
                             }
+                elif cmd == "upgrade":
+                    # v2.10.7：联机升级选卡 —— 客户端把选择结果回传主机，
+                    # 由主机对该玩家的真实 Player 应用（客户端没有权威状态）
+                    try:
+                        _idx = int(msg.get("idx", 0) or 0)
+                    except Exception:
+                        _idx = 0
+                    self._events.put({"type": "upgrade_pick", "pid": pid, "idx": _idx})
                 elif cmd == "ping":
                     self.send_to(pid, {"type": "pong", "t": msg.get("t")})
                 elif cmd == "leave":

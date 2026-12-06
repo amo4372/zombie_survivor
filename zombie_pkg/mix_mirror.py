@@ -78,6 +78,15 @@ class MirrorMixin:
                 pass
 
     def _update_mirror_for(self, pl, dt):
+        # 0) 轨道炮光束已中断：把这一段攒下的伤害结算成一发反射弹
+        #    （旧版逐帧反射 = 每帧一颗不可见的迷你弹，"完全反射不了"就是这个原因）
+        try:
+            if float(getattr(pl, "mirror_rail_acc", 0.0) or 0.0) > 0.0:
+                pl.mirror_rail_idle -= dt
+                if pl.mirror_rail_idle <= 0.0:
+                    pl._mirror_flush_rail()
+        except Exception:
+            pass
         # 1) 护盾计时/破碎
         if getattr(pl, "mirror_active", False):
             pl.mirror_timer = max(0.0, float(pl.mirror_timer) - dt)
@@ -235,6 +244,11 @@ class MirrorMixin:
             _p.damage_vs_player = _dmg
             _p.tracer = True
             _p.tracer_color = MIRROR_COLOR
+            # v2.10.7：反射弹属于「自己」——满额伤害、按玩家武器结算，
+            # 且打到人身上不再二次生成反射（否则两面镜子可以无限对射）。
+            _p.from_mirror = True
+            _p.from_mirror_owner = pl
+            _p.is_reflected_rail = True
             self.projectiles.append(_p)
             self.floating_texts.append(FloatingText(
                 pl.x, pl.y - 64, "轨道炮·原路反射！", color=MIRROR_COLOR, lifetime=1.4))

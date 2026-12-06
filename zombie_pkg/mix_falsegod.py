@@ -1037,6 +1037,11 @@ def begin_execution(game, st, player, reason):
             return
     except Exception:
         pass
+    # v2.10.7：被动「涅槃残响」在**被处决的瞬间**也要能救一次。
+    # 旧版只有死亡伤害经 take_damage 时才触发，处决走的是这里直接抹除，
+    # 于是"直接被伪神处决"等于把每局一次的被动白送了。
+    if _try_nirvana_on_execution(game, player, reason):
+        return
     player.execution_locked = True
     player.execution_reason = reason
     st["executions"].append({"p": player, "t": 0.0, "reason": reason})
@@ -1045,6 +1050,32 @@ def begin_execution(game, st, player, reason):
         game.floating_texts.append(_float(player.x, player.y - 60, "定数 命数已定", COL_EXEC))
     except Exception:
         pass
+
+
+def _try_nirvana_on_execution(game, player, reason):
+    """处决瞬间触发涅槃残响：返回 True 表示这次处决被回响顶掉。"""
+    try:
+        if player is None or not hasattr(player, "_try_nirvana_echo"):
+            return False
+        if not player._try_nirvana_echo():
+            return False
+    except Exception:
+        return False
+    try:
+        player.execution_locked = False
+        player.execution_reason = ""
+    except Exception:
+        pass
+    try:
+        from ui_pkg.fx import FloatingText
+        game.floating_texts.append(FloatingText(
+            player.x, player.y - 74, "祂的回响 · 命数不可定",
+            color=(255, 226, 140), lifetime=2.8))
+        game.replay_event("boss", f"{reason}（涅槃残响）", player.x, player.y, 0, tag="nirvana")
+    except Exception:
+        pass
+    # 爆炸/震屏/闪光统一由 mix_mirror._update_nirvana_for 播（避免重复叠两层）
+    return True
 
 
 def _update_players_execution(game, st, dt):
@@ -1097,6 +1128,10 @@ def _kill_executed(game, st, p, reason):
             return
     except Exception:
         pass
+    # v2.10.7：兜底——读条开始时没触发（那时没有可用被动），结算前又被点满，
+    # 或者别的入口直接把 hp 清零，这里再给涅槃残响一次机会。
+    if _try_nirvana_on_execution(game, p, reason):
+        return
     _fx = {"kind": "execute_burst", "x": p.x, "y": p.y, "t": 0.0}
     try:
         p.execution_locked = False

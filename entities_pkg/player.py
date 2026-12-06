@@ -82,6 +82,14 @@ class Player:
         # 待结算的反射事件（由 game._update_mirror 消费，避免在 take_damage 里反查世界）
         self.mirror_pending = []
         self.mirror_reflect_total = 0.0  # 统计：累计返还伤害（测试/HUD 用）
+        # v2.10.7：轨道炮是「每帧小伤害」的持续光束，逐帧各反射一发等于什么都没反射。
+        # 这里把同一道光束的帧伤攒起来，攒够/光束断开时合成一发真实反射弹。
+        self.mirror_rail_acc = 0.0       # 待反射的累计伤害
+        self.mirror_rail_ang = 0.0       # 反射角度（度）
+        self.mirror_rail_idle = 0.0      # 光束静默计时（归零即结算这一发）
+        self.mirror_rail_ox = None
+        self.mirror_rail_oy = None
+        self.mirror_rail_src = None
         # 涅槃残响：每局一次，死亡瞬间满血复活；timer 走完进入「崩解」阶段
         self.second_wind_used = False
         self.second_wind_timer = 0.0
@@ -728,11 +736,12 @@ class Player:
             reduction = 0.3 + steel_skill.current_level * 0.1
             damage *= (1 - reduction)
 
-        # 堡垒减伤
+        # 堡垒减伤（v2.10.7：按等级 30%/36%/42%，旧版三级同值、词条写着会涨）
         if self.fortress_active:
             fortress_skill = self.skill_tree.get_skill(SkillType.FORTRESS)
-            if fortress_skill:
-                damage *= (1 - 0.3)
+            if fortress_skill and fortress_skill.current_level > 0:
+                _f_red = min(0.75, 0.24 + 0.06 * fortress_skill.current_level)
+                damage *= (1 - _f_red)
 
         # v2.9.31 护甲减伤：按等级换算减伤，并消耗耐久（耐久归零即爆甲）
         damage = self.absorb_with_armor(damage)
@@ -755,6 +764,20 @@ class Player:
         # 必须在扣血**之前**取 actual_damage（下面 riot_gear 结算后的值），
         # 但护盾本身不改变扣血结果，只做记录/反伤 —— 所以先算后记。
         actual_damage = self.riot_gear.take_damage(damage, damage_type, from_front, attack_x, attack_y, blocked=blocked)
+        # v2.10.7 能量镜面护盾：真正"承受所有伤害" —— 任何来源的伤害先打进护盾值，
+        # 打穿才落到血条上。所以护盾值的下降速度 = 它把整条伤害都吃下去的结果，
+        # 掉得快是设计的一部分；但护盾期间人物本体几乎不掉血。
+        _mirror_soak = 0.0
+        if (self.mirror_active and float(self.mirror_timer) > 0
+                and float(self.mirror_hp) > 0 and float(actual_damage) > 0):
+            _mirror_soak = min(float(self.mirror_hp), float(actual_damage))
+            actual_damage = max(0.0, float(actual_damage) - _mirror_soak)
+            try:
+                self._mirror_on_damage(_mirror_soak, attacker, bool(is_railgun),
+                                       incoming_angle, attack_x, attack_y,
+                                       allow_reflect=(str(damage_type) != "mirror"))
+            except Exception:
+                pass
         # v2.9.23 湮灭射线锁血制：每次命中至少扣 1 点，精确收敛到下限，
         # 不受护甲 / 格挡 / buff 把小额帧伤截成 0 的影响，且永不致死。
         if lock_hp is not None:
@@ -771,14 +794,9 @@ class Player:
         if actual_damage > 0:
             self._log_damage(actual_damage, damage_type, source, attack_x, attack_y)
         self.last_actual_damage = float(actual_damage)
-        # v2.10.6：镜面反伤 / 护盾耐久（"镜面反射"自身伤害不再参与反伤，防无限弹射）
-        if str(damage_type) != "mirror" and actual_damage > 0:
-            try:
-                self._mirror_on_damage(float(actual_damage), attacker,
-                                       bool(is_railgun), incoming_angle,
-                                       attack_x, attack_y)
-            except Exception:
-                pass
+        # v2.10.6：镜面反伤 / 护盾耐久
+        # v2.10.7：护盾承伤已在上面的 take_damage 入口结算，这里不再重复调用
+        # （否则同一笔伤害会扣两次盾值，护盾瞬间蒸发）。
         # v2.9.9：**删除受伤后的通用无敌帧**。
         # 原逻辑"非玩家远程伤害命中后设置 0.3s 无敌"会让近战类伤害
         # （剑气/吸血斩/肘击/载具撞击/钩爪撞击）在 0.3 秒内完全无效 ——
@@ -850,44 +868,68 @@ class Player:
             return True
         return False
 
+    def _mirror_flush_rail(self):
+        """把攒起来的轨道炮帧伤合成一发反射弹（返回事件或 None）。"""
+        _amt = float(getattr(self, "mirror_rail_acc", 0.0) or 0.0)
+        _src = getattr(self, "mirror_rail_src", None)
+        _ang = float(getattr(self, "mirror_rail_ang", 0.0) or 0.0)
+        _ox, _oy = getattr(self, "mirror_rail_ox", None), getattr(self, "mirror_rail_oy", None)
+        self.mirror_rail_acc = 0.0
+        self.mirror_rail_idle = 0.0
+        self.mirror_rail_src = None
+        if _amt < 1.0 or _src is None:
+            return None
+        ev = {
+            "kind": "rail", "attacker": _src, "amount": _amt,
+            "angle": _ang, "x": self.x, "y": self.y,
+            "ox": _ox, "oy": _oy,
+        }
+        self.mirror_pending.append(ev)
+        self.mirror_reflect_total += _amt
+        return ev
+
     def _mirror_on_damage(self, amount, attacker, is_railgun, incoming_angle=None,
-                          attack_x=None, attack_y=None):
-        """受伤后结算：护盾值下降 + 生成返还事件（真正的反伤由 game 帧内消费）。"""
+                          attack_x=None, attack_y=None, allow_reflect=True):
+        """护盾吞伤结算：从护盾值里扣掉 amount，并按伤害类型排队返还事件。
+
+        v2.10.7：伤害已经由 take_damage 拦在护盾上（血条不再掉），这里只负责
+        扣护盾值 + 生成反伤/反射。轨道炮这类"每帧一点点"的持续光束不再逐帧
+        生成一颗看不见的迷你反射弹，而是攒够一发再打回去。
+        """
+        if amount <= 0:
+            return
         if not self.mirror_active or self.mirror_timer <= 0 or self.mirror_hp <= 0:
             return
-        if attacker is None:
-            # 不明来源（毒圈/流血之类）：护盾照样磨损，但没法返还
-            self.mirror_hp = max(0.0, self.mirror_hp - amount)
-            if self.mirror_hp <= 0:
-                self.stop_mirror_shield(broken=True)
-            return
-        if is_railgun:
-            # 轨道炮：按入射角度原路反射（100% 伤害），走真实弹道由世界判定命中
-            _ang = incoming_angle
-            if _ang is None:
-                try:
-                    _ang = math.degrees(math.atan2(float(attacker.y) - self.y,
-                                                   float(attacker.x) - self.x))
-                except Exception:
-                    _ang = float(self.facing_angle)
-            self.mirror_pending.append({
-                "kind": "rail", "attacker": attacker, "amount": float(amount),
-                "angle": float(_ang or 0.0), "x": self.x, "y": self.y,
-                "ox": attack_x, "oy": attack_y,
-            })
-            self.mirror_reflect_total += float(amount)
-        else:
-            _out = float(amount) * float(self.mirror_reflect)
-            if _out >= 1.0:
-                self.mirror_pending.append({
-                    "kind": "reflect", "attacker": attacker, "amount": _out,
-                    "x": self.x, "y": self.y,
-                    "ox": attack_x, "oy": attack_y,
-                })
-                self.mirror_reflect_total += _out
-        # 护盾耐久：受到多少真实伤害就掉多少（"只要受到伤害，护盾值就会下降"）
-        self.mirror_hp = max(0.0, self.mirror_hp - amount)
+        self.mirror_hp = max(0.0, self.mirror_hp - float(amount))
+        if allow_reflect and attacker is not None:
+            if is_railgun:
+                # 轨道炮：按入射角度原路反射（100% 伤害），攒满一发再走真实弹道
+                _ang = incoming_angle
+                if _ang is None:
+                    try:
+                        _ang = math.degrees(math.atan2(float(attacker.y) - self.y,
+                                                       float(attacker.x) - self.x))
+                    except Exception:
+                        _ang = float(self.facing_angle)
+                self.mirror_rail_acc += float(amount)
+                self.mirror_rail_ang = float(_ang or 0.0)
+                self.mirror_rail_src = attacker
+                self.mirror_rail_ox, self.mirror_rail_oy = attack_x, attack_y
+                self.mirror_rail_idle = 0.18   # 光束中断 0.18s 就算这一段结束
+                if self.mirror_rail_acc >= 16.0:
+                    self._mirror_flush_rail()
+            else:
+                _out = float(amount) * float(self.mirror_reflect)
+                if _out >= 1.0:
+                    self.mirror_pending.append({
+                        "kind": "reflect", "attacker": attacker, "amount": _out,
+                        "x": self.x, "y": self.y,
+                        "ox": attack_x, "oy": attack_y,
+                    })
+                    self.mirror_reflect_total += _out
         if self.mirror_hp <= 0:
+            if is_railgun:
+                self._mirror_flush_rail()
             self.stop_mirror_shield(broken=True)
 
     # ==================== v2.10.6 涅槃残响 ====================
@@ -1000,8 +1042,16 @@ class Player:
             return []
 
     # ==================== v2.9.31 护甲体系 ====================
-    ARMOR_REDUCTION = (0.0, 0.10, 0.17, 0.24, 0.31, 0.38, 0.46)
+    # v2.10.7 重做：「护甲承伤、护甲先坏」。
+    #   旧版护甲只减伤 10~46%，剩余伤害全进血条 —— 穿着满级甲像没穿。
+    #   现在护甲有两层作用：先按等级减伤，再把剩余伤害的大头也吃进耐久，
+    #   也就是「有甲时血条几乎不掉、甲掉得飞快」，甲一爆就回到纯伤。
+    ARMOR_REDUCTION = (0.0, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48)
     ARMOR_MAX_DUR = (0.0, 120.0, 170.0, 220.0, 280.0, 340.0, 420.0)
+    # 减伤之后仍由护甲吞下的比例（剩余伤害的 55%）→ 血条只吃 45%
+    ARMOR_SOAK = 0.55
+    # 每吞下 1 点伤害消耗多少耐久（越大越"脆"，甲的续航短、掉得快）
+    ARMOR_DRAIN = 3.0
     # v2.9.44：护甲附带的爆炸抗性（在护甲减伤之后**再乘一次**，不叠加到别的抗性表里）
     ARMOR_EXPLOSION_RESIST = (0.0, 0.06, 0.09, 0.12, 0.15, 0.18, 0.22)
     EXPLOSION_DAMAGE_TYPES = ("explosion", "blast", "grenade", "nuke",
@@ -1060,13 +1110,21 @@ class Player:
         return True
 
     def absorb_with_armor(self, damage):
-        """按护甲减伤；吸收的伤害按 1.6 倍折算耐久消耗，耐久归零爆甲"""
+        """v2.10.7 护甲结算：减伤 + 护甲吞伤，耐久按吞伤量快速消耗，归零即爆甲。
+
+        与旧版（只减伤、耐久按吸收量 1.6 倍掉）的区别：
+          * 剩余伤害的 55% 也由护甲承担 → 有甲时血条掉得很少（"承伤较多"）；
+          * 耐久按 ARMOR_DRAIN（3.0 倍）消耗 → 甲很快就坏（"坏得更快"）；
+          * 甲一坏 `armor_level=0`、耐久 0 → 此后完全纯伤，没有任何减免。
+        """
         _red = self.get_armor_reduction()
         if _red <= 0 or damage <= 0:
             return damage
-        _absorbed = damage * _red
-        _out = damage - _absorbed
-        self.armor_durability = max(0.0, self.armor_durability - _absorbed * 1.6)
+        _absorbed = damage * _red              # 减伤吃掉的
+        _rest = damage - _absorbed
+        _soak = _rest * self.ARMOR_SOAK        # 护甲继续吞掉的
+        _out = _rest * (1.0 - self.ARMOR_SOAK)
+        self.armor_durability = max(0.0, self.armor_durability - (_absorbed + _soak) * self.ARMOR_DRAIN)
         if self.armor_durability <= 0:
             self.armor_level = 0
             self.armor_max_durability = 0.0

@@ -369,6 +369,14 @@ class EffectsMixin:
         if not hasattr(self, 'turrets'):
             self.turrets = []
 
+        # v2.10.7：防空拦截弹的飞行轨迹（纯表现，不参与结算）
+        if not hasattr(self, "ads_tracers"):
+            self.ads_tracers = []
+        for _tr in self.ads_tracers[:]:
+            _tr["t"] = float(_tr.get("t", 0.0)) + dt
+            if _tr["t"] >= float(_tr.get("dur", 0.22)):
+                self.ads_tracers.remove(_tr)
+
         for turret in self.turrets[:]:
             turret["timer"] -= dt
             turret["fire_timer"] -= dt
@@ -412,6 +420,62 @@ class EffectsMixin:
                     _hit += 1
                     if _hit >= 4:
                         break
+                # ---- v2.10.7 反导：ADS 真正的本职是拦「制导导弹」----
+                # 旧版只扫 enemy_projectiles（直线弹），导弹是 missiles 里的独立对象，
+                # 于是「超重型机炮 · 防空/ADS 主动防御」对导弹完全没用。
+                # 现在：来袭导弹进入拦截圈 → 机炮发射拦截弹把它在空中打爆。
+                try:
+                    _own = turret.get("owner") or getattr(self, "player", None)
+                    _own_team = int(getattr(_own, "team_id", 0) or 0)
+                    for _m in list(getattr(self, "missiles", []) or []):
+                        if float(_m.get("delay", 0) or 0) > 0:
+                            continue          # 还在预警/高空，够不着
+                        _mo = _m.get("owner")
+                        if _mo is not None and int(getattr(_mo, "team_id", 0) or 0) == _own_team:
+                            continue          # 不打自家导弹
+                        try:
+                            _md = math.hypot(float(_m.get("x", 0)) - turret["x"],
+                                             float(_m.get("y", 0)) - turret["y"])
+                        except Exception:
+                            continue
+                        if _md > _ads_r * 2.4:
+                            continue
+                        try:
+                            self.missiles.remove(_m)
+                        except Exception:
+                            continue
+                        try:
+                            self.ads_tracers.append({
+                                "x0": turret["x"], "y0": turret["y"] - 18,
+                                "x1": float(_m.get("x", turret["x"])),
+                                "y1": float(_m.get("y", turret["y"])),
+                                "t": 0.0, "dur": 0.22,
+                            })
+                        except Exception:
+                            pass
+                        try:
+                            self.particles.spawn_explosion(_m.get("x", turret["x"]),
+                                                           _m.get("y", turret["y"]),
+                                                           (255, 220, 120), 26)
+                        except Exception:
+                            pass
+                        _hit += 1
+                        turret["mir_kills"] = int(turret.get("mir_kills", 0)) + 1
+                        try:
+                            self.floating_texts.append(FloatingText(
+                                turret["x"], turret["y"] - 58, "防空反导 · 导弹击落",
+                                color=(255, 220, 130), lifetime=1.2))
+                        except Exception:
+                            pass
+                        try:
+                            self.assets.play_sound_random(["explosion", "cannon_fire"])
+                        except Exception:
+                            pass
+                        if _hit >= 4:
+                            break
+                except Exception:
+                    pass
+
                 if _hit:
                     turret["ads_kills"] = int(turret.get("ads_kills", 0)) + _hit
                     try:
@@ -661,7 +725,8 @@ class EffectsMixin:
             if dist <= 24 or m["y"] >= m["ty"]:
                 self._explode_airstrike(m["tx"], m["ty"],
                                         m.get("effects", ["basic"]),
-                                        m.get("is_nuke", False))
+                                        m.get("is_nuke", False),
+                                        owner=m.get("owner"))
                 self.missiles.remove(m)
                 continue
 
@@ -680,11 +745,16 @@ class EffectsMixin:
                                     size_range=(4, 7), velocity_range=(-15, 15),
                                     lifetime_range=(0.4, 0.8))
 
-    def _explode_airstrike(self, x, y, effects=None, is_nuke=False, impact_r=None):
+    def _explode_airstrike(self, x, y, effects=None, is_nuke=False, impact_r=None,
+                           owner=None):
         """导弹/爆炸伤害结算 - 支持累加附魔效果（原空袭爆炸，v2.9.30 复用于制导导弹）
         effects: ["basic", "fire", "emp", "nuke"]
         is_nuke: 是否为超级核爆（范围/伤害大幅提升）
+        owner: v2.10.7 真正投下这发导弹的玩家（P2 的导弹必须算 P2 的自伤与归属，
+               旧版一律用 self.player，导致 P2 炸自己没伤害、P1 反而被扣血）
         """
+        if owner is None:
+            owner = getattr(self, "player", None)
         if effects is None:
             effects = ["basic"]
         has_fire = "fire" in effects or is_nuke
@@ -863,7 +933,7 @@ class EffectsMixin:
         # v2.9.32：墙后玩家只吃 35%，不再完全免疫
         try:
             self.apply_area_damage(
-                x, y, explosion_radius, base_damage, "explosion", None,
+                x, y, explosion_radius, base_damage, "explosion", owner,
                 players_only=True, scale_by_dist=True,
                 status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
                 status_duration=(5.0 if has_fire else (4.0 if has_nuke else 2.0)),
@@ -1058,7 +1128,7 @@ class EffectsMixin:
                 angle = (i / 6) * math.pi * 2
                 bx = x + math.cos(angle) * 80
                 by = y + math.sin(angle) * 80
-                self._explode_airstrike(bx, by)
+                self._explode_airstrike(bx, by, owner=_owner)
             self.floating_texts.append(FloatingText(x, y - 30, "集束爆炸!", color=ORANGE, lifetime=2.0))
 
         elif gtype == "emp":
@@ -1083,7 +1153,7 @@ class EffectsMixin:
                 self.apply_area_damage(x, y, 180, 50, "magic",
                                        _owner,
                                        players_only=True, scale_by_dist=True,
-                                       stun=3.0)
+                                       stun=3.0, include_owner=True)
             except Exception:
                 pass
             self.floating_texts.append(FloatingText(x, y - 30, "EMP脉冲!", color=CYAN, lifetime=2.0))
@@ -1171,6 +1241,10 @@ class EffectsMixin:
                     x, y, explosion_radius, base_damage * 0.55, "explosion",
                     _owner, players_only=True,
                     scale_by_dist=True,
+                    # v2.10.7：手雷同样炸得死自己（旧版漏了 include_owner，
+                    # 只有别人的手雷能炸死你，自己的永远无伤）。
+                    # 对敌 55% 的压低倍率不套在自己身上 —— 自伤按满额算。
+                    include_owner=True, owner_damage=base_damage,
                     status_kind=("burn" if has_fire else ("stun" if has_emp else None)),
                     status_duration=(5.0 if has_fire else 3.0))
             except Exception as _e:

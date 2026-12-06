@@ -161,16 +161,18 @@ _z.hp = 100000.0                       # 不让它被反死，方便算比例
 _shield0 = _p.mirror_hp
 _hp0 = _p.hp
 _dealt = _p.take_damage(100, damage_type="melee", attack_x=_z.x, attack_y=_z.y, attacker=_z)
-check(_dealt > 0, "玩家真实吃到伤害（%.1f）" % _dealt)
-check(abs((_shield0 - _p.mirror_hp) - _dealt) < 1e-6,
-      "护盾值按真实伤害下降（%.1f → %.1f）" % (_shield0, _p.mirror_hp))
+# v2.10.7 起护盾是「真减伤盾」：伤害先打进护盾值，打穿才落到血条
+_dealt = float(_dealt or 0)
+check(_p.hp == _hp0, "护盾吸收全部伤害，本体不掉血（护盾剩余 %.1f）" % _p.mirror_hp)
+_soaked = _shield0 - _p.mirror_hp
+check(_soaked > 0, "护盾值按承受的伤害下降（%.1f → %.1f）" % (_shield0, _p.mirror_hp))
 check(len(_p.mirror_pending) == 1, "生成了 1 条返还事件")
 _g._update_mirror(1 / 60.0)
 _z_hit = 100000.0 - _z.hp
-check(abs(_z_hit - _dealt * 0.24) < 1.0,
-      "僵尸被返还 %.1f 点（期望 %.1f，24%%）" % (_z_hit, _dealt * 0.24))
+check(abs(_z_hit - _soaked * 0.24) < 1.0,
+      "僵尸被返还 %.1f 点（期望 %.1f，24%%）" % (_z_hit, _soaked * 0.24))
 check(abs(_p.mirror_reflect_total - _z_hit) < 1.0, "累计反伤统计正确")
-check(_p.hp < _hp0, "玩家自己仍然正常掉血（镜面不是免伤盾）")
+check(_p.hp == _hp0, "护盾期间本体不掉血（护盾先承伤）")
 
 # 护盾耗尽 → 破碎（弱鸡 Mod 会把伤害减半，所以直接把护盾压到很薄再打）
 _p.mirror_hp = 8.0

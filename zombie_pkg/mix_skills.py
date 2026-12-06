@@ -715,6 +715,8 @@ class SkillsMixin:
             "impact_r": _impact_r,
             "level": skill_level,
             "trail_t": 0.0, "done": False,
+            # v2.10.7：记住是谁打的这发导弹 —— 自伤/归属/机炮反导都要靠它
+            "owner": self.player,
         })
         self.missile_broadcast = {
             "text": ("☢ 核弹来袭！立即远离红圈！" if skill_level >= 5
@@ -1899,9 +1901,11 @@ class SkillsMixin:
         if 0 <= index < len(_cards):
             self._apply_skill_card(_cards[index], player=player, tag=tag)
 
-    def _apply_skill_card(self, skill, player=None, tag=None):
+    def _apply_skill_card(self, skill, player=None, tag=None, display_tag=None):
         """应用选中的技能卡 —— v2.9.11：显式指定玩家，P1/P2 完全独立
 
+        v2.10.7：tag 支持联机用的 "N<pid>"，display_tag 用于飘字/标题里显示
+        玩家名（联机时标签是 N1 这种内部编号，不能直接给玩家看）。
         旧版靠 `_upgrade_pause_player` 这个单值推断作用对象，两人同时升级时
         会把卡加到错的玩家身上、或者直接 return；收尾还无条件把全局
         `_upgrade_pause_player` 清空，导致另一方的选卡会话永久悬空。
@@ -1918,10 +1922,11 @@ class SkillsMixin:
         if not (getattr(player, 'pending_level_up', False)
                 or getattr(player, 'skill_cards', None)):
             return
+        _disp = str(display_tag or tag or "P1")
         if player.skill_tree.upgrade_skill(skill.skill_type):
             self.floating_texts.append(FloatingText(
                 player.x, player.y - 40,
-                f"{tag} 升级: {skill.name}!", color=GOLD, lifetime=2.0))
+                f"{_disp} 升级: {skill.name}!", color=GOLD, lifetime=2.0))
             if self.session:
                 self.session.add_skill_upgrade()
                 if skill.skill_type == SkillType.FLAME_ENCHANT:
@@ -1947,13 +1952,22 @@ class SkillsMixin:
                        and getattr(self, 'multiplayer_mode', None) == "same_screen")
         except Exception:
             _mp_now = False
+        # v2.10.7 联机：走 "N<pid>" 标签 → 既不切 SKILL_SELECT、也不用分屏 region，
+        # 卡面由 draw_net_upgrade_overlay 全屏覆盖显示。
+        _mp_net = str(tag or "").startswith("N") and getattr(self, "net_role", None) is not None
         if _left > 0:
             player.skill_cards = player.skill_tree.get_random_skill_cards(
                 getattr(player, 'skill_slot_count', 3))
             player.pending_level_up = True
             player.upgrade_grace_timer = self.UPGRADE_GRACE_TIME
             player.upgrade_auto_timer = self.UPGRADE_AUTO_PICK_TIME
-            if _mp_now:
+            if _mp_net:
+                # 联机：连升下一级由 _net_upgrade_tick 重新发 offer，这里只保留状态
+                player.upgrade_paused = True
+                player.upgrade_grace_timer = self.UPGRADE_GRACE_TIME
+                _region = None
+                _sel = None
+            elif _mp_now:
                 player.upgrade_paused = True
                 self._upgrade_pause_player = tag      # 兼容
                 self.pending_upgrade_for = tag
@@ -1963,14 +1977,15 @@ class SkillsMixin:
                 _region = None
                 _sel = self.skill_card_selector
             # 连升下一级：必须重新 show 对应 selector（旧版只 show P1 的）
-            _sel.show(player.skill_cards, region=_region,
-                      title=f"{tag} 升级！选择你的强化",
-                      subtitle=f"{tag} 等级 {player.level} → 选择技能卡")
-            if not _mp_now:
+            if _sel is not None:
+                _sel.show(player.skill_cards, region=_region,
+                          title=f"{_disp} 升级！选择你的强化",
+                          subtitle=f"{_disp} 等级 {player.level} → 选择技能卡")
+            if not _mp_now and not _mp_net:
                 self.state = GameState.SKILL_SELECT
         else:
             self._finish_upgrade_session(player, tag)
-            if not _mp_now:
+            if not _mp_now and not _mp_net:
                 self.state = GameState.PLAYING
         # 每次选卡完毕：该玩家周围僵尸眩晕 + 击退（选卡保底防围死）
         try:

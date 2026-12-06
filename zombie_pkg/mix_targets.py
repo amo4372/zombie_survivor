@@ -56,7 +56,7 @@ class TargetMixin:
                           status_kind=None, status_duration=None,
                           freeze=0.0, stun=0.0, damage_numbers=True,
                           cover_scale=None, cover_from=None,
-                          include_owner=False):
+                          include_owner=False, owner_damage=None):
         """圆形/扇形范围内统一结算。返回命中目标数。"""
         try:
             radius = float(radius)
@@ -110,19 +110,37 @@ class TargetMixin:
                             _cover_mul = float(cover_scale)
                     except Exception:
                         _cover_mul = 1.0
-                dmg = (base * (1.0 - min(0.9, dist / radius)) if scale_by_dist else base) * _cover_mul
+                _base = base
+                if owner_damage is not None and t is owner:
+                    # 施法者自伤可以用独立基础值（手雷对敌压到 55%，
+                    # 但炸自己必须是"真会炸死"的满额）
+                    _base = float(owner_damage)
+                dmg = (_base * (1.0 - min(0.9, dist / radius)) if scale_by_dist else _base) * _cover_mul
                 is_player = hasattr(t, "take_damage") and hasattr(t, "skill_tree")
+                _is_owner = (t is owner)
                 if dmg > 0 and is_player:
-                    # v2.9.23：技能 AOE 对玩家走独立倍率 + 独立抗性系数
-                    try:
-                        dmg = self._pvp_dmg_to_player(dmg, None, kind="skill")
-                    except Exception:
-                        dmg *= 0.75
-                    # 玩家：带攻击来源坐标 + 不可闪避
-                    _ret = t.take_damage(dmg, damage_type=dtype, from_front=False,
-                                         attack_x=float(x), attack_y=float(y),
-                                         bypass_dodge=True, source="player", attacker=None,
-                                         resist_scale=SOURCE_RESIST_SCALE.get("skill", 0.45))
+                    if _is_owner:
+                        # v2.10.7：爆炸不认人 —— 施法者自己吃**接近满额**的伤害。
+                        # 旧版把自己也塞进 PvP 公式（_pvp_dmg_to_player + resist 0.45），
+                        # 一颗 300 的手雷炸到自己只剩十几点，永远炸不死自己。
+                        # 现在自伤走独立通道：0.85 倍、不吃 PvP 倍率、不吃技能抗性，
+                        # 护甲/减伤照常生效 —— 站在自己导弹落点上真的会被炸死。
+                        dmg *= 0.85
+                        _ret = t.take_damage(dmg, damage_type=dtype, from_front=False,
+                                             attack_x=float(x), attack_y=float(y),
+                                             bypass_dodge=True, source="self", attacker=owner,
+                                             resist_scale=1.0)
+                    else:
+                        # v2.9.23：技能 AOE 对玩家走独立倍率 + 独立抗性系数
+                        try:
+                            dmg = self._pvp_dmg_to_player(dmg, None, kind="skill")
+                        except Exception:
+                            dmg *= 0.75
+                        # 玩家：带攻击来源坐标 + 不可闪避
+                        _ret = t.take_damage(dmg, damage_type=dtype, from_front=False,
+                                             attack_x=float(x), attack_y=float(y),
+                                             bypass_dodge=True, source="player", attacker=None,
+                                             resist_scale=SOURCE_RESIST_SCALE.get("skill", 0.45))
                     # v2.9.32：数字改用真实扣血值（护甲/抗性之后）
                     try:
                         if isinstance(_ret, (int, float)):

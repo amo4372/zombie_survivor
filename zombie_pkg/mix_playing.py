@@ -220,7 +220,9 @@ class PlayingMixin:
                     return True
                 # v2.10.5：倒地 ≠ 出局。只要队友还能过来救（没到永久死亡），
                 # 本局就必须继续，不能因为 "downed=True" 直接判团灭。
-                if getattr(_p, 'downed', False) and self.is_multiplayer_active():
+                # v2.10.7：PvP 没有倒地机制，这一条只在合作模式成立。
+                if (getattr(_p, 'downed', False) and self.is_multiplayer_active()
+                        and not getattr(getattr(self, 'config', None), 'pvp_enabled', False)):
                     return True
             return False
         except Exception:
@@ -240,10 +242,32 @@ class PlayingMixin:
             return False
         _now = time.monotonic()
         _human_team = int(getattr(getattr(self, 'player', None), 'team_id', 0) or 0)
+        # v2.10.7：PvP 下没有「倒地等待救援」 —— 打死就是打死。
+        # 旧版 P1 在 PvP 里血量归零会被塞进合作模式的倒地流程，于是：
+        # 人躺在地上 45 秒不死、对面也判不出胜负、整局既不结算也不播死亡过渡。
+        _pvp = bool(getattr(getattr(self, 'config', None), 'pvp_enabled', False))
 
         # 1) 触发倒地
         for p in players:
             if getattr(p, 'permanently_dead', False):
+                continue
+            if _pvp and p.hp <= 0 and not getattr(p, 'downed', False):
+                # PvP：直接判死（走死亡反应，_begin_death_reaction 由外层调用）
+                p.downed = False
+                p.downed_timer = 0.0
+                p.rescue_progress = 0.0
+                p.alive = False
+                p.permanently_dead = True
+                try:
+                    self.floating_texts.append(FloatingText(
+                        p.x, p.y - 40, "阵亡", color=(230, 90, 90), lifetime=2.2))
+                    self.assets.play_sound_random(["player_hurt", "hurt"])
+                except Exception:
+                    pass
+                try:
+                    self._reset_weapons_reload(p)
+                except Exception:
+                    pass
                 continue
             if p.hp <= 0 and not p.downed:
                 p.downed = True
@@ -1405,20 +1429,18 @@ class PlayingMixin:
         # v2.10.5：联机不做「全局选卡」——旧版会把整个 update 卡在 SKILL_SELECT，
         # 主机不跑世界、也不发快照，客户端跟着一起罚站（表现为"突然全场不动"）。
         # 联机改为自动强化：按「升级超时自动选择」的同一套规则取第一张。
-        if getattr(self, "net_role", None) == "client":
+        # v2.10.7：联机升级恢复"选卡页" —— 主机为每个升级的玩家开一张卡页
+        # （自己本地全屏覆盖、远端玩家下发卡面数据），世界照常运行；
+        # 超时才按第一张自动选。旧版联机是"静默自动强化"，玩家看不到任何卡。
+        if getattr(self, "net_role", None) in ("host", "client"):
             _mp = None
-        if self.state != GameState.SKILL_SELECT:
+            try:
+                self._net_upgrade_tick(dt)
+            except Exception:
+                pass
+        if self.state != GameState.SKILL_SELECT and getattr(self, "net_role", None) is None:
             for _pl, _tag in ((self.player, "P1"), (self.player2, "P2")):
                 if not _pl or not _pl.pending_level_up:
-                    continue
-                if _pl.skill_cards and self.net_role == "host":
-                    try:
-                        self.floating_texts.append(FloatingText(
-                            _pl.x, _pl.y - 52, "%s 升级：自动强化" % _tag,
-                            color=(220, 210, 120), lifetime=1.6))
-                    except Exception:
-                        pass
-                    self._apply_skill_card(_pl.skill_cards[0], player=_pl, tag=_tag)
                     continue
                 if _mp and getattr(_pl, 'upgrade_paused', False):
                     continue
@@ -2689,13 +2711,18 @@ class PlayingMixin:
                         # v2.6.4 修复：只有当穿透次数用尽时才销毁子弹
                         if len(proj.hits) >= proj.pierce:
                             proj.alive = False
-                        _pvp_d = self._pvp_dmg_to_player(proj.damage, proj)
+                        # v2.10.7：镜面反射的轨道炮弹是「自己的枪」，满额结算、
+                        # 且不再触发对方的镜面反射（否则两面镜子无限对射）
+                        _mirror_ref = bool(getattr(proj, 'from_mirror', False))
+                        _pvp_d = (min(float(proj.damage), 160.0) if _mirror_ref
+                                  else self._pvp_dmg_to_player(proj.damage, proj))
                         _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
                                                bypass_dodge=True, source='player',
                                                incoming_angle=self.incoming_angle_of(proj),
                                                attacker=proj.owner,
-                                               is_railgun=bool(getattr(proj, 'is_rail', False)
-                                                               or getattr(proj, 'annihilation', False)))
+                                               is_railgun=bool((getattr(proj, 'is_rail', False)
+                                                                or getattr(proj, 'annihilation', False))
+                                                               and not _mirror_ref))
                         _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
                         self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
                         # v2.9.32：命中玩家附加武器 debuff（燃烧/冻结/中毒/标记/腐蚀/流血/眩晕）
@@ -3265,14 +3292,30 @@ class PlayingMixin:
             # v2.8.0：不再立刻结算，先进死亡反应时间（慢放+镜头），给玩家反应余地
             # v2.8.8：合作模式下若仍有队友存活，则**不结算**，转为观战
             if self._update_rescue(dt):
-                try:
-                    if hasattr(self, 'update_spectate') and self.update_spectate(dt):
-                        # 还有队友活着 → 进入观战，本局继续
-                        pass
-                    else:
+                # v2.10.7：PvP 团灭同样要先播死亡过渡（慢放/镜头/死亡提示），
+                # 过渡结束再写「X 阵营胜利」。旧版 PvP 直接 _begin_death_reaction()
+                # 之后进的是普通"游戏结束"，看不到阵营胜负；合作模式保持原逻辑。
+                _pvp_win = None
+                if bool(getattr(getattr(self, 'config', None), 'pvp_enabled', False)):
+                    try:
+                        _pvp_win = self._check_round_end(dt)
+                    except Exception:
+                        _pvp_win = None
+                if _pvp_win is not None and int(_pvp_win) >= 0:
+                    if self._pvp_needs_death_reaction(int(_pvp_win)):
+                        self._pvp_pending_winner = int(_pvp_win)
                         self._begin_death_reaction()
-                except Exception:
-                    self._begin_death_reaction()
+                    else:
+                        self._trigger_team_victory(int(_pvp_win))
+                else:
+                    try:
+                        if hasattr(self, 'update_spectate') and self.update_spectate(dt):
+                            # 还有队友活着 → 进入观战，本局继续
+                            pass
+                        else:
+                            self._begin_death_reaction()
+                    except Exception:
+                        self._begin_death_reaction()
             else:
                 try:
                     if hasattr(self, 'update_spectate'):

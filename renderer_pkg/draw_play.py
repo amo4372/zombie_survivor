@@ -121,11 +121,19 @@ class PlayMixin:
         self._draw_playing_core(self.game.player, self.game.camera)
         # v2.10.0 联机：把其它玩家画进来（主机画远端 Player，客户端画快照替身）
         try:
-            self.draw_net_ghosts(self.screen, getattr(self.game.camera, "x", 0),
-                                 getattr(self.game.camera, "y", 0), self.game.scale)
+            # v2.10.7 修复：`draw_net_ghosts` 定义在 Game（NetMixin）上，Renderer
+            # 没有这个方法 —— 旧写法的 AttributeError 被 except 吞掉，于是
+            # 客户端从来没有画过队友（"联机看不到队友"）。改为走 game。
+            self.game.draw_net_ghosts(self.screen, getattr(self.game.camera, "x", 0),
+                                      getattr(self.game.camera, "y", 0), self.game.scale)
         except Exception:
             pass
         self._draw_hud()
+        # v2.10.7：联机升级选卡覆盖层（不暂停世界，只盖在屏幕最上层）
+        try:
+            self.game.draw_net_upgrade_overlay(self.screen)
+        except Exception:
+            pass
         self._draw_subtitles()
         # v2.8.0 打击反馈：命中标记 + 受伤红晕
         self._draw_hit_markers()
@@ -537,6 +545,46 @@ class PlayMixin:
                 _bb.fill((0, 0, 0, 180))
                 self.screen.blit(_bb, (int(_bx + _br - _bt.get_width() - 4), int(_by - _br + 2)))
                 self.screen.blit(_bt, (int(_bx + _br - _bt.get_width()), int(_by - _br + 4)))
+
+    def _draw_mirror_shields(self, cam_x, cam_y, scale):
+        """v2.10.7：给所有带镜面护盾的玩家画能量圈 + 护盾数值。
+
+        世界层必须能一眼看出"身上有盾、还剩多少"，只靠左下角 HUD 小条
+        玩家在混战里根本注意不到（本轮反馈的核心）。
+        """
+        from renderer_pkg.draw_shield import draw_mirror_shield
+        g = self.game
+        try:
+            players = list(g._all_players())
+        except Exception:
+            players = [g.player, getattr(g, 'player2', None)]
+        _sw = self.screen.get_width()
+        _sh = self.screen.get_height()
+        for p in players:
+            if p is None:
+                continue
+            try:
+                if not getattr(p, 'alive', True):
+                    continue
+                if not getattr(p, 'mirror_active', False) and \
+                        getattr(p, 'mirror_break_flash', 0.0) <= 0:
+                    continue
+                _veh = getattr(p, 'vehicle', None)
+                if _veh is not None and getattr(_veh, 'alive', False):
+                    continue
+                sx = int((p.x - cam_x) * scale)
+                sy = int((p.y - cam_y) * scale)
+                if not (-80 < sx < _sw + 80 and -80 < sy < _sh + 80):
+                    continue
+                draw_mirror_shield(
+                    self.screen, sx, sy,
+                    getattr(p, 'mirror_hp', 0.0), getattr(p, 'mirror_max_hp', 0.0),
+                    getattr(p, 'mirror_timer', 0.0),
+                    int(getattr(p, 'mirror_level', 0) or 0), scale,
+                    flash=float(getattr(p, 'mirror_break_flash', 0.0) or 0.0),
+                    font=getattr(g, 'font_small', None))
+            except Exception:
+                continue
 
     def _draw_playing_core(self, player, camera, viewport_x=0, aim_owner="P1"):
         self._view_owner = player   # v2.9.17：循环变量覆盖前的真实视口主人
@@ -976,6 +1024,13 @@ class PlayMixin:
                 # 旧版在遍历所有玩家的循环里对每个人都画，循环变量还
                 # 覆盖了函数参数 player → 自己的弧漏画、别人的弧串屏。
 
+        # v2.10.7：能量镜面护盾的世界层可视化（护盾圈 + 数值）。
+        # 放在玩家绘制之后：穹顶是半透明覆盖层，画在角色身上才像"罩着"他。
+        try:
+            self._draw_mirror_shields(cam_x, cam_y, scale)
+        except Exception:
+            pass
+
         # v2.9.17：格挡世界层特效在多人分屏下只画本视口主人。
         # 旧版在"遍历所有玩家"的循环里对每个人都调 draw_block_fx，
         # 且循环变量覆盖了函数参数 player，导致 P2 的格挡弧画到 P1 视口、
@@ -1149,6 +1204,7 @@ class PlayMixin:
         # 绘制空袭飞机
         self._draw_airstrike_planes(cam_x, cam_y, scale)
         self._draw_guided_missiles(cam_x, cam_y, scale)
+        self._draw_ads_tracers(cam_x, cam_y, scale)
 
         # 绘制自动炮塔
         self._draw_turrets(cam_x, cam_y, scale)
@@ -2727,6 +2783,31 @@ class PlayMixin:
                     bx = int((bomb["x"] - cam_x) * scale)
                     by = int((bomb["y"] - cam_y) * scale)
                     pygame.draw.circle(self.screen, (255, 50, 50, 150), (bx, by), int(15 * scale), max(1, int(2 * scale)))
+
+    def _draw_ads_tracers(self, cam_x, cam_y, scale):
+        """v2.10.7：机炮防空拦截弹轨迹（炮位 → 来袭导弹），0.22 秒的亮线 + 弹头。"""
+        _trs = getattr(self.game, "ads_tracers", None)
+        if not _trs:
+            return
+        for tr in _trs:
+            try:
+                k = min(1.0, max(0.0, float(tr.get("t", 0.0)) / float(tr.get("dur", 0.22))))
+            except Exception:
+                k = 1.0
+            x0 = (float(tr["x0"]) - cam_x) * scale
+            y0 = (float(tr["y0"]) - cam_y) * scale
+            x1 = (float(tr["x1"]) - cam_x) * scale
+            y1 = (float(tr["y1"]) - cam_y) * scale
+            hx = x0 + (x1 - x0) * k
+            hy = y0 + (y1 - y0) * k
+            _a = 1.0 - k * 0.55
+            _col = (int(255 * _a), int(235 * _a + 10), int(150 * _a + 20))
+            pygame.draw.line(self.screen, _col, (int(x0), int(y0)), (int(hx), int(hy)),
+                             max(2, int(3 * scale)))
+            pygame.draw.circle(self.screen, (255, 245, 215), (int(hx), int(hy)),
+                              max(2, int(4 * scale)))
+            pygame.draw.circle(self.screen, _col, (int(hx), int(hy)),
+                              max(4, int(8 * scale)), max(1, int(1 * scale)))
 
     def _draw_guided_missiles(self, cam_x, cam_y, scale):
         """绘制制导导弹（v2.9.43 规则）

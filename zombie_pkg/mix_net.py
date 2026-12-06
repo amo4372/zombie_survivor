@@ -84,10 +84,61 @@ class _NetProj:
             pass
 
 
+class _NetSkillCard:
+    """v2.10.7 客户端卡面代理。
+
+    联机升级选卡是「主机权威」：客户端没有真实的技能树/技能对象，主机只下发
+    一份卡面数据（名字/等级/词条/lore/前后对比）。SkillCardSelector 需要的是
+    一个带 `get_next_level_desc()` / `get_stat_change_text()` 的鸭子类型对象，
+    所以这里做一个只读代理，让它能原样渲染出和单机完全一致的卡页。
+    """
+
+    __slots__ = ("name", "description", "current_level", "max_level", "is_active",
+                 "icon_color", "level_descriptions", "max_level_bonus", "lore",
+                 "type_name")
+
+    def __init__(self, d):
+        d = d or {}
+        self.name = str(d.get("n", "技能"))
+        self.description = str(d.get("d", "") or "")
+        self.current_level = int(d.get("lv", 0) or 0)
+        self.max_level = int(d.get("mx", 5) or 5)
+        self.is_active = bool(d.get("a", False))
+        try:
+            _c = tuple(d.get("c") or (200, 200, 200))
+            self.icon_color = (int(_c[0]), int(_c[1]), int(_c[2]))
+        except Exception:
+            self.icon_color = (200, 200, 200)
+        _lds = {}
+        try:
+            for k, v in dict(d.get("lds") or {}).items():
+                _lds[int(k)] = str(v)
+        except Exception:
+            _lds = {}
+        self.level_descriptions = _lds
+        self.max_level_bonus = d.get("mb")
+        self.lore = d.get("lr")
+        self.type_name = str(d.get("t", "") or "")
+
+    def get_next_level_desc(self):
+        _next = int(self.current_level) + 1
+        try:
+            return self.level_descriptions.get(_next) or ""
+        except Exception:
+            return ""
+
+    def get_stat_change_text(self):
+        """客户端拿不到权威数值表，显示词条前后对比即可（None 表示不显示）。"""
+        return None
+
+
 class _NetGhost:
     """其它玩家在客户端上的替身（渲染层只需要位置/朝向/标签）。"""
     __slots__ = ("x", "y", "tx", "ty", "facing_angle", "team_id", "name", "hp",
-                 "max_hp", "alive", "downed", "color", "size", "weapon_name")
+                 "max_hp", "alive", "downed", "color", "size", "weapon_name",
+                 # v2.10.7：队友镜面护盾（客户端也要看得见别人的盾圈）
+                 "mirror_hp", "mirror_max_hp", "mirror_timer", "mirror_level",
+                 "mirror_flash")
 
     def __init__(self, pid, name, team, x, y):
         self.x, self.y = float(x), float(y)
@@ -101,6 +152,11 @@ class _NetGhost:
                       (230, 130, 255), (255, 220, 90), (150, 200, 255)][pid % 6]
         self.size = 16
         self.weapon_name = ""
+        self.mirror_hp = 0.0
+        self.mirror_max_hp = 0.0
+        self.mirror_timer = 0.0
+        self.mirror_level = 0
+        self.mirror_flash = 0.0
 
 
 class NetMixin:
@@ -182,6 +238,9 @@ class NetMixin:
         self.net_fx = []
         self._net_fx_seq = 0
         self._net_fx_seen = set()
+        # v2.10.7：联机升级选卡
+        self.net_upgrade_offers = {}    # 主机：pid -> {"cards","t","tag","level"}
+        self.net_upgrade_offer = None   # 客户端：自己待选的卡面
 
     # ==================================================================
     # 通用：提示 / 聊天
@@ -359,6 +418,8 @@ class NetMixin:
         self.net_player_map = {}
         self.net_mirror = {}
         self.net_ghosts = {}
+        self.net_upgrade_offers = {}
+        self.net_upgrade_offer = None
         # 注意：绝不能在这里把 _net_inited 复位 —— 建房/加入内部会先调
         # leave_session，复位后再 _net_ensure 会把刚建好的房间实例清空。
         if not quiet:
@@ -468,6 +529,9 @@ class NetMixin:
                 self.state = GameState.NET_LOADOUT
             elif et == "match_start":
                 self._net_host_start_match(ev.get("match") or {})
+            elif et == "upgrade_pick":
+                # v2.10.7：客户端选了卡 → 主机应用到他自己的真实 Player
+                self._net_upgrade_apply(ev.get("pid", 0), ev.get("idx", 0))
         self.net_lobby = srv.lobby_payload()
 
     def _net_poll_client(self, dt):
@@ -526,6 +590,10 @@ class NetMixin:
                 self.net_you_name = msg.get("name")
             elif mt == "snapshot":
                 self.net_snap = msg
+            elif mt == "upgrade_offer":
+                self._net_client_show_upgrade(msg)
+            elif mt == "upgrade_ok":
+                self._net_client_close_upgrade()
         # 从大厅同步自己的队伍
         try:
             for p in (self.net_lobby or {}).get("players", []) or []:
@@ -1015,6 +1083,7 @@ class NetMixin:
                 "mm": round(float(getattr(pl, "mirror_max_hp", 0) or 0), 1),
                 "mt": round(float(getattr(pl, "mirror_timer", 0) or 0), 2),
                 "sw": round(float(getattr(pl, "second_wind_timer", 0) or 0), 2),
+                "ml": int(getattr(pl, "mirror_level", 0) or 0),
             })
         _enemies = []
         for e in self.enemies[:400]:
@@ -1201,6 +1270,18 @@ class NetMixin:
             g.max_hp = int(p.get("mhp", 100) or 100)
             g.alive = bool(p.get("alive", True))
             g.downed = bool(p.get("down", False))
+            # v2.10.7：队友护盾状态（盾破时本地播一次扩散环）
+            try:
+                _mh = float(p.get("mh", 0) or 0)
+                _mm = float(p.get("mm", 0) or 0)
+                if _mm > 0 and _mh <= 0 and g.mirror_max_hp > 0:
+                    g.mirror_flash = 0.35
+                g.mirror_hp, g.mirror_max_hp = _mh, _mm
+                g.mirror_timer = float(p.get("mt", 0) or 0)
+                g.mirror_level = int(p.get("ml", 0) or 0)
+            except Exception:
+                pass
+            g.mirror_flash = max(0.0, float(getattr(g, "mirror_flash", 0.0)) - dt)
             # 平滑
             g.x += (g.tx - g.x) * 0.35
             g.y += (g.ty - g.y) * 0.35
@@ -1305,6 +1386,233 @@ class NetMixin:
                 continue
 
     # ==================================================================
+    # v2.10.7：联机升级选卡（不冻结世界的 per-player 覆盖层）
+    # ==================================================================
+    NET_UPGRADE_TIME = 10.0   # 与单机 UPGRADE_AUTO_PICK_TIME 一致
+
+    def _net_card_payload(self, sk):
+        """把 Skill 压成可过网的卡面数据（客户端没有权威技能树，必须整卡下发）。"""
+        try:
+            _col = tuple(int(c) for c in list(getattr(sk, "icon_color", (200, 200, 200)))[:3])
+        except Exception:
+            _col = (200, 200, 200)
+        try:
+            _lds = {str(int(k)): str(v) for k, v in (getattr(sk, "level_descriptions", None) or {}).items()}
+        except Exception:
+            _lds = {}
+        return {
+            "t": getattr(getattr(sk, "skill_type", None), "name", ""),
+            "n": str(getattr(sk, "name", "技能")),
+            "d": str(getattr(sk, "description", "") or ""),
+            "lv": int(getattr(sk, "current_level", 0) or 0),
+            "mx": int(getattr(sk, "max_level", 5) or 5),
+            "a": bool(getattr(sk, "is_active", False)),
+            "c": list(_col),
+            "lds": _lds,
+            "mb": getattr(sk, "max_level_bonus", None),
+            "lr": getattr(sk, "lore", None),
+        }
+
+    def _net_send_upgrade_offer(self, pid, cards):
+        srv = self.net_server
+        if srv is None:
+            return
+        try:
+            srv.send_to(int(pid), {
+                "type": "upgrade_offer",
+                "lv": int(getattr((self.net_player_map or {}).get(pid), "level", 1) or 1),
+                "t": float(self.NET_UPGRADE_TIME),
+                "cards": [self._net_card_payload(c) for c in (cards or [])],
+            })
+        except Exception:
+            pass
+
+    def _net_upgrade_tick(self, dt):
+        """主机每帧推进：谁升级了 → 给谁开一张选卡覆盖层（自己的开在本地，别人的发过去）。"""
+        if self.net_role != "host":
+            # 客户端只需要推进本地倒计时（结果由主机定时兜底）
+            if self.net_role == "client" and self.net_upgrade_offer:
+                self.net_upgrade_offer["t"] = max(0.0, float(self.net_upgrade_offer["t"]) - dt)
+                if self.net_upgrade_offer["t"] <= 0:
+                    self._net_client_close_upgrade()
+            return
+        _pm = getattr(self, "net_player_map", None) or {}
+        for pid, pl in list(_pm.items()):
+            if pl is None:
+                continue
+            _cards = list(getattr(pl, "skill_cards", None) or [])
+            if not _cards or not getattr(pl, "pending_level_up", False):
+                continue
+            _off = self.net_upgrade_offers.get(pid)
+            if _off is None:
+                _off = {"cards": _cards, "t": float(self.NET_UPGRADE_TIME),
+                        "tag": "N%d" % int(pid), "level": int(getattr(pl, "level", 1) or 1)}
+                self.net_upgrade_offers[pid] = _off
+                try:
+                    pl.upgrade_paused = True
+                    pl.upgrade_grace_timer = self.UPGRADE_GRACE_TIME
+                    pl.upgrade_auto_timer = float(self.NET_UPGRADE_TIME)
+                except Exception:
+                    pass
+                if int(pid) == 0:
+                    # 主机自己：本地 selector（全屏覆盖，但世界照跑）
+                    try:
+                        self.selector_for(_off["tag"]).show(
+                            _cards, region=None, title="升级！选择你的强化",
+                            subtitle="等级 %d → 选择技能卡（%.0fs 后自动）"
+                                     % (_off["level"], self.NET_UPGRADE_TIME))
+                    except Exception:
+                        pass
+                else:
+                    self._net_send_upgrade_offer(pid, _cards)
+                try:
+                    self.assets.play_sound("level_up")
+                except Exception:
+                    pass
+                continue
+            # 连升：卡面换了就更新
+            if len(_off["cards"]) != len(_cards):
+                _off["cards"] = _cards
+            _off["t"] = max(0.0, float(_off["t"]) - dt)
+            try:
+                pl.upgrade_auto_timer = _off["t"]
+            except Exception:
+                pass
+            if _off["t"] <= 0.0:
+                self._net_upgrade_apply(pid, 0)
+
+    def _net_upgrade_apply(self, pid, idx):
+        """主机权威应用：按 pid 找到真实 Player，把选中卡加到他的技能树上。"""
+        pid = int(pid)
+        _off = self.net_upgrade_offers.pop(pid, None)
+        _pm = getattr(self, "net_player_map", None) or {}
+        pl = _pm.get(pid)
+        if pl is None:
+            if pid == 0:
+                pl = getattr(self, "player", None)
+            else:
+                self._net_upgrade_clear_local(pid)
+                return False
+        if pl is None:
+            return False
+        _cards = list(getattr(pl, "skill_cards", None) or [])
+        if not _cards:
+            self._net_upgrade_clear_local(pid)
+            return False
+        _idx = max(0, min(len(_cards) - 1, int(idx or 0)))
+        _tag = "N%d" % pid
+        try:
+            pl.upgrade_paused = False
+            pl.upgrade_grace_timer = 0.0
+            pl.upgrade_auto_timer = 0.0
+        except Exception:
+            pass
+        try:
+            self.selector_for(_tag).hide()
+        except Exception:
+            pass
+        _disp = str(getattr(pl, "player_name", "") or ("玩家%d" % (pid + 1)))
+        ok = False
+        try:
+            self._apply_skill_card(_cards[_idx], player=pl, tag=_tag, display_tag=_disp)
+            ok = True
+        except Exception:
+            ok = False
+        # 告诉客户端"这次选完了"（客户端已本地收起，这里只是兜底同步计数）
+        if pid != 0 and self.net_server is not None:
+            try:
+                self.net_server.send_to(pid, {"type": "upgrade_ok", "idx": _idx})
+            except Exception:
+                pass
+        return ok
+
+    def _net_upgrade_clear_local(self, pid):
+        try:
+            self.selector_for("N%d" % int(pid)).hide()
+        except Exception:
+            pass
+
+    def _net_client_show_upgrade(self, msg):
+        """客户端收到主机的选卡邀请：把卡面数据转成可绘制的代理卡并弹出覆盖层。"""
+        try:
+            _cards = [_NetSkillCard(d) for d in (msg.get("cards") or [])]
+            if not _cards:
+                return
+            _tag = "N%d" % int(getattr(self, "net_you", 1) or 1)
+            self.net_upgrade_offer = {
+                "cards": _cards,
+                "t": float(msg.get("t", self.NET_UPGRADE_TIME) or self.NET_UPGRADE_TIME),
+                "level": int(msg.get("lv", 1) or 1),
+                "tag": _tag,
+            }
+            self.selector_for(_tag).show(
+                _cards, region=None, title="升级！选择你的强化",
+                subtitle="等级 %d → 选卡后生效（%.0fs 后自动）"
+                         % (int(self.net_upgrade_offer["level"]), self.net_upgrade_offer["t"]))
+            try:
+                self.assets.play_sound("level_up")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _net_client_close_upgrade(self):
+        self.net_upgrade_offer = None
+        try:
+            self.selector_for("N%d" % int(self.net_you)).hide()
+        except Exception:
+            pass
+
+    def net_upgrade_pick(self, idx):
+        """本地确认选择：主机直接应用；客户端把 index 回传主机。"""
+        if self.net_role == "host":
+            return self._net_upgrade_apply(0, idx)
+        if self.net_role == "client" and self.net_upgrade_offer:
+            try:
+                if self.net_client is not None:
+                    self.net_client.send({"cmd": "upgrade", "idx": int(idx)})
+            except Exception:
+                pass
+            self._net_client_close_upgrade()
+            try:
+                self.assets.play_sound("skill_select")
+            except Exception:
+                pass
+            return True
+        return False
+
+    def net_upgrade_local_visible(self):
+        """本机是否正开着选卡覆盖层（输入层据此暂停射击/瞄准）。"""
+        if self.net_role == "host":
+            return 0 in (getattr(self, "net_upgrade_offers", None) or {})
+        if self.net_role == "client":
+            return bool(getattr(self, "net_upgrade_offer", None))
+        return False
+
+    def _net_upgrade_local_state(self):
+        """(selector, cards, remain) —— 供渲染/输入共用。"""
+        if self.net_role == "host":
+            _off = (getattr(self, "net_upgrade_offers", None) or {}).get(0)
+            if not _off:
+                return None, [], 0.0
+            return self.selector_for(_off["tag"]), list(_off["cards"]), float(_off["t"])
+        if self.net_role == "client" and getattr(self, "net_upgrade_offer", None):
+            _off = self.net_upgrade_offer
+            return (self.selector_for("N%d" % int(self.net_you)),
+                    list(_off.get("cards") or []), float(_off.get("t", 0.0)))
+        return None, [], 0.0
+
+    def draw_net_upgrade_overlay(self, screen):
+        _sel, _cards, _remain = self._net_upgrade_local_state()
+        if _sel is None or not _cards or not getattr(_sel, "visible", False):
+            return
+        try:
+            _sel.subtitle = "升级！选择你的强化（%d 秒后自动选择）" % max(0, int(_remain))
+            _sel.draw(screen, self.font, self.font_large, self.scale)
+        except Exception:
+            pass
+
+    # ==================================================================
     # 客户端渲染：队友 + 局内聊天
     # ==================================================================
     def draw_net_ghosts(self, screen, cam_x, cam_y, scale):
@@ -1335,7 +1643,11 @@ class NetMixin:
             else:
                 _list = [{"x": g.x, "y": g.y, "a": g.facing_angle, "name": g.name,
                           "team": g.team_id, "hp": g.hp, "mhp": g.max_hp,
-                          "alive": g.alive, "down": g.downed, "color": g.color}
+                          "alive": g.alive, "down": g.downed, "color": g.color,
+                          # v2.10.7：队友护盾
+                          "mh": g.mirror_hp, "mm": g.mirror_max_hp,
+                          "mt": g.mirror_timer, "ml": g.mirror_level,
+                          "mf": g.mirror_flash}
                          for g in (self.net_ghosts or {}).values()]
         except Exception:
             return
@@ -1350,6 +1662,17 @@ class NetMixin:
                 if not (-40 < sx < screen.get_width() + 40 and -40 < sy < screen.get_height() + 40):
                     continue
                 _r = max(6, int(14 * scale))
+                # v2.10.7：队友的镜面护盾圈（先画盾、再画人，避免盖住剪影）
+                if float(g.get("mm", 0) or 0) > 0:
+                    try:
+                        from renderer_pkg.draw_shield import draw_mirror_shield
+                        draw_mirror_shield(
+                            screen, sx, sy, g.get("mh", 0), g.get("mm", 0),
+                            g.get("mt", 0), int(g.get("ml", 0) or 0), scale,
+                            flash=float(g.get("mf", 0) or 0),
+                            font=getattr(self, "font_small", None))
+                    except Exception:
+                        pass
                 pygame.draw.circle(screen, g["color"], (sx, sy), _r)
                 pygame.draw.circle(screen, (20, 24, 30), (sx, sy), _r, 2)
                 _ang = math.radians(float(g["a"] or 0))

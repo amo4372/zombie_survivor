@@ -949,7 +949,31 @@ class GameCore:
 
     # ---------- v2.9.11 升级会话：P1/P2 完全独立 ----------
     def selector_for(self, tag):
-        """每个玩家一个技能卡选择器（P2 用 selector2，不再和 P1 抢同一个）"""
+        """每个玩家一个技能卡选择器（P2 用 selector2，不再和 P1 抢同一个）
+
+        v2.10.7：联机玩家用 "N<pid>" 标签，各自缓存一个 selector ——
+        旧版联机复用 P1 的 selector，远端玩家的选卡会导致主机自己的面板被 hide。
+        """
+        _tag = str(tag or "")
+        if _tag.startswith("N"):
+            try:
+                _pid = int(_tag[1:])
+            except Exception:
+                _pid = 0
+            _d = getattr(self, '_net_selectors', None)
+            if _d is None:
+                _d = self._net_selectors = {}
+            _sel = _d.get(_pid)
+            if _sel is None:
+                try:
+                    from ui_pkg.skills_ui import SkillCardSelector
+                    _sel = SkillCardSelector()
+                except Exception:
+                    _sel = None
+                _d[_pid] = _sel
+            if _sel is not None:
+                return _sel
+            return self.skill_card_selector
         if tag == "P2":
             _s2 = getattr(self, 'skill_card_selector2', None)
             if _s2 is not None:
@@ -957,6 +981,19 @@ class GameCore:
         return self.skill_card_selector
 
     def player_for_tag(self, tag):
+        # v2.10.7：联机标签 "N<pid>" → 主机上的那个真实 Player
+        _tag = str(tag or "")
+        if _tag.startswith("N"):
+            try:
+                _pid = int(_tag[1:])
+            except Exception:
+                _pid = 0
+            _pm = getattr(self, "net_player_map", None) or {}
+            if _pid in _pm:
+                return _pm[_pid]
+            if _pid == getattr(self, "net_you", 0):
+                return getattr(self, "player", None)
+            return None
         # v2.9.17：支持 P1..P10（AI 玩家也走同一套升级/注册表）
         try:
             _i = int(str(tag).lstrip('P')) - 1
