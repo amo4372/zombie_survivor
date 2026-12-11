@@ -228,6 +228,32 @@ class PlayingMixin:
         except Exception:
             return False
 
+    def _watch_player_deaths(self):
+        """v2.11.0：阵亡过渡的兜底触发器（不依赖救援系统的分支）。
+
+        `_update_rescue` 的 PvP / 团灭 / AI 分支都可能提前 return，导致 P2 死亡时
+        一次 `_spawn_player_death_fx` 都没调用 —— 实机表现就是"队友凭空消失"。
+        这里按「上一帧活着、这一帧死了」独立检测，任何人阵亡都必有一次过渡。
+        """
+        try:
+            _seen = getattr(self, "_death_fx_seen", None)
+            if not isinstance(_seen, dict):
+                _seen = {}
+                self._death_fx_seen = _seen
+            for _p in self.registered_players():
+                if _p is None:
+                    continue
+                _k = id(_p)
+                _dead = (not getattr(_p, "alive", True)) and not getattr(_p, "downed", False)
+                if _dead:
+                    if not _seen.get(_k, False):
+                        _seen[_k] = True
+                        self._spawn_player_death_fx(_p)
+                elif getattr(_p, "alive", True):
+                    _seen[_k] = False
+        except Exception:
+            pass
+
     def _spawn_player_death_fx(self, p, downed=False):
         """v2.10.9：同屏双人阵亡过渡 —— 在死亡点留下红/黄冲击环 + 墓碑光柱。
 
@@ -241,7 +267,7 @@ class PlayingMixin:
             self.player_death_fx.append({
                 "x": float(p.x), "y": float(p.y),
                 "born": _pg.time.get_ticks(),
-                "t": 0.0, "dur": 1.1,
+                "t": 0.0, "dur": 1.9,
                 "tag": self.tag_of(p) if hasattr(self, "tag_of") else "P?",
                 "downed": bool(downed),
             })
@@ -264,6 +290,8 @@ class PlayingMixin:
         现在全部走 `_all_players()`，队友取「最近的同阵营存活者」，
         只有同阵营真的没人了才返回 True（触发结算）。
         """
+        # v2.11.0：死亡过渡兜底（即使下面任何分支提前 return 也一定会触发）
+        self._watch_player_deaths()
         players = self._all_players()
         if len(players) < 2:
             return False
@@ -429,6 +457,19 @@ class PlayingMixin:
                 pass
         try:
             self.particles.spawn(player.x, player.y, (255, 160, 60), 2, (1, 3), (-2, 2), (0.1, 0.4))
+        except Exception:
+            pass
+
+    def _update_plasma_overload(self, player, dt):
+        """v2.11.0 弑星者·超新星倾泻：过载倒计时 + 枪口等离子焰。"""
+        if player is None:
+            return
+        _t = float(getattr(player, 'plasma_overload_timer', 0.0) or 0.0)
+        if _t <= 0:
+            return
+        player.plasma_overload_timer = max(0.0, _t - float(dt))
+        try:
+            self.particles.spawn(player.x, player.y, (150, 240, 255), 2, (1, 3), (-2, 2), (0.1, 0.35))
         except Exception:
             pass
 
@@ -1350,6 +1391,7 @@ class PlayingMixin:
         # 过热倾泻：计时 + 射速加成（冷却额外递减）+ 灼烧枪口特效
         # v2.5.7：抽成 P1/P2 共用函数（此前 P2 只被赋值，计时器从不递减 → 永久过热）
         self._update_overdrive(self.player, dt)
+        self._update_plasma_overload(self.player, dt)
         # 显示玩家受到的buff伤害数字
         for dmg, dtype in getattr(self.player, 'buff_damage_events', []):
             if dmg > 0:
@@ -1574,7 +1616,8 @@ class PlayingMixin:
         except Exception:
             _charge_weapon = None
         if (_charge_weapon is not None and getattr(_charge_weapon, "hold_charge", False)
-                and not self.player.riot_gear.equipped):
+                and not self.player.riot_gear.equipped
+                and float(getattr(self.player, "plasma_overload_timer", 0.0) or 0.0) <= 0):
             _saved_aim = getattr(self.player, "_awm_saved", None)
             # v2.9.17：P1 触控/键控下 auto_shoot 可能为 False（射击按钮
             # 走的是另一条路径），但蓄力依旧应当进行。用"按住射击"通用
@@ -2665,7 +2708,8 @@ class PlayingMixin:
             try:
                 _w = getattr(self, 'world', None)
                 if _w is not None and getattr(proj, 'alive', True) \
-                        and not getattr(proj, 'is_laser', False):
+                        and not getattr(proj, 'is_laser', False) \
+                        and not getattr(proj, 'ignore_cover', False):
                     _x0 = float(getattr(proj, 'prev_x', proj.x))
                     _y0 = float(getattr(proj, 'prev_y', proj.y))
                     _pad = max(0.0, float(getattr(proj, 'size', 4) or 4) * 0.5)
@@ -2725,8 +2769,7 @@ class PlayingMixin:
                             _pvp_d = self._pvp_dmg_to_player(_dmg, proj)
                             _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
                                                    bypass_dodge=True, source='player', attacker=proj.owner,
-                                                   is_railgun=bool(getattr(proj, 'is_rail', False)
-                                                                   or getattr(proj, 'annihilation', False)))
+                                                   is_railgun=self._proj_is_energy(proj))
                             _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
                             self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
 
@@ -2764,8 +2807,7 @@ class PlayingMixin:
                                                bypass_dodge=True, source='player',
                                                incoming_angle=self.incoming_angle_of(proj),
                                                attacker=proj.owner,
-                                               is_railgun=bool((getattr(proj, 'is_rail', False)
-                                                                or getattr(proj, 'annihilation', False))
+                                               is_railgun=bool(self._proj_is_energy(proj)
                                                                and not _mirror_ref))
                         _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
                         self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
@@ -2876,8 +2918,7 @@ class PlayingMixin:
                                             bypass_dodge=True, source="player",
                                             incoming_angle=self.incoming_angle_of(proj),
                                             attacker=proj.owner,
-                                            is_railgun=bool(getattr(proj, "is_rail", False)
-                                                            or getattr(proj, "annihilation", False)),
+                                            is_railgun=self._proj_is_energy(proj),
                                             lock_hp=(ANNIHILATION_LOCK_HP
                                                      if getattr(proj, "annihilation", False)
                                                      else None))
@@ -2950,7 +2991,8 @@ class PlayingMixin:
                                 _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
                                                 bypass_dodge=True, source='player',
                                                 attacker=getattr(proj, 'owner', None),
-                                                incoming_angle=self.incoming_angle_of(proj))
+                                                incoming_angle=self.incoming_angle_of(proj),
+                                                is_railgun=self._proj_is_energy(proj))
                                 self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _pvp_d, color=RED))
                 continue
 
@@ -3019,7 +3061,8 @@ class PlayingMixin:
 
                             for e in self.enemies:
                                 dist = math.hypot(e.x - proj.x, e.y - proj.y)
-                                if dist < proj.explosion_radius:
+                                # v2.11.0：+体型半球 —— 圈边缘的僵尸不再漏算
+                                if dist < proj.explosion_radius + float(getattr(e, "size", 16) or 16):
                                     damage = proj.damage * (1 - dist / proj.explosion_radius)
                                     if dist > 0:
                                         push_x = (e.x - proj.x) / dist * 80

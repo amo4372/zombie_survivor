@@ -1586,6 +1586,8 @@ class GameCore:
             return self._skill_minigun_overdrive()
         elif skill_type == SkillType.RAILGUN_ANNIHILATION:
             return self._skill_railgun_annihilation()
+        elif skill_type == SkillType.PLASMA_OVERLOAD:
+            return self._skill_plasma_overload()
         elif skill_type == SkillType.VEHICLE_SUMMON:
             return self._skill_vehicle_summon()
         elif skill_type == SkillType.ENERGY_MIRROR:
@@ -1854,6 +1856,29 @@ class GameCore:
             return None
 
     # ==================== v2.5.2 钩爪玩家锁定辅助 ====================
+    def _proj_is_energy(self, proj):
+        """v2.11.0：能量系投射物判定（镜面护盾几何反射的唯一入口）。
+
+        旧版只看 `is_rail`/`annihilation`，而轨道炮本体是 **is_laser + beam_dps**、
+        等离子是 `is_plasma`，于是实机里"轨道炮打盾 -> 反弹"从来没触发过（用户看不到反射）。
+        现在统一按弹体属性 + 武器名判定；镜面反射光本身必须排除，否则两面镜子会无限对射。
+        """
+        try:
+            if proj is None or getattr(proj, "from_mirror", False):
+                return False
+            if getattr(proj, "is_rail", False) or getattr(proj, "annihilation", False):
+                return True
+            if getattr(proj, "is_plasma", False):
+                return True
+            if getattr(proj, "is_chain", False):
+                return True
+            if getattr(proj, "is_laser", False) and int(getattr(proj, "beam_total", 0) or 0) > 0:
+                return True
+            _wt = str(getattr(proj, "weapon_type", "") or "").upper()
+            return any(k in _wt for k in ("RAILGUN", "PLASMA", "LASER", "TESLA", "ARC"))
+        except Exception:
+            return False
+
     def _pvp_dmg_to_player(self, base, owner_proj=None, kind=None):
         """v2.9.22：PvP 对玩家伤害按**来源独立**结算。
 

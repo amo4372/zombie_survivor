@@ -691,8 +691,8 @@ class EffectsMixin:
                 if _ms:
                     _bc["timer"] = max(0.0, _left)
                 else:
-                    _bc["timer"] = max(0.0, float(_bc.get("timer", 0.0)) - dt)
-                if _bc.get("timer", 0.0) <= 0.0 and not _ms:
+                    # v2.11.0：场上已经没有导弹 → 播报立即撤掉。
+                    # 旧版让它按 11.5s 的延迟慢慢减，落地后"制导导弹来袭"还挂十几秒。
                     self.missile_broadcast = None
         except Exception:
             pass
@@ -914,6 +914,8 @@ class EffectsMixin:
                 self.radiation_zones.append({
                     "x": x, "y": y, "radius": explosion_radius * 0.75,
                     "timer": 20.0, "tick": 0.0,
+                    # v2.11.0：自己的核弹辐射不挂自己
+                    "owner": owner,
                 })
                 if len(self.radiation_zones) > 6:
                     del self.radiation_zones[:-6]
@@ -1057,11 +1059,13 @@ class EffectsMixin:
                         self._on_enemy_death(enemy)
             # v2.9.12：黑洞对敌方玩家同样有持续伤害与牵引
             try:
+                _bh_owner = bh.get("owner") or getattr(self, "player", None)
                 self.apply_area_damage(bh["x"], bh["y"], 30,
                                        bh.get("damage", 30) * dt, "magic",
-                                       None, players_only=True,
-                                       damage_numbers=False)
-                for _p in self.pvp_targets(None):
+                                       _bh_owner, players_only=True,
+                                       damage_numbers=False,
+                                       include_owner=False)
+                for _p in self.pvp_targets(_bh_owner):
                     _d = math.hypot(_p.x - bh["x"], _p.y - bh["y"])
                     if 20 < _d < bh["radius"]:
                         _p.x += (bh["x"] - _p.x) / _d * 3
@@ -1523,7 +1527,7 @@ class EffectsMixin:
                 zone["damage_timer"] = 0.5
                 for enemy in self.enemies:
                     dist = math.hypot(enemy.x - zone["x"], enemy.y - zone["y"])
-                    if dist < zone["radius"]:
+                    if dist < zone["radius"] + float(getattr(enemy, "size", 16) or 16):
                         enemy.take_damage(35)
                         enemy.apply_buff(BuffType.BURN, duration=3.0)
                 # 玩家也会被烧（敌方火区对玩家造成伤害，P1/P2 双判定）
@@ -1533,7 +1537,7 @@ class EffectsMixin:
                     if _zown is not None and _p is _zown:
                         continue
                     pdist = math.hypot(_p.x - zone["x"], _p.y - zone["y"])
-                    if pdist < zone["radius"]:
+                    if pdist < zone["radius"] + float(getattr(_p, "size", 20) or 20):
                         _p.take_damage(12, damage_type="fire")
             if zone["timer"] <= 0:
                 self.fire_zones.remove(zone)
@@ -1600,9 +1604,12 @@ class EffectsMixin:
                 _pls = self.registered_players()
             except Exception:
                 _pls = [getattr(self, "player", None)]
+            _zown = z.get("owner")
             for p in _pls:
                 if p is None or not getattr(p, "alive", True):
                     continue
+                if _zown is not None and p is _zown:
+                    continue  # 自己的核辐射不挂自己
                 if (p.x - z["x"]) ** 2 + (p.y - z["y"]) ** 2 <= _r2:
                     try:
                         p.buff_manager.add_buff(BuffType.RADIATION, duration=2.2)

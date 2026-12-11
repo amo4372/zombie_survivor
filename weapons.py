@@ -280,6 +280,7 @@ WEAPON_PVP_MULTS = {
     WeaponType.ROCKET_LAUNCHER: 0.78, WeaponType.FLAMETHROWER: 0.58,
     WeaponType.CROSSBOW: 0.80, WeaponType.GRENADE_LAUNCHER: 0.76,
     WeaponType.PLASMA_RIFLE: 0.70, WeaponType.RAILGUN: 0.92,
+    WeaponType.PLASMA_SNIPER: 0.95,
     WeaponType.MINIGUN: 0.52, WeaponType.DOUBLE_BARREL: 0.74,
     WeaponType.SEMI_AUTO_SNIPER: 0.86, WeaponType.KNIFE: 0.68,
     WeaponType.BAT: 0.70, WeaponType.CHAINSAW: 0.66, WeaponType.SCYTHE: 0.84,
@@ -526,6 +527,20 @@ class Weapon:
                 "pvp_no_atten": True,
                 "hold_charge": True
             },
+            WeaponType.PLASMA_SNIPER: {
+                # v2.11.0 传说级等离子狙击步枪「弑星者」
+                # 定位：AWM 的攻击节奏 + 轨道炮级的单发伤害，弹丸设为近光速，
+                # 因此**完全无视掩体**（ignore_cover 在 mix_playing 的障碍物判定里跳过）。
+                # 弹容 20，换弹/充能 4.8s，属于「打空就很难受」的高风险武器。
+                "name": "弑星者", "damage": 420, "fire_rate": 1.5,
+                "range": 3200, "speed": 96, "spread": 0.0, "pierce": 3,
+                "is_plasma": True, "ignore_cover": True, "is_sniper": True,
+                "color": (150, 240, 255), "projectile_size": 7, "shake": 20,
+                "desc": "传说级等离子狙击步枪：近光速弹丸无视掩体，单发毁灭；"
+                        "弹容20发，充能换弹极慢。专属技能「超新星倾泻」可过载连发。",
+                "ammo": 20, "reload": 4.8,
+                "damage_vs_player": 165, "pvp_no_atten": True,
+            },
         # ---------- 近战 ----------
             WeaponType.KNIFE: {
                 "name": "匕首", "damage": 22, "fire_rate": 0.25,
@@ -629,6 +644,15 @@ class Weapon:
             return []
 
         self.cooldown_timer = self.fire_rate
+        # v2.11.0 弑星者·超新星倾泻：过载期间取消射击间隔（仍走弹匣/换弹）
+        try:
+            if (player is not None
+                    and getattr(self, "weapon_type", None) == WeaponType.PLASMA_SNIPER
+                    and float(getattr(player, "plasma_overload_timer", 0.0) or 0.0) > 0):
+                _lv = max(1, min(5, int(getattr(player, "plasma_overload_level", 1) or 1)))
+                self.cooldown_timer = max(0.08, 0.17 - 0.015 * (_lv - 1))
+        except Exception:
+            pass
 
         # 近战武器：不发射投射物，触发近战攻击标记
         if getattr(self, "is_melee", False):
@@ -742,8 +766,12 @@ class Weapon:
                 bool(getattr(self, "is_scythe", False))
             )
             proj.owner = player
+            proj.weapon_type = getattr(self.weapon_type, "name", str(self.weapon_type))
+            proj.is_sniper = bool(getattr(self, "is_sniper", False))
             proj.pvp_mult = getattr(self, "pvp_mult", None)  # v2.2.7 PvPvE 归属
             proj.damage_vs_player = getattr(self, "damage_vs_player", None)
+            # v2.11.0 近光速等离子弹：无视掩体（障碍物碰撞直接跳过）
+            proj.ignore_cover = bool(getattr(self, "ignore_cover", False))
             proj.beam_total = int(getattr(self, "beam_total", 0) or 0)
             proj.beam_dps = float(getattr(self, "beam_dps", 0) or 0)
             # v2.5.5 单发特高伤武器（AWM/轨道炮）标志：PvP 互伤不作衰减反而加强
@@ -876,6 +904,7 @@ def render_weapon_icon(weapon_type):
         "CROSSBOW":             dict(body=(14, 8, 44, 16, (122, 92, 62)), barrel=(18, 6, (112, 82, 57)), grip=True, special="bow", accent=(172, 132, 82)),
         "GRENADE_LAUNCHER":     dict(body=(18, 9, 46, 16, (67, 77, 62)), barrel=(18, 8, (62, 72, 57)), grip=True, special="gl", accent=(205, 182, 72)),
         "PLASMA_RIFLE":         dict(body=(18, 8, 50, 15, (92, 51, 112)), barrel=(24, 6, (122, 62, 152)), mag="rifle", grip=True, stock=True, special="glow", accent=(182, 92, 222)),
+        "PLASMA_SNIPER":        dict(body=(18, 8, 62, 15, (30, 52, 66)), barrel=(38, 5, (120, 220, 245)), grip=True, stock=True, scope=True, special="glow", accent=(150, 240, 255)),
         "RAILGUN":              dict(body=(14, 7, 54, 14, (57, 72, 87)), barrel=(32, 6, (72, 92, 112)), grip=True, stock=True, scope=True, special="rail", accent=(142, 202, 232)),
     }
     cfg = GUN.get(name, GUN["PISTOL"])

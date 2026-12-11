@@ -550,6 +550,20 @@ class PlayMixin:
         """v2.10.9：玩家阵亡/倒地的现场过渡特效（按真实时间推进，慢放时不冻结）。"""
         g = self.game
         _now = pygame.time.get_ticks()
+        # v2.11.0：阵亡瞬间的全屏暗红闪屏 —— 即使镜头不在死者身上，
+        # 同屏的另一名玩家也能立刻感知"有人倒了"。
+        try:
+            _newest = 0.0
+            for _fx0 in list(getattr(g, "player_death_fx", []) or []):
+                _a0 = max(0.0, (_now - float(_fx0.get("born", _now))) / 1000.0)
+                if _a0 < 0.65:
+                    _newest = max(_newest, 1.0 - _a0 / 0.65)
+            if _newest > 0:
+                _fs = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+                _fs.fill((120, 0, 0, int(80 * _newest)))
+                self.screen.blit(_fs, (0, 0))
+        except Exception:
+            pass
         for fx in list(getattr(g, "player_death_fx", []) or []):
             try:
                 _age = max(0.0, (_now - float(fx.get("born", _now))) / 1000.0)
@@ -598,21 +612,42 @@ class PlayMixin:
                 _y1 = (float(r["y1"]) - cam_y) * scale
                 _hx = (float(r["hx"]) - cam_x) * scale
                 _hy = (float(r["hy"]) - cam_y) * scale
-                _len = 900.0 * scale
-                _x2 = _hx + float(r["dx"]) * _len
-                _y2 = _hy + float(r["dy"]) * _len
-                _col = (150, 230, 255)
+                if "ex" in r and "ey" in r:
+                    _x2 = (float(r["ex"]) - cam_x) * scale
+                    _y2 = (float(r["ey"]) - cam_y) * scale
+                else:
+                    _len = 900.0 * scale
+                    _x2 = _hx + float(r["dx"]) * _len
+                    _y2 = _hy + float(r["dy"]) * _len
+                _col = (255, 202, 96)   # 暖金色，和紫色轨道炮光束强对比
                 # 入射段（较暗）+ 反射段（更亮更粗），一眼能看出"折了一下"
                 _in_col = tuple(int(c * 0.55) for c in _col)
                 _surface = pygame.Surface((_sw, _sh), pygame.SRCALPHA)
                 pygame.draw.line(_surface, _in_col + (int(110 * _a),),
                                  (int(_x1), int(_y1)), (int(_hx), int(_hy)), 2)
-                pygame.draw.line(_surface, _col + (int(230 * _a),),
-                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 4)
-                pygame.draw.line(_surface, (255, 255, 255, int(160 * _a)),
-                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 1)
-                pygame.draw.circle(_surface, (200, 250, 255, int(220 * _a)),
+                # v2.11.0：外发光 + 亮芯，0.55s 渐隐，确保实机一眼可见
+                pygame.draw.line(_surface, _col + (int(120 * _a),),
+                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 16)
+                pygame.draw.line(_surface, _col + (int(245 * _a),),
+                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 7)
+                pygame.draw.line(_surface, (255, 255, 255, int(220 * _a)),
+                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 2)
+                pygame.draw.circle(_surface, (255, 245, 210, int(230 * _a)),
                                    (int(_hx), int(_hy)), max(2, int(7 * scale)))
+                # v2.11.0：命中点冲击环 + 沿反射方向飞散的火花，让"折返"看得见
+                _p = min(1.0, _t / 0.38)
+                _rr = max(3, int((8.0 + 40.0 * _p) * scale))
+                pygame.draw.circle(_surface, (255, 210, 120, int(210 * (1.0 - _p) * _a)),
+                                   (int(_hx), int(_hy)), _rr, max(1, int(2 * scale)))
+                _dx, _dy = float(r.get("dx", 1.0)), float(r.get("dy", 0.0))
+                _nx, _ny = -_dy, _dx
+                for _k in range(6):
+                    _off = (_k - 2.5) * 0.16
+                    _sp = (26.0 + 30.0 * _p) * scale
+                    _sx = _hx + (_dx + _nx * _off) * _sp
+                    _sy = _hy + (_dy + _ny * _off) * _sp
+                    pygame.draw.line(_surface, (255, 236, 180, int(190 * (1.0 - _p) * _a)),
+                                     (int(_hx), int(_hy)), (int(_sx), int(_sy)), max(1, int(2 * scale)))
                 self.screen.blit(_surface, (0, 0))
             except Exception:
                 continue
@@ -1119,11 +1154,6 @@ class PlayMixin:
         except Exception:
             pass
 
-        # v2.10.9：镜面反射光线（入射段 + 反射段）与涅槃清算光环
-        try:
-            self._draw_mirror_rays(cam_x, cam_y, scale)
-        except Exception:
-            pass
 
         # v2.10.9：同屏双人阵亡过渡（死亡点冲击环 + 光柱 + 名字）
         try:
@@ -1215,6 +1245,13 @@ class PlayMixin:
             _pd = getattr(proj, "draw", None)
             if _pd is not None:
                 _pd(self.screen, cam_x, cam_y, scale)
+
+        # v2.11.0：镜面反射光线要画在光束/弹丸之上，否则会被轨道炮的白色亮芯
+        # 整段盖住，实机看起来"根本没有反射"。
+        try:
+            self._draw_mirror_rays(cam_x, cam_y, scale)
+        except Exception:
+            pass
 
         # 绘制烟雾区域
         if hasattr(self.game, 'smoke_zones'):

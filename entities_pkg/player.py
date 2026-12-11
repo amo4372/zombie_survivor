@@ -127,6 +127,9 @@ class Player:
         self.overdrive_timer = 0
         self.overdrive_mult = 2.0
         self.overdrive_burn = False
+        # v2.11.0 弑星者专属技能·超新星倾泻（快速连发，不送无限弹）
+        self.plasma_overload_timer = 0.0
+        self.plasma_overload_level = 1
 
         # 钢铁意志特效
         self.steel_will_active = False
@@ -743,6 +746,26 @@ class Player:
                 _f_red = min(0.75, 0.24 + 0.06 * fortress_skill.current_level)
                 damage *= (1 - _f_red)
 
+        # v2.11.0 能量镜面护盾：**先吃下整段伤害**（不吃护甲/爆炸抗性/魔法抗性的折扣）。
+        # 旧顺序是"护甲先削 80%，再让护盾吃剩下的 20%" —— 实机上轨道炮打盾只掉 20% 盾值，
+        # 看起来像"护盾没承伤"。现在护盾是真正的第一层血条：任何伤害原样扣盾，
+        # 打穿才轮到护甲与血条，所以盾值掉得飞快，符合"承受所有伤害"的设定。
+        _mirror_soak = 0.0
+        if (self.mirror_active and float(self.mirror_timer) > 0
+                and float(self.mirror_hp) > 0 and float(damage) > 0):
+            _mirror_soak = min(float(self.mirror_hp), float(damage))
+            damage = max(0.0, float(damage) - _mirror_soak)
+            # v2.10.9：能量系（轨道炮/湮灭射线/闪电链/等离子…）统一走「几何反射」，
+            # 不再只有 is_railgun 一条分支 —— 用户要求所有能量武器与技能同规则。
+            _is_energy = bool(is_railgun) or str(damage_type).lower() in (
+                "energy", "thunder", "laser", "plasma", "rail", "lightning")
+            try:
+                self._mirror_on_damage(_mirror_soak, attacker, _is_energy,
+                                       incoming_angle, attack_x, attack_y,
+                                       allow_reflect=(str(damage_type) != "mirror"))
+            except Exception:
+                pass
+
         # v2.9.31 护甲减伤：按等级换算减伤，并消耗耐久（耐久归零即爆甲）
         damage = self.absorb_with_armor(damage)
         # v2.9.44：护甲的**爆炸抗性** —— 爆炸是钝性冲击，硬质护甲对它的吸收
@@ -760,28 +783,7 @@ class Player:
         # v2.2.0 优化格挡判定：盾牌几何命中优先（矩形碰撞或60°方向），再交给防爆套装结算
         # v2.9.31 格挡系统已全面删除：不再做任何盾牌几何/方向格挡判定
         blocked = False
-        # v2.10.6 能量镜面护盾：按「真实扣血」结算返还 + 护盾耐久下降。
-        # 必须在扣血**之前**取 actual_damage（下面 riot_gear 结算后的值），
-        # 但护盾本身不改变扣血结果，只做记录/反伤 —— 所以先算后记。
         actual_damage = self.riot_gear.take_damage(damage, damage_type, from_front, attack_x, attack_y, blocked=blocked)
-        # v2.10.7 能量镜面护盾：真正"承受所有伤害" —— 任何来源的伤害先打进护盾值，
-        # 打穿才落到血条上。所以护盾值的下降速度 = 它把整条伤害都吃下去的结果，
-        # 掉得快是设计的一部分；但护盾期间人物本体几乎不掉血。
-        _mirror_soak = 0.0
-        if (self.mirror_active and float(self.mirror_timer) > 0
-                and float(self.mirror_hp) > 0 and float(actual_damage) > 0):
-            _mirror_soak = min(float(self.mirror_hp), float(actual_damage))
-            actual_damage = max(0.0, float(actual_damage) - _mirror_soak)
-            # v2.10.9：能量系（轨道炮/湮灭射线/闪电链/等离子…）统一走「几何反射」，
-            # 不再只有 is_railgun 一条分支 —— 用户要求所有能量武器与技能同规则。
-            _is_energy = bool(is_railgun) or str(damage_type).lower() in (
-                "energy", "thunder", "laser", "plasma", "rail", "lightning")
-            try:
-                self._mirror_on_damage(_mirror_soak, attacker, _is_energy,
-                                       incoming_angle, attack_x, attack_y,
-                                       allow_reflect=(str(damage_type) != "mirror"))
-            except Exception:
-                pass
         # v2.9.23 湮灭射线锁血制：每次命中至少扣 1 点，精确收敛到下限，
         # 不受护甲 / 格挡 / buff 把小额帧伤截成 0 的影响，且永不致死。
         if lock_hp is not None:
@@ -913,6 +915,8 @@ class Player:
             return
         if not self.mirror_active or self.mirror_timer <= 0 or self.mirror_hp <= 0:
             return
+        # v2.11.0：扣盾只在这里做一次。take_damage 里只负责把伤害从 damage 中
+        # 剥离出来（不再重复扣 mirror_hp），否则同一笔伤害会双倍掉盾。
         self.mirror_hp = max(0.0, self.mirror_hp - float(amount))
         if allow_reflect and attacker is not None:
             if is_railgun:
@@ -927,13 +931,26 @@ class Player:
                 self.mirror_rail_acc += float(amount)
                 self.mirror_rail_ang = float(_ang or 0.0)
                 self.mirror_rail_src = attacker
-                if attack_x is None or attack_y is None:
-                    # 没有命中点坐标时，用「玩家→攻击者」的方向反推一个源点，
-                    # 保证几何反射仍能算出正确的入射角与交点。
-                    _ra = math.radians(float(_ang or 0.0))
-                    _dist = max(160.0, float(self.mirror_radius()) * 4.0)
-                    attack_x = float(self.x) + math.cos(_ra) * _dist
-                    attack_y = float(self.y) + math.sin(_ra) * _dist
+                # v2.11.0：入射源点必须是**发射源**，不能是弹丸命中瞬间的坐标。
+                # 高速弹丸命中点就在盾面上，拿它当源点会让「入射弹道 ∩ 护盾圆」
+                # 退化成零点，反射光线看起来像从盾里凭空冒出来。
+                _near_shield = True
+                if attack_x is not None and attack_y is not None:
+                    try:
+                        _near_shield = math.hypot(float(attack_x) - self.x,
+                                                  float(attack_y) - self.y) <= float(self.mirror_radius()) * 1.15
+                    except Exception:
+                        _near_shield = True
+                if attack_x is None or attack_y is None or _near_shield:
+                    _att_x = getattr(attacker, "x", None)
+                    _att_y = getattr(attacker, "y", None)
+                    if _att_x is not None and _att_y is not None:
+                        attack_x, attack_y = float(_att_x), float(_att_y)
+                    else:
+                        _ra = math.radians(float(_ang or 0.0))
+                        _dist = max(160.0, float(self.mirror_radius()) * 4.0)
+                        attack_x = float(self.x) + math.cos(_ra) * _dist
+                        attack_y = float(self.y) + math.sin(_ra) * _dist
                 self.mirror_rail_ox, self.mirror_rail_oy = attack_x, attack_y
                 self.mirror_rail_idle = 0.18   # 光束中断 0.18s 就算这一段结束
                 if self.mirror_rail_acc >= 16.0:
@@ -1078,8 +1095,8 @@ class Player:
     # v2.10.9：护甲改为「高强度短续航」——减伤之后再由护甲吞掉 80%，
     # 有甲时血条几乎不掉；但耐久按 5 倍消耗，甲会碎得很快。
     # 甲一碎就彻底裸奔（纯伤），符合用户"护甲承伤较多、坏得更快"的要求。
-    ARMOR_SOAK = 0.80
-    ARMOR_DRAIN = 5.0
+    ARMOR_SOAK = 0.90
+    ARMOR_DRAIN = 7.0
     # v2.9.44：护甲附带的爆炸抗性（在护甲减伤之后**再乘一次**，不叠加到别的抗性表里）
     ARMOR_EXPLOSION_RESIST = (0.0, 0.06, 0.09, 0.12, 0.15, 0.18, 0.22)
     EXPLOSION_DAMAGE_TYPES = ("explosion", "blast", "grenade", "nuke",

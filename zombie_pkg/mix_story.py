@@ -838,4 +838,5 @@ class StoryMixin:
         "SCYTHE": SkillType.SCYTHE_DANCE,
         "MINIGUN": SkillType.MINIGUN_OVERDRIVE,
         "RAILGUN": SkillType.RAILGUN_ANNIHILATION,
+        "PLASMA_SNIPER": SkillType.PLASMA_OVERLOAD,
     }

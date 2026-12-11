@@ -1047,7 +1047,7 @@ class InputMixin:
                   "CHAIN_LIGHTNING", "BERSERK", "PHANTOM_STRIKE", "MEDIC_POD",
                   "FEARLESS_CHARGE", "WAR_CRY", "PURIFY", "RIOT_GEAR",
                   "SCYTHE_DANCE", "MINIGUN_OVERDRIVE", "RAILGUN_ANNIHILATION",
-                  "VEHICLE_SUMMON")
+                  "PLASMA_OVERLOAD", "VEHICLE_SUMMON")
         _out = []
         for _n in _names:
             _v = getattr(_ST, _n, None)

@@ -1042,7 +1042,10 @@ class SkillsMixin:
             is_max = False
         if not hasattr(self, 'black_holes'):
             self.black_holes = []
-        self.black_holes.append({"x": x, "y": y, "timer": 10.0 if is_max else 5.0, "radius": bh_radius, "damage": bh_damage})
+        self.black_holes.append({"x": x, "y": y, "timer": 10.0 if is_max else 5.0,
+                                "radius": bh_radius, "damage": bh_damage,
+                                # v2.11.0：自己的黑洞不吸/不伤自己
+                                "owner": getattr(self, "player", None)})
         label = "奇点生成!" if is_max else "黑洞生成!"
         self.floating_texts.append(FloatingText(
             x, y - 30, label, color=PURPLE, lifetime=1.5
@@ -1371,6 +1374,41 @@ class SkillsMixin:
         self.particles.spawn(self.player.x, self.player.y, (255, 170, 60), 30, (2, 6), (-5, 5), (0.2, 0.7))
         self.assets.play_sound("minigun")
         return True
+
+    def _skill_plasma_overload(self):
+        """弑星者专属·超新星倾泻（v2.11.0）
+
+        与加特林「过热倾泻」的区别：这里**不送无限弹**，只取消射击间隔。
+        20 发弹匣会在 2~3 秒内打空，然后进入 4.8s 的充能换弹 ——
+        强度来自爆发窗口，而不是无脑按住不放。
+        """
+        try:
+            lv = self._legendary_skill_level(SkillType.PLASMA_OVERLOAD)
+            dur = {1: 4.0, 2: 5.0, 3: 6.0, 4: 7.0, 5: 8.0}[lv]
+            self.player.plasma_overload_timer = dur
+            self.player.plasma_overload_level = lv
+            # 过载瞬间把当前弹匣顶满（换弹中则直接完成），让技能有"立刻能打"的手感
+            try:
+                _w = self.player.get_current_weapon()
+                if _w is not None and getattr(_w, "weapon_type", None) is not None \
+                        and getattr(_w.weapon_type, "name", "") == "PLASMA_SNIPER":
+                    _w.is_reloading = False
+                    _w.reload_timer = 0.0
+                    _w.current_ammo = _w.max_ammo
+            except Exception:
+                pass
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 55,
+                "超新星倾泻！按住开火连射", color=(150, 240, 255), lifetime=1.8))
+            try:
+                self.particles.spawn_explosion(self.player.x, self.player.y, (150, 240, 255), 22)
+            except Exception:
+                pass
+            self.assets.play_sound_random(["railgun", "emp_pulse"])
+            self.camera.shake(8, 0.25)
+            return True
+        except Exception:
+            return False
 
     def _skill_railgun_annihilation(self, angle=None):
         """轨道炮专属·湮灭射线：超粗贯穿激光 + 命中爆炸

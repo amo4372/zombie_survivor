@@ -105,7 +105,10 @@ _rp = [x for x in _g.projectiles if getattr(x, "from_mirror", False)]
 check(len(_rp) >= 1, "生成了轨道炮反射弹（%d 发）" % len(_rp))
 if _rp:
     _ang = math.degrees(math.atan2(_rp[0].vy, _rp[0].vx))
-    check(abs(_ang - 25.0) < 3.0, "反射方向=入射方向（%.0f°）" % _ang)
+    # v2.11.0：几何反射以「发射源」为入射起点，反射光必须指回攻击者
+    _want = math.degrees(math.atan2(_z.y - _p.y, _z.x - _p.x))
+    check(abs((_ang - _want + 180) % 360 - 180) < 4.0,
+          "反射方向指向攻击者（%.0f° / 期望 %.0f°）" % (_ang, _want))
     check(_rp[0].owner is _p, "反射弹归属自己（owner=释放者）")
     check(_rp[0].damage >= 8.0, "反射弹带真实伤害（%.1f），不是看不见的迷你弹" % _rp[0].damage)
 check(len(_rp) <= 8, "一束光不会刷出几十发碎弹（%d 发）" % len(_rp))

@@ -31,6 +31,7 @@ _FORCED = {
     "SCYTHE": QUALITY_LEGEND,
     "AWP": QUALITY_LEGEND,
     "RAILGUN": QUALITY_LEGEND,
+    "PLASMA_SNIPER": QUALITY_LEGEND,
     "GATLING": QUALITY_LEGEND,
     "FLAMETHROWER": QUALITY_LEGEND,
 }
@@ -42,6 +43,7 @@ _STORY = {
     "PISTOL": "校警的配枪。他没能来得及拔出它。",
     "AWP": "警用狙击枪，曾属于一位没能等到换防的射手。扣下扳机前，你会想起他。",
     "RAILGUN": "方舟科技的原型武器，本用于击穿装甲，如今用来击穿它们。",
+    "PLASMA_SNIPER": "「弑星者」。它不开枪，它让一条直线上的物质暂时忘记自己曾经存在。",
     "SCYTHE": "收割者的遗物。持有时你会听见低语——别听。",
     "GATLING": "从军事仓库拖出来的，重得需要两个人抬。现在只有你。",
     "FLAMETHROWER": "清理街道用的。火能解决大部分问题，以及小部分你自己。",

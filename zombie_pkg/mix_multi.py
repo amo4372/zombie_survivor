@@ -471,6 +471,7 @@ class MultiplayerMixin:
         # v2.5.7 过热倾泻统一更新（P2 此前计时器永不递减 → 永久过热）
         try:
             self._update_overdrive(p2, dt)
+            self._update_plasma_overload(p2, dt)
         except Exception:
             pass
         # ===== 射击 =====

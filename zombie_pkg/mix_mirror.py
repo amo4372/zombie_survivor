@@ -321,7 +321,12 @@ class MirrorMixin:
                 self.mirror_rays.append({
                     "x1": _sx, "y1": _sy, "x2": _hx, "y2": _hy,
                     "hx": _hx, "hy": _hy, "dx": _rx, "dy": _ry,
-                    "t": 0.0, "dur": 0.22,
+                    # v2.11.0：反射段严格沿 r = d - 2(d·n)n 画出去（不是强行连回
+                    # 发射源）。垂直入射时它自然原路返回；斜入射时能明显看到
+                    # 光线在盾面"折了一下"，而不是穿盾直飞。
+                    "ex": _hx + _rx * min(2200.0, max(420.0, _dl)),
+                    "ey": _hy + _ry * min(2200.0, max(420.0, _dl)),
+                    "t": 0.0, "dur": 0.70,
                 })
                 if len(self.mirror_rays) > 12:
                     del self.mirror_rays[:-12]
@@ -424,7 +429,7 @@ class MirrorMixin:
                     continue
             try:
                 self.nirvana_rings.append({"x": pl.x, "y": pl.y, "t": 0.0,
-                                           "dur": 0.55, "r1": _r})
+                                           "dur": 0.70, "r1": _r})
                 if len(self.nirvana_rings) > 6:
                     del self.nirvana_rings[:-6]
             except Exception:

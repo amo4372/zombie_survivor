@@ -304,6 +304,7 @@ class WeaponType(Enum):
     GRENADE_LAUNCHER = auto()  # 榴弹发射器 - 抛物线AOE
     PLASMA_RIFLE = auto()      # 等离子步枪 - 持续伤害
     RAILGUN = auto()           # 轨道炮 - 超高伤害，穿透一切
+    PLASMA_SNIPER = auto()     # 弑星者 - 传说等离子狙击，近光速弹丸无视掩体（v2.11.0）
     MINIGUN = auto()           # 加特林 - 极高射速，移动减速
     DOUBLE_BARREL = auto()     # 双管霰弹 - 近距离毁灭
     SEMI_AUTO_SNIPER = auto()  # 连狙 - 半自动狙击，高射速高精度
@@ -771,6 +772,7 @@ class SkillType(Enum):
     SCYTHE_DANCE = auto()      # 死神镰刀·死亡轮回 - 360°满月斩收割周围一切
     MINIGUN_OVERDRIVE = auto() # 加特林·过热倾泻 - 射速暴增+弹药无限
     RAILGUN_ANNIHILATION = auto() # 轨道炮·湮灭射线 - 超粗贯穿射线+爆炸
+    PLASMA_OVERLOAD = auto()   # v2.11.0 弑星者·超新星倾泻 - 过载快速连发
     KILL_CD_SLASH = auto()     # 死亡咏唱 - 每击杀一个敌人，所有冷却中技能冷却缩短（高级技能）
     VEHICLE_SUMMON = auto()    # 载具召唤（v2.2.0）- 生命强化满级解锁：重卡/99A坦克/武装直升机
     SCAN = auto()              # v2.9.31 战术扫描 - 无前置主动技能：揭示周围敌情
@@ -809,6 +811,7 @@ SKILL_COOLDOWNS = {
     SkillType.SCYTHE_DANCE: 30.0,
     SkillType.MINIGUN_OVERDRIVE: 25.0,
     SkillType.RAILGUN_ANNIHILATION: 35.0,
+    SkillType.PLASMA_OVERLOAD: 30.0,
     SkillType.VEHICLE_SUMMON: 60.0,
     SkillType.SCAN: 18.0,             # v2.9.31 战术扫描
     SkillType.ENERGY_MIRROR: 26.0,    # v2.10.6 能量镜面护盾
