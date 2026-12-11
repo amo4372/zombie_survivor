@@ -58,10 +58,25 @@ class MirrorMixin:
 
     # ==================== 每帧：护盾计时 / 反伤 / 涅槃 ====================
     def _update_mirror(self, dt):
+        # v2.10.9：反射光线拖尾计时（纯表现层，独立于伤害结算）
+        try:
+            for _r in list(getattr(self, "mirror_rays", []) or []):
+                _r["t"] = float(_r.get("t", 0.0)) + float(dt)
+            self.mirror_rays = [r for r in (getattr(self, "mirror_rays", []) or [])
+                                if float(r.get("t", 0.0)) < float(r.get("dur", 0.2))]
+        except Exception:
+            pass
         try:
             _players = self._all_players()
         except Exception:
             _players = [getattr(self, "player", None)]
+        try:
+            for _rg in list(getattr(self, "nirvana_rings", []) or []):
+                _rg["t"] = float(_rg.get("t", 0.0)) + float(dt)
+            self.nirvana_rings = [r for r in (getattr(self, "nirvana_rings", []) or [])
+                                  if float(r.get("t", 0.0)) < float(r.get("dur", 0.6))]
+        except Exception:
+            pass
         for pl in _players:
             if pl is None:
                 continue
@@ -228,30 +243,96 @@ class MirrorMixin:
             return DamageNumber(x, y, int(max(1, amount)))
 
     def _mirror_spawn_rail(self, pl, ev):
-        """沿入射角反射一发真实轨道炮弹（原路打回去）。"""
+        """v2.10.9 几何反射：沿入射弹道与护盾圆的交点，按法线做镜面反弹。
+
+        用户的验收标准：
+          1. 反射是一束**光线**，方向由「入射方向 + 护盾圆法线」决定，
+             不是简单地把角度取反；
+          2. 这束反射光**只**结算发射源（打到别人不掉血，不会误伤队友/路人）；
+          3. 轨道炮（以及所有能量系武器/技能）的伤害会正常打进护盾值。
+        """
         try:
             from weapons import Projectile
-            _ang = math.radians(float(ev.get("angle", 0) or 0))
             _dmg = float(ev.get("amount", 0) or 0)
             if _dmg <= 0:
                 return
+            _cx, _cy = float(pl.x), float(pl.y)
+            _r = float(ev.get("radius", 0) or 0) or float(
+                pl.mirror_radius() if hasattr(pl, "mirror_radius") else 46.0)
+            _sx, _sy = ev.get("ox"), ev.get("oy")
+            if _sx is None or _sy is None:
+                _ra = math.radians(float(ev.get("angle", 0) or 0))
+                _sx = _cx + math.cos(_ra) * _r * 4.0
+                _sy = _cy + math.sin(_ra) * _r * 4.0
+            _sx, _sy = float(_sx), float(_sy)
+            # 入射方向 d：攻击源 → 盾心
+            _dx, _dy = _cx - _sx, _cy - _sy
+            _dl = math.hypot(_dx, _dy)
+            if _dl < 1e-3:
+                _ra = math.radians(float(ev.get("angle", 0) or 0))
+                _dx, _dy = -math.cos(_ra), -math.sin(_ra)
+            else:
+                _dx, _dy = _dx / _dl, _dy / _dl
+            # 与护盾圆求交（取离攻击源最近的交点）
+            _fx, _fy = _sx - _cx, _sy - _cy
+            _b = _fx * _dx + _fy * _dy
+            _c = _fx * _fx + _fy * _fy - _r * _r
+            _disc = _b * _b - _c
+            if _disc >= 0.0:
+                _t = -_b - math.sqrt(_disc)
+            else:
+                _t = -_b          # 擦边/源点在盾内：退化为垂足
+            if _t < 0.0:
+                _t = 0.0
+            _hx, _hy = _sx + _dx * _t, _sy + _dy * _t
+            # 法线 n（盾心 → 交点）
+            _nx, _ny = _hx - _cx, _hy - _cy
+            _nl = math.hypot(_nx, _ny)
+            if _nl < 1e-3:
+                _nx, _ny = -_dx, -_dy
+            else:
+                _nx, _ny = _nx / _nl, _ny / _nl
+            # 镜面反射 r = d - 2(d·n)n
+            _dot = _dx * _nx + _dy * _ny
+            _rx, _ry = _dx - 2.0 * _dot * _nx, _dy - 2.0 * _dot * _ny
+            _rl = math.hypot(_rx, _ry)
+            if _rl < 1e-3:
+                _rx, _ry = -_dx, -_dy
+            else:
+                _rx, _ry = _rx / _rl, _ry / _rl
             _spd = MIRROR_RAIL_SPEED
-            _p = Projectile(pl.x, pl.y,
-                            math.cos(_ang) * _spd, math.sin(_ang) * _spd,
+            _p = Projectile(_hx, _hy,
+                            _rx * _spd, _ry * _spd,
                             _dmg, MIRROR_RAIL_RANGE, MIRROR_COLOR, 6,
-                            pierce=MIRROR_RAIL_PIERCE, is_rail=True)
+                            pierce=1, is_rail=True)
             _p.owner = pl
             _p.damage_vs_player = _dmg
             _p.tracer = True
             _p.tracer_color = MIRROR_COLOR
-            # v2.10.7：反射弹属于「自己」——满额伤害、按玩家武器结算，
-            # 且打到人身上不再二次生成反射（否则两面镜子可以无限对射）。
+            # v2.10.9：反射光只认发射源 —— 命中判定里 single_target 之外的对象全部跳过
             _p.from_mirror = True
             _p.from_mirror_owner = pl
             _p.is_reflected_rail = True
+            _p.single_target = ev.get("attacker")
+            _p.energy_reflect = True
             self.projectiles.append(_p)
+            # 反射光线的世界层拖尾（画面上要看到「弹进去、折出来」两段）
+            try:
+                self.mirror_rays.append({
+                    "x1": _sx, "y1": _sy, "x2": _hx, "y2": _hy,
+                    "hx": _hx, "hy": _hy, "dx": _rx, "dy": _ry,
+                    "t": 0.0, "dur": 0.22,
+                })
+                if len(self.mirror_rays) > 12:
+                    del self.mirror_rays[:-12]
+            except Exception:
+                pass
+            try:
+                self.particles.spawn_explosion(_hx, _hy, MIRROR_COLOR, 10)
+            except Exception:
+                pass
             self.floating_texts.append(FloatingText(
-                pl.x, pl.y - 64, "轨道炮·原路反射！", color=MIRROR_COLOR, lifetime=1.4))
+                _hx, _hy - 26, "镜面反射！", color=MIRROR_COLOR, lifetime=1.2))
             try:
                 self.camera.shake(4, 0.18)
             except Exception:
@@ -275,6 +356,8 @@ class MirrorMixin:
                 self.assets.play_sound_random(["level_up", "purify"])
             except Exception:
                 pass
+            # v2.10.9：神性窗口缩短到 10s，但复活瞬间清算一圈普通僵尸（Boss 除外）
+            self._nirvana_judgement(pl)
         # 30 秒神性
         if getattr(pl, "second_wind_timer", 0.0) > 0:
             pl.second_wind_timer = max(0.0, float(pl.second_wind_timer) - dt)
@@ -298,7 +381,68 @@ class MirrorMixin:
             pl.hp = max(1.0, _from * (1.0 - _t) + 1.0 * _t)
             if pl.second_wind_fade <= 0.0:
                 pl.hp = 1.0
-                pl.alive = True
+                # v2.10.9：崩解结束只保证「还有一口气」，不能把已判死/已阵亡的
+                # 玩家强行拉回 alive —— 旧版会在 PvP 结算后把尸体复活，
+                # 表现为"涅槃触发后状态错误/结算被顶掉"。
+                if not getattr(pl, "permanently_dead", False) and not getattr(pl, "downed", False):
+                    pl.alive = True
+
+    # ==================== v2.10.9 涅槃·范围清算 ====================
+    def _nirvana_judgement(self, pl):
+        """涅槃触发瞬间：把身边一定范围内的普通僵尸全部处决（Boss 除外）。"""
+        try:
+            _r = float(getattr(pl, "NIRVANA_EXEC_RADIUS", 460.0) or 460.0)
+            _killed = 0
+            for _e in list(getattr(self, "enemies", []) or []):
+                if _e is None or not getattr(_e, "alive", False):
+                    continue
+                # Boss / 精英首领不吃这次清算（用户明确要求除 Boss 外）
+                if bool(getattr(_e, "is_boss", False)):
+                    continue
+                try:
+                    _d = math.hypot(float(getattr(_e, "x", 0)) - float(pl.x),
+                                    float(getattr(_e, "y", 0)) - float(pl.y))
+                except Exception:
+                    continue
+                if _d > _r + float(getattr(_e, "size", 16) or 16):
+                    continue
+                try:
+                    _amt = float(getattr(_e, "hp", 1.0) or 1.0) + 9999.0
+                    _e._last_hit_team = getattr(pl, "team_id", 0)
+                    _e._last_hit_player = pl
+                    _e.take_damage(_amt, damage_type="judgement")
+                    self.damage_numbers.append(self._mirror_dmg_number(
+                        _e.x, _e.y, max(1, int(_amt - 9999.0))))
+                    self.particles.spawn_explosion(_e.x, _e.y, (255, 226, 140), 12)
+                    if not getattr(_e, "alive", True):
+                        try:
+                            self._on_enemy_death(_e)
+                        except Exception:
+                            pass
+                    _killed += 1
+                except Exception:
+                    continue
+            try:
+                self.nirvana_rings.append({"x": pl.x, "y": pl.y, "t": 0.0,
+                                           "dur": 0.55, "r1": _r})
+                if len(self.nirvana_rings) > 6:
+                    del self.nirvana_rings[:-6]
+            except Exception:
+                pass
+            try:
+                self.particles.spawn_explosion(pl.x, pl.y, (255, 240, 180), 26)
+            except Exception:
+                pass
+            if _killed > 0:
+                try:
+                    self.floating_texts.append(FloatingText(
+                        pl.x, pl.y - 96, "涅槃·清算 %d" % _killed,
+                        color=(255, 236, 170), lifetime=2.0))
+                except Exception:
+                    pass
+            return _killed
+        except Exception:
+            return 0
 
     # ==================== 伪神处决接口 ====================
     def mirror_try_block_execution(self, player):

@@ -281,7 +281,7 @@ _g.enemies = [_z]
 _p.take_damage(9999, damage_type="melee", attack_x=_z.x, attack_y=_z.y, attacker=_z)
 check(_p.hp == _p.max_hp and _p.alive and not _p.downed,
       "致命伤触发满血复活（%.0f/%.0f）" % (_p.hp, _p.max_hp))
-check(abs(_p.second_wind_timer - 30.0) < 1e-6, "获得 30 秒神性")
+check(abs(_p.second_wind_timer - 10.0) < 1e-6, "获得 10 秒神性")
 from buff import BuffType as _BT
 check(_p.buff_manager.has_buff(_BT.NIRVANA), "获得「涅槃」神性 buff")
 _nb = _p.buff_manager.get_buff(_BT.NIRVANA)
@@ -297,7 +297,7 @@ check(_g.nirvana_blocks_execution(_p) is True, "神性期间免疫处决")
 _p.take_damage(99999, damage_type="melee", attacker=_z)
 check(_p.hp >= 1 and _p.alive, "神性期间致死伤害只压到 1 血，不死亡")
 # 第二次致命伤不再触发（每局一次）。先把神性 buff / 无敌帧清干净，
-# 否则 1.5s 的 INVINCIBLE 会让这一下直接免伤（真实对局里 30 秒早就过了）
+# 否则 1.5s 的 INVINCIBLE 会让这一下直接免伤（真实对局里 10 秒早就过了）
 _p.second_wind_timer = 0.0
 _p.buff_manager.clear_positive_buffs()
 _p.invincible_timer = 0.0
@@ -310,7 +310,7 @@ _p.second_wind_timer = 0.05
 _p.second_wind_fade = 0.0
 for _i in range(120):
     _g._update_nirvana_for(_p, 1 / 60.0)
-check(_p.hp <= 1.0 + 1e-6, "30 秒结束后血量快速降到 1（%.2f）" % _p.hp)
+check(_p.hp <= 1.0 + 1e-6, "10 秒结束后血量快速降到 1（%.2f）" % _p.hp)
 check(len(_p.buff_manager.buffs) == 0, "崩解后所有 buff 清空")
 check(_p.alive, "崩解不会直接死亡")
 # 崩解期被补刀也不能死（血条必须是"降到 1"，不是"被打死"）

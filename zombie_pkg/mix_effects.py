@@ -376,6 +376,41 @@ class EffectsMixin:
             _tr["t"] = float(_tr.get("t", 0.0)) + dt
             if _tr["t"] >= float(_tr.get("dur", 0.22)):
                 self.ads_tracers.remove(_tr)
+        # v2.10.9：防空拦截弹改成「真的飞出去」——先发射，飞抵后在空中引爆导弹，
+        # 而不是隔空瞬间删除（用户要的是机炮发射防空导弹拦截制导导弹）。
+        if not hasattr(self, "ads_interceptors"):
+            self.ads_interceptors = []
+        for _ic in self.ads_interceptors[:]:
+            _ic["t"] = float(_ic.get("t", 0.0)) + dt
+            _dur = max(0.05, float(_ic.get("dur", 0.14)))
+            if _ic["t"] < _dur:
+                continue
+            try:
+                self.ads_interceptors.remove(_ic)
+            except Exception:
+                pass
+            _m = _ic.get("m")
+            try:
+                if _m is not None and _m in getattr(self, "missiles", []):
+                    self.missiles.remove(_m)
+            except Exception:
+                pass
+            _mx, _my = float(_ic.get("x1", 0)), float(_ic.get("y1", 0))
+            try:
+                self.ads_tracers.append({
+                    "x0": float(_ic.get("x0", _mx)), "y0": float(_ic.get("y0", _my)),
+                    "x1": _mx, "y1": _my, "t": 0.0, "dur": 0.16,
+                })
+                self.particles.spawn_explosion(_mx, _my, (255, 220, 120), 26)
+            except Exception:
+                pass
+            try:
+                self.floating_texts.append(FloatingText(
+                    _mx, _my - 24, "防空反导 · 导弹击落",
+                    color=(255, 220, 130), lifetime=1.2))
+            except Exception:
+                pass
+
 
         for turret in self.turrets[:]:
             turret["timer"] -= dt
@@ -440,33 +475,20 @@ class EffectsMixin:
                             continue
                         if _md > _ads_r * 2.4:
                             continue
+                        # v2.10.9：不再隔空删除 —— 发射一枚拦截弹，飞抵后再引爆
                         try:
-                            self.missiles.remove(_m)
-                        except Exception:
-                            continue
-                        try:
-                            self.ads_tracers.append({
+                            self.ads_interceptors.append({
                                 "x0": turret["x"], "y0": turret["y"] - 18,
                                 "x1": float(_m.get("x", turret["x"])),
                                 "y1": float(_m.get("y", turret["y"])),
-                                "t": 0.0, "dur": 0.22,
+                                "t": 0.0, "dur": 0.14, "m": _m,
                             })
+                            if len(self.ads_interceptors) > 24:
+                                del self.ads_interceptors[:-24]
                         except Exception:
-                            pass
-                        try:
-                            self.particles.spawn_explosion(_m.get("x", turret["x"]),
-                                                           _m.get("y", turret["y"]),
-                                                           (255, 220, 120), 26)
-                        except Exception:
-                            pass
+                            continue
                         _hit += 1
                         turret["mir_kills"] = int(turret.get("mir_kills", 0)) + 1
-                        try:
-                            self.floating_texts.append(FloatingText(
-                                turret["x"], turret["y"] - 58, "防空反导 · 导弹击落",
-                                color=(255, 220, 130), lifetime=1.2))
-                        except Exception:
-                            pass
                         try:
                             self.assets.play_sound_random(["explosion", "cannon_fire"])
                         except Exception:
@@ -645,30 +667,51 @@ class EffectsMixin:
         """v2.9.32 爆炸视觉（火球/冲击波/蘑菇云）推进，超时销毁。"""
         try:
             _lst = getattr(self, "blast_fx", None)
-            if not _lst:
-                return
-            for _f in _lst:
-                _f["t"] = _f.get("t", 0.0) + dt
-            self.blast_fx = [_f for _f in _lst
-                             if _f["t"] < float(_f.get("dur", 1.0))]
-            # v2.9.32 导弹全图播报倒计时
+            if _lst:
+                for _f in _lst:
+                    _f["t"] = _f.get("t", 0.0) + dt
+                self.blast_fx = [_f for _f in _lst
+                                 if _f["t"] < float(_f.get("dur", 1.0))]
+        except Exception:
+            pass
+        # v2.10.9 导弹全图播报倒计时：必须**每帧**推进，且与真实导弹状态同步。
+        # 旧版这段写在 _update_blast_fx 的 "没有爆炸特效就 return" 之后 ——
+        # 导弹还在飞、但场上没有 blast_fx 时计时器永远不走，
+        # 顶部"制导导弹来袭！"会一直挂到下一次爆炸为止（用户报的警示文字常驻）。
+        try:
             _bc = getattr(self, "missile_broadcast", None)
+            _ms = list(getattr(self, "missiles", None) or [])
             if _bc:
-                _bc["timer"] = float(_bc.get("timer", 0.0)) - dt
-                if _bc["timer"] <= 0:
+                _left = 0.0
+                for _m in _ms:
+                    try:
+                        _left = max(_left, float(_m.get("delay", 0.0) or 0.0))
+                    except Exception:
+                        pass
+                if _ms:
+                    _bc["timer"] = max(0.0, _left)
+                else:
+                    _bc["timer"] = max(0.0, float(_bc.get("timer", 0.0)) - dt)
+                if _bc.get("timer", 0.0) <= 0.0 and not _ms:
                     self.missile_broadcast = None
         except Exception:
             pass
 
     def _missile_acquire(self, m):
-        """在落点周围 acquire_r 内重新索敌：先咬敌方玩家，再咬僵尸。"""
+        """在落点周围 acquire_r 内重新索敌：先咬敌方玩家，再咬僵尸。
+
+        v2.10.9：索敌必须按**这发导弹的投掷者**判阵营。
+        旧版固定用 self.player（P1）的阵营 —— P2 打出的导弹会把 P2 自己当成
+        "敌方玩家"锁上，P1 反而永远不被锁（用户报的"P2 导弹锁自己"）。
+        """
         try:
             ax, ay = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
             r = max(120.0, float(m.get("acquire_r", 200.0) or 200.0))
-            _my_team = int(getattr(self.player, "team_id", 0) or 0)
+            _owner = m.get("owner") or getattr(self, "player", None)
+            _my_team = int(getattr(_owner, "team_id", 0) or 0)
             best, tgt = None, None
             for p in self.registered_players():
-                if p is None or p is self.player or not getattr(p, "alive", True):
+                if p is None or p is _owner or not getattr(p, "alive", True):
                     continue
                 if getattr(p, "downed", False):
                     continue
@@ -762,7 +805,10 @@ class EffectsMixin:
         has_nuke = "nuke" in effects or is_nuke
 
         # 空袭伤害/半径随技能等级缩放
-        airstrike_skill = self.player.skill_tree.get_skill(SkillType.AIRSTRIKE) if self.player else None
+        # v2.10.9：必须读**投掷者**的技能等级 —— P2 的导弹此前一直按 P1 的
+        # 空袭等级结算伤害/半径（P1 没点空袭 → P2 的核弹只有兜底伤害）。
+        _caster = owner if hasattr(owner, "skill_tree") else getattr(self, "player", None)
+        airstrike_skill = _caster.skill_tree.get_skill(SkillType.AIRSTRIKE) if _caster else None
         if airstrike_skill and airstrike_skill.current_level > 0:
             as_damage = airstrike_skill.get_effective_damage()
             as_radius = airstrike_skill.get_effective_radius()
@@ -892,7 +938,9 @@ class EffectsMixin:
             if not getattr(enemy, "alive", False):
                 continue
             dist = math.hypot(enemy.x - x, enemy.y - y)
-            if dist <= explosion_radius:
+            # v2.10.9：按「体型半球」判定 —— 旧版只比较中心点，圈边缘的
+            # 僵尸/残缺体有一半身子在火球里却一点伤害都不吃。
+            if dist <= explosion_radius + float(getattr(enemy, "size", 16) or 16):
                 _cover_mul = 1.0
                 if _world is not None and not has_nuke:
                     try:
@@ -1211,8 +1259,11 @@ class EffectsMixin:
             # 范围伤害（v2.9.31：爆炸射线判定，掩体后不吃伤害）
             _world = getattr(self, "world", None)
             for enemy in self.enemies:
+                if not getattr(enemy, "alive", False):
+                    continue
                 dist = math.hypot(enemy.x - x, enemy.y - y)
-                if dist < explosion_radius:
+                # v2.10.9：+体型半球，圈边缘的目标也要算进伤害
+                if dist < explosion_radius + float(getattr(enemy, "size", 16) or 16):
                     # v2.9.34：爆炸是球形冲击，不再做视线遮挡；范围内一律结算，
                     # 仅保留边缘最低 35% 伤害（避免"站在圈里却完全没事"）。
                     damage = base_damage * max(0.35, 1.0 - 0.65 * (dist / explosion_radius))

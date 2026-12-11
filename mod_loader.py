@@ -500,13 +500,19 @@ class ModAPI:
     def spawn_particles(self, x, y, color, count=10, speed=100, life=0.5):
         """在指定位置生成粒子效果"""
         if self._game and hasattr(self._game, 'particles'):
-            for _ in range(count):
-                import random, math
-                angle = random.uniform(0, math.pi * 2)
-                spd = random.uniform(speed * 0.5, speed)
-                self._game.particles.add(x, y, 
-                    math.cos(angle) * spd, math.sin(angle) * spd,
-                    color, life)
+            # v2.10.9 修复：旧版按「x, y, vx, vy, color, life」调 particles.add，
+            # 但 ParticleSystem.add 的签名是 (x, y, color, count, ...) ——
+            # 速度被当成颜色、颜色元组被当成 size_range，最终
+            # random.randrange(255, 50) 抛 "empty range"（低血量狂暴/mod 特效必现）。
+            try:
+                self._game.particles.spawn(
+                    x, y, color,
+                    count=max(1, int(count)),
+                    velocity_range=(-float(speed), float(speed)),
+                    lifetime_range=(float(life) * 0.7, float(life)),
+                )
+            except Exception:
+                pass
     
     def spawn_damage_number(self, x, y, damage, color=(255, 255, 255)):
         """生成伤害数字"""

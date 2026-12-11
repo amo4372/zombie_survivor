@@ -772,8 +772,12 @@ class Player:
                 and float(self.mirror_hp) > 0 and float(actual_damage) > 0):
             _mirror_soak = min(float(self.mirror_hp), float(actual_damage))
             actual_damage = max(0.0, float(actual_damage) - _mirror_soak)
+            # v2.10.9：能量系（轨道炮/湮灭射线/闪电链/等离子…）统一走「几何反射」，
+            # 不再只有 is_railgun 一条分支 —— 用户要求所有能量武器与技能同规则。
+            _is_energy = bool(is_railgun) or str(damage_type).lower() in (
+                "energy", "thunder", "laser", "plasma", "rail", "lightning")
             try:
-                self._mirror_on_damage(_mirror_soak, attacker, bool(is_railgun),
+                self._mirror_on_damage(_mirror_soak, attacker, _is_energy,
                                        incoming_angle, attack_x, attack_y,
                                        allow_reflect=(str(damage_type) != "mirror"))
             except Exception:
@@ -853,6 +857,13 @@ class Player:
         self.mirror_break_flash = 0.0
         return True
 
+    def mirror_radius(self):
+        """护盾在世界里的半径（必须与 renderer_pkg/draw_shield.py 的公式一致）。"""
+        try:
+            return 40.0 + min(12.0, float(self.mirror_max_hp) / 220.0 * 10.0)
+        except Exception:
+            return 40.0
+
     def stop_mirror_shield(self, broken=False):
         self.mirror_active = False
         self.mirror_timer = 0.0
@@ -883,6 +894,8 @@ class Player:
             "kind": "rail", "attacker": _src, "amount": _amt,
             "angle": _ang, "x": self.x, "y": self.y,
             "ox": _ox, "oy": _oy,
+            "radius": self.mirror_radius(),
+            "energy": True,
         }
         self.mirror_pending.append(ev)
         self.mirror_reflect_total += _amt
@@ -914,6 +927,13 @@ class Player:
                 self.mirror_rail_acc += float(amount)
                 self.mirror_rail_ang = float(_ang or 0.0)
                 self.mirror_rail_src = attacker
+                if attack_x is None or attack_y is None:
+                    # 没有命中点坐标时，用「玩家→攻击者」的方向反推一个源点，
+                    # 保证几何反射仍能算出正确的入射角与交点。
+                    _ra = math.radians(float(_ang or 0.0))
+                    _dist = max(160.0, float(self.mirror_radius()) * 4.0)
+                    attack_x = float(self.x) + math.cos(_ra) * _dist
+                    attack_y = float(self.y) + math.sin(_ra) * _dist
                 self.mirror_rail_ox, self.mirror_rail_oy = attack_x, attack_y
                 self.mirror_rail_idle = 0.18   # 光束中断 0.18s 就算这一段结束
                 if self.mirror_rail_acc >= 16.0:
@@ -933,8 +953,10 @@ class Player:
             self.stop_mirror_shield(broken=True)
 
     # ==================== v2.10.6 涅槃残响 ====================
-    NIRVANA_DURATION = 30.0
+    # v2.10.9：神性窗口 30s → 10s（用户要求），改用「范围清算」补足强度
+    NIRVANA_DURATION = 10.0
     NIRVANA_FADE_TIME = 1.4
+    NIRVANA_EXEC_RADIUS = 460.0    # 涅槃瞬间清算半径（Boss 除外）
 
     def nirvana_available(self):
         try:
@@ -961,12 +983,17 @@ class Player:
         self.nirvana_just_activated = True
         try:
             self.buff_manager.clear_debuffs()
+        except Exception:
+            pass
+        try:
             from buff import BuffType as _BT
             # 一个「涅槃」buff 承载全部词条（攻速+80%/伤害×2/移速+40%/受伤-50%），
             # 旧写法用 HASTE(+40%)+IRON_SKIN(-30%) 拼，和技能描述对不上。
             self.buff_manager.add_buff(_BT.NIRVANA, duration=self.NIRVANA_DURATION)
             self.buff_manager.add_buff(_BT.INVINCIBLE, duration=1.5)
         except Exception:
+            # buff 表异常（老存档/Mod 改过 BuffType）不能让复活本身失败，
+            # 否则会出现「涅槃触发瞬间报错 + 人也没活过来」的双重故障。
             pass
         return True
 
@@ -1048,10 +1075,11 @@ class Player:
     #   也就是「有甲时血条几乎不掉、甲掉得飞快」，甲一爆就回到纯伤。
     ARMOR_REDUCTION = (0.0, 0.18, 0.24, 0.30, 0.36, 0.42, 0.48)
     ARMOR_MAX_DUR = (0.0, 120.0, 170.0, 220.0, 280.0, 340.0, 420.0)
-    # 减伤之后仍由护甲吞下的比例（剩余伤害的 55%）→ 血条只吃 45%
-    ARMOR_SOAK = 0.55
-    # 每吞下 1 点伤害消耗多少耐久（越大越"脆"，甲的续航短、掉得快）
-    ARMOR_DRAIN = 3.0
+    # v2.10.9：护甲改为「高强度短续航」——减伤之后再由护甲吞掉 80%，
+    # 有甲时血条几乎不掉；但耐久按 5 倍消耗，甲会碎得很快。
+    # 甲一碎就彻底裸奔（纯伤），符合用户"护甲承伤较多、坏得更快"的要求。
+    ARMOR_SOAK = 0.80
+    ARMOR_DRAIN = 5.0
     # v2.9.44：护甲附带的爆炸抗性（在护甲减伤之后**再乘一次**，不叠加到别的抗性表里）
     ARMOR_EXPLOSION_RESIST = (0.0, 0.06, 0.09, 0.12, 0.15, 0.18, 0.22)
     EXPLOSION_DAMAGE_TYPES = ("explosion", "blast", "grenade", "nuke",
@@ -1113,8 +1141,8 @@ class Player:
         """v2.10.7 护甲结算：减伤 + 护甲吞伤，耐久按吞伤量快速消耗，归零即爆甲。
 
         与旧版（只减伤、耐久按吸收量 1.6 倍掉）的区别：
-          * 剩余伤害的 55% 也由护甲承担 → 有甲时血条掉得很少（"承伤较多"）；
-          * 耐久按 ARMOR_DRAIN（3.0 倍）消耗 → 甲很快就坏（"坏得更快"）；
+          * 剩余伤害的 80% 也由护甲承担 → 有甲时血条掉得很少（"承伤较多"）；
+          * 耐久按 ARMOR_DRAIN（5.0 倍）消耗 → 甲很快就坏（"坏得更快"）；
           * 甲一坏 `armor_level=0`、耐久 0 → 此后完全纯伤，没有任何减免。
         """
         _red = self.get_armor_reduction()

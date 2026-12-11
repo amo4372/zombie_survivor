@@ -733,10 +733,13 @@ class MultiplayerMixin:
         # 简易执行
         ok = False
         if skill_type == SkillType.DASH:
-            ok = True
-            p2.invincible_timer = max(p2.invincible_timer, 0.3)
-            p2.x += math.cos(math.radians(p2.facing_angle)) * 120
-            p2.y += math.sin(math.radians(p2.facing_angle)) * 120
+            # v2.10.9：P2 冲刺改走与 P1 完全相同的实现（含墙体碰撞/无敌帧/粒子），
+            # 旧版是硬编码 120 像素瞬移，会直接穿墙进掩体。
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_dash())
+            except Exception:
+                ok = False
         elif skill_type == SkillType.GRENADE:
             ok = True
             self._spawn_grenade(p2.x, p2.y, p2.facing_angle, p2)

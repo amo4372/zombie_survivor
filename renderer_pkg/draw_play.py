@@ -546,6 +546,94 @@ class PlayMixin:
                 self.screen.blit(_bb, (int(_bx + _br - _bt.get_width() - 4), int(_by - _br + 2)))
                 self.screen.blit(_bt, (int(_bx + _br - _bt.get_width()), int(_by - _br + 4)))
 
+    def _draw_player_death_fx(self, cam_x, cam_y, scale):
+        """v2.10.9：玩家阵亡/倒地的现场过渡特效（按真实时间推进，慢放时不冻结）。"""
+        g = self.game
+        _now = pygame.time.get_ticks()
+        for fx in list(getattr(g, "player_death_fx", []) or []):
+            try:
+                _age = max(0.0, (_now - float(fx.get("born", _now))) / 1000.0)
+                _dur = max(0.1, float(fx.get("dur", 1.1)))
+                if _age >= _dur + 0.8:
+                    continue
+                _p = min(1.0, _age / _dur)
+                _sx = (float(fx["x"]) - cam_x) * scale
+                _sy = (float(fx["y"]) - cam_y) * scale
+                _downed = bool(fx.get("downed", False))
+                _col = (240, 210, 110) if _downed else (245, 90, 90)
+                _surf = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+                _r = int((18 + 74 * _p) * scale)
+                pygame.draw.circle(_surf, _col + (int(200 * (1 - _p)),),
+                                   (int(_sx), int(_sy)), max(1, _r), max(2, int(3 * scale)))
+                pygame.draw.circle(_surf, (255, 255, 255, int(120 * (1 - _p))),
+                                   (int(_sx), int(_sy)), max(1, int(_r * 0.55)), 1)
+                # 光柱：往上拉一条渐隐竖线，避免"人突然凭空消失"
+                _hh = int(90 * scale * (1.0 - 0.4 * _p))
+                pygame.draw.line(_surf, _col + (int(110 * (1 - _p)),),
+                                 (int(_sx), int(_sy)), (int(_sx), int(_sy - _hh)),
+                                 max(2, int(4 * scale)))
+                self.screen.blit(_surf, (0, 0))
+                if _age < 1.4:
+                    _txt = g.font_large.render(
+                        "%s %s" % (fx.get("tag", "P?"), "倒地" if _downed else "阵亡"),
+                        True, _col)
+                    _txt.set_alpha(int(255 * max(0.0, 1.0 - _age / 1.4)))
+                    self.screen.blit(_txt, _txt.get_rect(
+                        center=(int(_sx), int(_sy - 46 * scale))))
+            except Exception:
+                continue
+
+    def _draw_mirror_rays(self, cam_x, cam_y, scale):
+        """v2.10.9：镜面几何反射的两段光线 + 涅槃清算金色环。"""
+        g = self.game
+        _sw, _sh = self.screen.get_width(), self.screen.get_height()
+        for r in list(getattr(g, "mirror_rays", []) or []):
+            try:
+                _t = float(r.get("t", 0.0))
+                _dur = max(0.01, float(r.get("dur", 0.22)))
+                _a = max(0.0, 1.0 - _t / _dur)
+                if _a <= 0:
+                    continue
+                _x1 = (float(r["x1"]) - cam_x) * scale
+                _y1 = (float(r["y1"]) - cam_y) * scale
+                _hx = (float(r["hx"]) - cam_x) * scale
+                _hy = (float(r["hy"]) - cam_y) * scale
+                _len = 900.0 * scale
+                _x2 = _hx + float(r["dx"]) * _len
+                _y2 = _hy + float(r["dy"]) * _len
+                _col = (150, 230, 255)
+                # 入射段（较暗）+ 反射段（更亮更粗），一眼能看出"折了一下"
+                _in_col = tuple(int(c * 0.55) for c in _col)
+                _surface = pygame.Surface((_sw, _sh), pygame.SRCALPHA)
+                pygame.draw.line(_surface, _in_col + (int(110 * _a),),
+                                 (int(_x1), int(_y1)), (int(_hx), int(_hy)), 2)
+                pygame.draw.line(_surface, _col + (int(230 * _a),),
+                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 4)
+                pygame.draw.line(_surface, (255, 255, 255, int(160 * _a)),
+                                 (int(_hx), int(_hy)), (int(_x2), int(_y2)), 1)
+                pygame.draw.circle(_surface, (200, 250, 255, int(220 * _a)),
+                                   (int(_hx), int(_hy)), max(2, int(7 * scale)))
+                self.screen.blit(_surface, (0, 0))
+            except Exception:
+                continue
+        for rg in list(getattr(g, "nirvana_rings", []) or []):
+            try:
+                _t = float(rg.get("t", 0.0))
+                _dur = max(0.01, float(rg.get("dur", 0.55)))
+                _p = min(1.0, _t / _dur)
+                _r = (float(rg.get("r1", 460.0)) * (0.25 + 0.75 * _p)) * scale
+                _cx = (float(rg["x"]) - cam_x) * scale
+                _cy = (float(rg["y"]) - cam_y) * scale
+                _a = int(200 * (1.0 - _p))
+                _surface = pygame.Surface((_sw, _sh), pygame.SRCALPHA)
+                pygame.draw.circle(_surface, (255, 226, 140, _a),
+                                   (int(_cx), int(_cy)), int(max(1, _r)), 4)
+                pygame.draw.circle(_surface, (255, 250, 220, _a // 2),
+                                   (int(_cx), int(_cy)), int(max(1, _r * 0.94)), 1)
+                self.screen.blit(_surface, (0, 0))
+            except Exception:
+                continue
+
     def _draw_mirror_shields(self, cam_x, cam_y, scale):
         """v2.10.7：给所有带镜面护盾的玩家画能量圈 + 护盾数值。
 
@@ -1028,6 +1116,18 @@ class PlayMixin:
         # 放在玩家绘制之后：穹顶是半透明覆盖层，画在角色身上才像"罩着"他。
         try:
             self._draw_mirror_shields(cam_x, cam_y, scale)
+        except Exception:
+            pass
+
+        # v2.10.9：镜面反射光线（入射段 + 反射段）与涅槃清算光环
+        try:
+            self._draw_mirror_rays(cam_x, cam_y, scale)
+        except Exception:
+            pass
+
+        # v2.10.9：同屏双人阵亡过渡（死亡点冲击环 + 光柱 + 名字）
+        try:
+            self._draw_player_death_fx(cam_x, cam_y, scale)
         except Exception:
             pass
 
@@ -2786,6 +2886,24 @@ class PlayMixin:
 
     def _draw_ads_tracers(self, cam_x, cam_y, scale):
         """v2.10.7：机炮防空拦截弹轨迹（炮位 → 来袭导弹），0.22 秒的亮线 + 弹头。"""
+        # v2.10.9：飞行中的拦截弹（发射后 0.14s 才抵达导弹）
+        for ic in list(getattr(self.game, "ads_interceptors", []) or []):
+            try:
+                _k = min(1.0, max(0.0, float(ic.get("t", 0.0)) / max(0.05, float(ic.get("dur", 0.14)))))
+                _x0 = (float(ic["x0"]) - cam_x) * scale
+                _y0 = (float(ic["y0"]) - cam_y) * scale
+                _x1 = (float(ic["x1"]) - cam_x) * scale
+                _y1 = (float(ic["y1"]) - cam_y) * scale
+                _hx = _x0 + (_x1 - _x0) * _k
+                _hy = _y0 + (_y1 - _y0) * _k
+                pygame.draw.line(self.screen, (255, 226, 150), (int(_x0), int(_y0)),
+                                 (int(_hx), int(_hy)), max(1, int(2 * scale)))
+                pygame.draw.circle(self.screen, (255, 250, 225), (int(_hx), int(_hy)),
+                                   max(2, int(3 * scale)))
+                pygame.draw.circle(self.screen, (255, 200, 90), (int(_hx), int(_hy)),
+                                   max(3, int(6 * scale)), 1)
+            except Exception:
+                continue
         _trs = getattr(self.game, "ads_tracers", None)
         if not _trs:
             return

@@ -228,6 +228,33 @@ class PlayingMixin:
         except Exception:
             return False
 
+    def _spawn_player_death_fx(self, p, downed=False):
+        """v2.10.9：同屏双人阵亡过渡 —— 在死亡点留下红/黄冲击环 + 墓碑光柱。
+
+        旧版玩家一死直接从渲染里消失，同屏另一人只看到人凭空没了，
+        分屏那边也没有任何"队友倒了/对手死了"的反馈。
+        """
+        try:
+            if not hasattr(self, "player_death_fx"):
+                self.player_death_fx = []
+            import pygame as _pg
+            self.player_death_fx.append({
+                "x": float(p.x), "y": float(p.y),
+                "born": _pg.time.get_ticks(),
+                "t": 0.0, "dur": 1.1,
+                "tag": self.tag_of(p) if hasattr(self, "tag_of") else "P?",
+                "downed": bool(downed),
+            })
+            if len(self.player_death_fx) > 8:
+                del self.player_death_fx[:-8]
+            try:
+                self.particles.spawn_explosion(p.x, p.y, (240, 80, 80), 26)
+                self.camera.shake(7, 0.3)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def _update_rescue(self, dt):
         """v2.9.19 救援系统：支持任意数量玩家（含最多 9 个 AI）。
 
@@ -264,6 +291,7 @@ class PlayingMixin:
                     self.assets.play_sound_random(["player_hurt", "hurt"])
                 except Exception:
                     pass
+                self._spawn_player_death_fx(p)
                 try:
                     self._reset_weapons_reload(p)
                 except Exception:
@@ -282,6 +310,7 @@ class PlayingMixin:
                     self.assets.play_sound_random(["player_hurt", "hurt"])
                 except Exception:
                     pass
+                self._spawn_player_death_fx(p, downed=True)
                 try:
                     self._reset_touch_state_for(self.tag_of(p) if hasattr(self, 'tag_of') else 'P1')
                     self._reset_weapons_reload(p)
@@ -2663,9 +2692,17 @@ class PlayingMixin:
                 self.particles.spawn_explosion(proj.x, proj.y, ORANGE, 30)
                 self.camera.shake(5, 0.3)
                 _ht = getattr(getattr(proj, 'owner', None), 'team_id', 0)
+                _st_ex = getattr(proj, 'single_target', None)
+                _refl_ex = bool(getattr(proj, 'from_mirror', False))
                 for enemy in self.enemies:
+                    if not getattr(enemy, "alive", True):
+                        continue
+                    # v2.10.9：反射光只结算发射源，绝不顺手清一片路人
+                    if _refl_ex and enemy is not _st_ex:
+                        continue
                     dist = math.hypot(enemy.x - proj.x, enemy.y - proj.y)
-                    if dist < proj.explosion_radius:
+                    # v2.10.9：+体型半球，弹头爆点边缘的目标不再漏结算
+                    if dist < proj.explosion_radius + float(getattr(enemy, "size", 16) or 16):
                         damage = proj.damage * (1 - dist / proj.explosion_radius)
                         enemy._last_hit_team = _ht  # v2.4.0 击杀归属阵营（争分夺秒分阵营加时）
                         enemy._last_hit_player = getattr(proj, 'owner', None)  # v2.5.2 击杀归属玩家
@@ -2678,10 +2715,12 @@ class PlayingMixin:
                     for _pp in self._all_players():
                         if _pp is proj.owner or not getattr(_pp, 'alive', True) or getattr(_pp, 'downed', False):
                             continue
+                        if _st_ex is not None and _pp is not _st_ex:
+                            continue
                         if getattr(_pp, 'team_id', 1) == getattr(proj.owner, 'team_id', 0):
                             continue
                         _d = math.hypot(_pp.x - proj.x, _pp.y - proj.y)
-                        if _d < proj.explosion_radius:
+                        if _d < proj.explosion_radius + float(getattr(_pp, "size", 20) or 20):
                             _dmg = proj.damage * (1 - _d / proj.explosion_radius)
                             _pvp_d = self._pvp_dmg_to_player(_dmg, proj)
                             _ret = _pp.take_damage(_pvp_d, damage_type='ranged', attack_x=proj.x, attack_y=proj.y,
@@ -2697,10 +2736,15 @@ class PlayingMixin:
 
             # v2.2.7 PvPvE：投射物直接命中非队友玩家
             if getattr(self.config, 'pvp_enabled', False) and proj.owner is not None and proj.is_laser is False:
+                _st_pp = getattr(proj, 'single_target', None)
                 for _pp in self._all_players():
                     if _pp is proj.owner or not getattr(_pp, 'alive', True) or getattr(_pp, 'downed', False):
                         continue
-                    if getattr(_pp, 'team_id', 1) == getattr(proj.owner, 'team_id', 0):
+                    # v2.10.9：镜面反射光线只认发射源（即使打穿也绝不误伤旁边的人）
+                    if _st_pp is not None:
+                        if _pp is not _st_pp:
+                            continue
+                    elif getattr(_pp, 'team_id', 1) == getattr(proj.owner, 'team_id', 0):
                         continue
                     # v2.6.4 修复：检查是否已经命中过该玩家（穿透效果）
                     if _pp in proj.hits:
@@ -2912,8 +2956,12 @@ class PlayingMixin:
 
             # v2.5.6：扫掠碰撞——按整段飞行路径判定命中，
             # 修复高速弹丸（AWM 34/帧、加特林弹幕、低帧率 dt=0.05）穿过目标导致碰撞事件丢失
+            # v2.10.9：反射光只认发射源；目标若是玩家，路径上的僵尸全部穿过
+            _st_en = getattr(proj, 'single_target', None)
             for enemy in self.enemies:
                 if enemy in proj.hits:
+                    continue
+                if _st_en is not None and enemy is not _st_en:
                     continue
                 if proj.swept_hit_rect(enemy.get_rect()):
                     proj.hits.append(enemy)

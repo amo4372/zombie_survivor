@@ -224,7 +224,15 @@ class ReplayRenderMixin:
             self.screen.blit(_vg, (0, 0))
         except Exception:
             pass
-        _t = g.font_title.render("你被击倒了", True, (255, 90, 70))
+        # v2.10.9：同屏双人要写清楚是"谁"倒了（旧版永远只显示"你被击倒了"，
+        # P2 阵亡时 P1 视角看起来像没播死亡过渡）。
+        try:
+            _dead = [g.tag_of(_p) for _p in g.registered_players()
+                     if not getattr(_p, 'alive', True) and not getattr(_p, 'downed', False)]
+        except Exception:
+            _dead = []
+        _title_txt = ("%s 阵亡" % " / ".join(_dead)) if _dead else "你被击倒了"
+        _t = g.font_title.render(_title_txt, True, (255, 90, 70))
         self.screen.blit(_t, _t.get_rect(center=(sw / 2, int(sh * 0.30))))
         _killer = getattr(g, 'death_killer', None)
         if _killer:

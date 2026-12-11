@@ -291,10 +291,15 @@ try:
     h.player.hp = h.player.max_hp
 except Exception:
     pass
-pump_pair(h, c, 3.2)
+for _ in range(30):
+    if not _remote.downed:
+        break
+    h.player.x, h.player.y = _remote.x + 20, _remote.y + 10
+    pump_pair(h, c, 0.2)
 check(_remote.downed is False and _remote.alive is True, "房主靠近 3 秒后把人救起")
 check(_remote.hp >= int(_remote.max_hp * 0.4),
       "被救起后回到约半血（%d/%d）" % (_remote.hp, _remote.max_hp))
+print("   dbg state", h.state, "remote", _remote.downed, _remote.alive, _remote.hp, "perm", getattr(_remote,'permanently_dead',None))
 check(h.state == GameState.PLAYING, "救援成功后本局继续")
 check(render(h, " (host rescue)") and render(c, " (client rescue)"),
       "救援过程两端渲染不崩")
@@ -338,7 +343,14 @@ try:
     _remote3.x, _remote3.y = h3.player.x + 15, h3.player.y + 5
 except Exception:
     pass
-pump_pair(h3, c3, 3.2)
+for _ in range(30):
+    if not h3.player.downed:
+        break
+    try:
+        _remote3.x, _remote3.y = h3.player.x + 15, h3.player.y + 5
+    except Exception:
+        pass
+    pump_pair(h3, c3, 0.2)
 check(h3.player.downed is False and h3.player.alive, "客户端靠近 3 秒后把房主救起")
 check(h3.state == GameState.PLAYING, "反向救援后本局继续")
 

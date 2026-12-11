@@ -151,7 +151,12 @@ _g.missiles = [{"x": _t["x"] + 70, "y": _t["y"] - 50, "tx": _t["x"], "ty": _t["y
                 "level": 1, "trail_t": 0.0, "done": False, "owner": None}]
 _t["ads_timer"] = 0.0
 _g._update_turrets(0.05)
-check(len(_g.missiles) == 0, "进入拦截圈的导弹被击落")
+# v2.10.9：拦截弹要"飞过去"（0.14s）才引爆，不再是隔空瞬间删除
+check(len(_g.missiles) == 1, "发射拦截弹后导弹仍在飞行（有拦截过程）")
+check(len(getattr(_g, "ads_interceptors", [])) >= 1, "出现飞行中的防空拦截弹")
+for _ in range(12):
+    _g._update_turrets(1 / 60.0)
+check(len(_g.missiles) == 0, "拦截弹抵达后导弹被击落")
 check(int(_t.get("mir_kills", 0)) >= 1, "反导计数 +1")
 check(len(getattr(_g, "ads_tracers", [])) >= 1, "出现防空拦截弹轨迹（有画面表现）")
 # 自家导弹不拦

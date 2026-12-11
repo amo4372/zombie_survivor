@@ -389,6 +389,9 @@ class GameCore:
         self.melee_fx = MeleeFxSystem(self)
         self.sweep_rings = []  # 圆形横扫扩散环特效（死神镰刀换弹横扫）
         self.enemy_projectiles = []
+        # v2.10.9：镜面反射光线 / 涅槃清算光环（世界层特效容器）
+        self.mirror_rays = []
+        self.nirvana_rings = []
 
         # 近战攻击状态
         self.melee_attack_active = False
@@ -1587,6 +1590,13 @@ class GameCore:
             return self._skill_vehicle_summon()
         elif skill_type == SkillType.ENERGY_MIRROR:
             return self._skill_energy_mirror()
+        # v2.10.9：闪烁 / 战术扫描此前只存在于"预瞄释放"分支里。
+        # 短按（以及 P2 走 acting_as 复用 _execute_skill 的路径）落到这里直接
+        # return False → 表现为"按了没反应/技能释放失败"。
+        elif skill_type == SkillType.BLINK:
+            return self._skill_blink(math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0)))
+        elif skill_type == SkillType.SCAN:
+            return self._skill_scan()
         return False
 
     # ==================== 载具召唤（v2.2.0） ====================

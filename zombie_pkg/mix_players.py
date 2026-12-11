@@ -1067,7 +1067,31 @@ class PlayerRegistryMixin:
         if player is _op:
             yield player
             return
-        self.player = player
+        # v2.10.9：必须**交换槽位**而不是只改 self.player。
+        # 旧写法把 self.player 指向 P2，但 self.player2 仍指向 P2 →
+        # registered_players()/_all_players() 返回 [P2, P2]，P1 从世界视角里消失：
+        #   * P2 的空袭/导弹索敌看不到 P1（只能锁自己 → 用户报的"锁到 P2 自己"）
+        #   * 钩爪/AOE/扫描/救援的"其它玩家"全变成同一个 P2
+        # 现在把持有 player 与持有 _op 的槽位对调，施法结束后再换回来。
+        _attr_player = _attr_op = None
+        for _a in self.PLAYER_ATTRS:
+            try:
+                if getattr(self, _a, None) is player:
+                    _attr_player = _a
+                if getattr(self, _a, None) is _op:
+                    _attr_op = _a
+            except Exception:
+                pass
+        _swapped = False
+        if _attr_player and _attr_op and _attr_player != _attr_op:
+            try:
+                setattr(self, _attr_player, _op)
+                setattr(self, _attr_op, player)
+                _swapped = True
+            except Exception:
+                _swapped = False
+        if not _swapped:
+            self.player = player
         try:
             self.camera = self.camera_for(player) or _oc
         except Exception:
@@ -1075,7 +1099,14 @@ class PlayerRegistryMixin:
         try:
             yield player
         finally:
-            self.player = _op
+            if _swapped:
+                try:
+                    setattr(self, _attr_player, player)
+                    setattr(self, _attr_op, _op)
+                except Exception:
+                    self.player = _op
+            else:
+                self.player = _op
             try:
                 self.camera = _oc
             except Exception:
