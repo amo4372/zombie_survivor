@@ -1382,8 +1382,11 @@ class PlayMixin:
                     and getattr(_owner, 'downed', False) is False):
                 self._aim_fan_active = _aim_on
                 # 只画本视口主人的扇形；别人的蓄力状态绝不在本视口出现
-                draw_charge_spread_fan(self, _owner, cam_x, cam_y, scale,
-                                       viewport_x=viewport_x)
+                # v2.12.1：扇形用"去掉镜头震动"的相机坐标绘制，
+                # 连续开火时弧线不会跟着每一发抖动；震动本身仍保留在世界上。
+                draw_charge_spread_fan(self, _owner,
+                                       cam_x + shake_x, cam_y + shake_y,
+                                       scale, viewport_x=viewport_x)
         except Exception:
             pass
         # v2.8.8 子弹破空曳光（高速弹丸/轨道炮）

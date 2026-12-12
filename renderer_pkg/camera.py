@@ -26,7 +26,9 @@ class Camera:
     def shake(self, intensity=5, duration=0.3):
         if not self.shake_enabled:
             return
-        self.shake_intensity = intensity
+        # v2.12.1：瞄准时降低后坐力镜头位移（默认 1.0，不影响键鼠手感）
+        _m = float(getattr(self, "aim_shake_mult", 1.0) or 1.0)
+        self.shake_intensity = intensity * max(0.0, min(1.0, _m))
         self.shake_duration = duration
 
     def follow(self, target_x, target_y, dt, smooth=0.1, bounds=None):
@@ -53,7 +55,8 @@ class Camera:
             self.shake_y = 0
 
     def shake(self, intensity=5, duration=0.3):
-        self.shake_intensity = intensity
+        _m = float(getattr(self, "aim_shake_mult", 1.0) or 1.0)
+        self.shake_intensity = intensity * max(0.0, min(1.0, _m))
         self.shake_duration = duration
 
     def apply(self, x, y):

@@ -820,6 +820,42 @@ class Weapon:
         if refill and self.current_ammo != "∞":
             self.current_ammo = self.max_ammo
 
+    def aim_fan_profile(self):
+        """v2.12.1：瞄准扇形的（起手半角, 收拢半角）。
+
+        扇形只表达"这一枪能打多准"，不参与子弹散布计算。
+        不同枪械给不同手感：
+        - 步枪起手最大（0.36 rad），压枪后收得很紧；
+        - 狙击起手较小、最终极紧（0.003 rad），像镜内十字；
+        - 霰弹枪起手最散、收拢后仍保留明显扩散。
+        """
+        wt = getattr(self, "weapon_type", None)
+        _sniper = {WeaponType.SNIPER, WeaponType.AWP, WeaponType.SEMI_AUTO_SNIPER,
+                   WeaponType.RAILGUN, WeaponType.PLASMA_SNIPER}
+        _rifle = {WeaponType.RIFLE, WeaponType.AK47, WeaponType.M4A1,
+                  WeaponType.SCAR, WeaponType.LMG, WeaponType.PLASMA_RIFLE}
+        _smg = {WeaponType.SMG, WeaponType.UMP45, WeaponType.P90,
+                WeaponType.MACHINE_GUN, WeaponType.MINIGUN}
+        _shotgun = {WeaponType.SHOTGUN, WeaponType.DOUBLE_BARREL, WeaponType.AA12}
+        _pistol = {WeaponType.PISTOL, WeaponType.REVOLVER, WeaponType.DESERT_EAGLE}
+        _heavy = {WeaponType.ROCKET_LAUNCHER, WeaponType.GRENADE_LAUNCHER,
+                  WeaponType.FLAMETHROWER, WeaponType.CROSSBOW}
+        if getattr(self, "is_melee", False):
+            return (0.45, 0.11)
+        if getattr(self, "is_sniper", False) or wt in _sniper:
+            return (0.12, 0.0055)
+        if wt in _shotgun:
+            return (0.46, 0.10)
+        if wt in _rifle:
+            return (0.36, 0.015)
+        if wt in _smg:
+            return (0.30, 0.026)
+        if wt in _heavy:
+            return (0.38, 0.05)
+        if wt in _pistol:
+            return (0.24, 0.012)
+        return (0.28, 0.02)
+
     def aim_settle_seconds(self):
         """瞄准扇形收束到最小所需时间（秒）。"""
         if getattr(self, "is_melee", False) or getattr(self, "is_throwable", False):
@@ -840,7 +876,12 @@ class Weapon:
             return 0.0
         floor = float(getattr(self, "charge_spread_min", 0.0) or 0.0)
         if floor <= 0.0:
-            floor = base * 0.12
+            _is_sniper = (getattr(self, "is_sniper", False)
+                          or getattr(self, "weapon_type", None) in {
+                              WeaponType.SNIPER, WeaponType.AWP,
+                              WeaponType.SEMI_AUTO_SNIPER, WeaponType.RAILGUN,
+                              WeaponType.PLASMA_SNIPER})
+            floor = base * (0.06 if _is_sniper else 0.12)
         floor = max(0.0, min(base, floor))
         aiming = bool(getattr(player, "aiming", False)) if player is not None else False
         settle = float(getattr(player, "aim_settle", 0.0) or 0.0) if player is not None else 0.0

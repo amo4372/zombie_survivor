@@ -125,7 +125,8 @@ _fan_src = _fan_src[:_fan_src.index("def draw_bullet_tracers")]
 check("math.radians(_ang)) * _R" not in _fan_src, "扇形没有中心瞄准直线")
 
 g = new_game()
-for wt in (WeaponType.PISTOL, WeaponType.SMG, WeaponType.AWP,
+_fans = {}
+for wt in (WeaponType.PISTOL, WeaponType.SMG, WeaponType.RIFLE, WeaponType.AWP,
            WeaponType.RAILGUN, WeaponType.PLASMA_SNIPER):
     g.player.weapons = [Weapon(wt)]
     g.player.current_weapon_index = 0
@@ -135,8 +136,41 @@ for wt in (WeaponType.PISTOL, WeaponType.SMG, WeaponType.AWP,
     g.player.aim_hold_time = 1.9
     g.player.update_aim_state(True, 0.0)
     _f1 = g.player.aim_fan_half
-    check(_f0 > 0.15 and _f1 < _f0 * 0.55,
+    _fans[wt] = (_f0, _f1)
+    check(_f0 > 0.08 and _f1 < _f0 * 0.55,
           f"{getattr(g.player.get_current_weapon(), 'name', wt)} 扇形 {_f0:.3f}→{_f1:.3f} 收窄")
+check(_fans[WeaponType.PLASMA_SNIPER][1] <= 0.0065,
+      f"狙击最终扇形极紧（{_fans[WeaponType.PLASMA_SNIPER][1]:.4f} rad）")
+check(_fans[WeaponType.RIFLE][0] >= 0.34,
+      f"步枪起手扇形更大（{_fans[WeaponType.RIFLE][0]:.3f} rad）")
+check(_fans[WeaponType.RIFLE][0] > _fans[WeaponType.SMG][0] > _fans[WeaponType.PLASMA_SNIPER][0],
+      "起手宽度：步枪 > 冲锋枪 > 狙击")
+
+# 连续开火不放大、不抖动扇形
+g = new_game()
+g.player.weapons = [Weapon(WeaponType.SMG)]
+g.player.current_weapon_index = 0
+a, sbtn = g.aim_button, g.touch_buttons["shoot"]
+touch(g, [{"type": "down", "pos": (a.base_x, a.base_y), "id": 1},
+          {"type": "move", "pos": (a.base_x + 90, a.base_y - 60), "id": 1}])
+g.update(1 / 60)
+touch(g, [{"type": "down", "pos": (sbtn.base_x, sbtn.base_y), "id": 2}])
+g.update(1 / 60)
+_fans_seq = []
+for _ in range(90):
+    touch(g, [])
+    g.update(1 / 60)
+    _fans_seq.append(g.player.aim_fan_half)
+_worst = max((_fans_seq[i] - _fans_seq[i - 1]) for i in range(1, len(_fans_seq)))
+check(_worst <= 0.0005, f"连续开火扇形不扩大（最大回升 {_worst:.6f}）")
+check(_fans_seq[-1] < _fans_seq[0] * 0.5, f"连续开火期间仍持续收拢（{_fans_seq[0]:.3f}→{_fans_seq[-1]:.3f}）")
+
+# 不强制 aim/shoot 分离：HUD 里设成同坐标就保持同坐标
+g = new_game()
+g.config.hud_layout = {"aim": [777, 555], "shoot": [777, 555]}
+g._apply_layout_to(g.config.hud_layout)
+check(g.aim_button.base_x == 777 and g.touch_buttons["shoot"].base_x == 777,
+      "HUD 允许玩家把瞄准/射击放回同一位置")
 
 # 狙击瞄准拉远视野
 g.player.weapons = [Weapon(WeaponType.PLASMA_SNIPER)]

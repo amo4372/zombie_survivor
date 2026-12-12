@@ -326,11 +326,11 @@ class Player:
             w = self.get_current_weapon()
         except Exception:
             w = None
-        base = 0.06
+        _v0, _v1 = 0.28, 0.02
         settle_time = 1.1
         if w is not None:
             try:
-                base = max(0.0, float(getattr(w, "spread", 0.0) or 0.0))
+                _v0, _v1 = getattr(w, "aim_fan_profile", lambda: (0.28, 0.02))()
                 settle_time = float(getattr(w, "aim_settle_seconds", lambda: 1.1)())
             except Exception:
                 pass
@@ -338,10 +338,9 @@ class Player:
         if settle_time > 0:
             settle = max(0.0, min(1.0, self.aim_hold_time / settle_time))
         self.aim_settle = settle
-        # 视觉扇形略比实际弹道宽一点，让"收拢"看得见；
-        # spread=0 的精确武器也给一个最小可视扇形（只影响预览，不影响弹道）。
-        _v0 = max(0.20, base * 3.0)       # 刚按下：大扇形
-        _v1 = max(0.018, base * 1.15)     # 稳定后：窄扇形
+        # v2.12.1：扇形只跟"按住瞄准的收束进度"有关，不吃 heat、
+        # 不随开火跳动；连续射击不会让扇形变大。各枪型起手/收拢角见
+        # Weapon.aim_fan_profile()。
         self.aim_fan_half = _v0 + (_v1 - _v0) * settle
 
     def update(self, dt, move_x, move_y, mouse_angle, world=None, sprinting=False):

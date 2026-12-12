@@ -350,6 +350,11 @@ class PlayerRegistryMixin:
                 return
             if not hasattr(cam, "zoom"):
                 cam.zoom = 1.0
+            # v2.12.1：按住瞄准时压低镜头震动，避免预瞄扇形被每发后坐力带着抖
+            try:
+                cam.aim_shake_mult = 0.30 if getattr(player, "aiming", False) else 1.0
+            except Exception:
+                pass
             # 基准永远固定，防止上一局残留的 zoom 把 base 拉低
             cam._zoom_base = 1.0
             _base = 1.0

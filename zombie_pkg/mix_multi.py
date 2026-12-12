@@ -264,15 +264,7 @@ class MultiplayerMixin:
             _set2(c2["joystick"], "joystick")
             _set2(c2["aim"], "aim")
             _set2(c2["shoot"], "shoot")
-            # v2.12.0：P2 旧存档里 aim/shoot 同坐标，检测重叠后把瞄准摇杆
-            # 挪到射击键左上方
-            try:
-                if (abs(c2["aim"].base_x - c2["shoot"].base_x) < 80
-                        and abs(c2["aim"].base_y - c2["shoot"].base_y) < 80):
-                    c2["aim"].base_x = min(BASE_WIDTH - 40, c2["shoot"].base_x + 100)
-                    c2["aim"].base_y = BASE_HEIGHT - 250
-            except Exception:
-                pass
+            # v2.12.1：P2 布局同样不强制分离，完全以玩家 HUD 设置为准。
             _set2(c2["pause"], "pause")
             _set2(c2["sprint"], "sprint")
             _set2(c2["skill_selector"], "skill_selector")
