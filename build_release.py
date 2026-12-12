@@ -38,6 +38,7 @@ ESSENTIAL_FILES = [
     "gacha.py",         # v2.8.9 军械库补给 + 老虎机 + 出货演出（mix_shop 依赖）
     "weapon_pool.py",   # v2.8.9 武器奖池（gacha 依赖）
     "balance.py",      # v2.9.30：平衡上限表（player 依赖）
+    "story_data.py",   # v2.13.0：剧情资料库多视角叙事（config 依赖）
     "requirements.txt", "README.md",
 ]
 

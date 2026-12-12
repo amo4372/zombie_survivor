@@ -2316,7 +2316,9 @@ class UiMixin:
                 is_collected = frag["id"] in collected
                 color = WHITE if is_collected else DARK_GRAY
                 prefix = "v " if is_collected else "? "
-                text = prefix + (frag["title"] if is_collected else "未发现的资料")
+                _pov = frag.get("pov", "")
+                _label = f"【{_pov}】{frag['title']}" if _pov else frag["title"]
+                text = prefix + (_label if is_collected else "未发现的资料")
                 frag_text = self.game.font_small.render(text, True, color)
                 frag_rect = frag_text.get_rect(x=list_x + 20, y=y_offset)
                 frag_rect.width = list_width
@@ -2342,7 +2344,9 @@ class UiMixin:
                            (detail_x, int(130 * scale), detail_width, int(sh - 200 * scale)), 2)
 
             frag = self.game.story_archive_selected
-            frag_title = self.game.font.render(frag["title"], True, GOLD)
+            _pov = frag.get("pov", "")
+            _title = f"【{_pov}】{frag['title']}" if _pov else frag["title"]
+            frag_title = self.game.font.render(_title, True, GOLD)
             self.screen.blit(frag_title, (detail_x + 15, int(145 * scale)))
 
             # 内容自动换行
@@ -2402,8 +2406,6 @@ class UiMixin:
                 btn.color = CRIMSON
             elif self.game.codex_tab == "weapon" and i == 1:
                 btn.color = CYAN
-            elif self.game.codex_tab == "world" and i == 2:
-                btn.color = PURPLE
             else:
                 btn.color = DARK_GRAY
             if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
@@ -2417,16 +2419,11 @@ class UiMixin:
                     self.game.codex_category = "全部"
                     self.game.codex_scroll = 0
                     self.game.codex_selected = None
-                else:
-                    self.game.codex_tab = "world"
-                    self.game.codex_world_selected = "origin"
-                    self.game.codex_scroll = 0
             btn.draw(self.screen, self.game.font_large, scale)
         
-        # 世界观标签页
-        if self.game.codex_tab == "world":
-            self._draw_world_lore(mouse_pos, mouse_pressed)
-            return
+        # v2.13.0：图鉴不再提供“世界观”标签页，世界观只通过剧情资料库多视角呈现。
+        if self.game.codex_tab not in ("monster", "weapon"):
+            self.game.codex_tab = "monster"
 
         # 分类按钮
         categories = MONSTER_CATEGORIES if self.game.codex_tab == "monster" else WEAPON_CATEGORIES
@@ -2787,172 +2784,6 @@ class UiMixin:
             self.screen.blit(icon, (x + 2, y + 2))
         except Exception:
             self._paint_weapon_icon(entry_key, x, y, w, h)
-
-    def _draw_world_lore(self, mouse_pos, mouse_pressed):
-        """渲染世界观图鉴"""
-        from codex import WORLD_LORE
-        from ui import ScrollablePanel
-        
-        scale = self.game.scale
-        sw = self.game.scaled_width
-        sh = self.game.scaled_height
-        
-        # 左侧条目列表
-        list_x = int(20 * scale)
-        list_y = int(140 * scale)
-        list_w = int(200 * scale)
-        list_h = int(sh - 200 * scale)
-        
-        # 列表背景
-        pygame.draw.rect(self.screen, (30, 30, 45), (list_x, list_y, list_w, list_h))
-        pygame.draw.rect(self.screen, (100, 100, 140), (list_x, list_y, list_w, list_h), 2)
-        
-        # 世界观条目（支持滚动）
-        lore_items = list(WORLD_LORE.items())
-        item_height = int(40 * scale)
-        total_list_height = len(lore_items) * (item_height + 5) + 10
-        max_scroll = max(0, total_list_height - list_h + 10)
-        
-        # 初始化滚动位置
-        if not hasattr(self.game, 'codex_world_list_scroll'):
-            self.game.codex_world_list_scroll = 0
-        
-        # 列表区域的鼠标滚轮处理（通过全局滚轮事件间接处理，这里用拖动）
-        list_rect = pygame.Rect(list_x, list_y, list_w, list_h)
-        
-        # 触控/鼠标拖动列表滚动
-        if not hasattr(self.game, '_world_list_dragging'):
-            self.game._world_list_dragging = False
-            self.game._world_list_drag_start_y = 0
-            self.game._world_list_drag_start_scroll = 0
-        
-        if list_rect.collidepoint(mouse_pos):
-            if mouse_pressed[0]:
-                if not getattr(self.game, '_world_list_pressed', False):
-                    # 刚按下，记录起始位置，暂不判定为拖动
-                    self.game._world_list_pressed = True
-                    self.game._world_list_drag_start_y = mouse_pos[1]
-                    self.game._world_list_drag_start_scroll = self.game.codex_world_list_scroll
-                    self.game._world_list_dragging = False
-                else:
-                    dy = mouse_pos[1] - self.game._world_list_drag_start_y
-                    if abs(dy) > 5:  # 移动超过5像素才判定为拖动
-                        self.game._world_list_dragging = True
-                    if self.game._world_list_dragging:
-                        self.game.codex_world_list_scroll = max(0, min(max_scroll, self.game._world_list_drag_start_scroll - dy))
-            else:
-                self.game._world_list_pressed = False
-                self.game._world_list_dragging = False
-        else:
-            if not mouse_pressed[0]:
-                self.game._world_list_pressed = False
-                self.game._world_list_dragging = False
-
-        # 触控拖动列表滚动 + 点击选择（统一图鉴实现，修复触控需点好几下的问题）
-        for te in self.game.touch_events:
-            te_type = te.get("type", "")
-            te_pos = te.get("pos", (0, 0))
-            te_id = te.get("id", 0)
-            if te_type == "down" and list_rect.collidepoint(te_pos[0], te_pos[1]):
-                self.game._world_touch_dragging = True
-                self.game._world_touch_drag_start_y = te_pos[1]
-                self.game._world_touch_drag_start_scroll = self.game.codex_world_list_scroll
-                self.game._world_touch_id = te_id
-                self.game._world_touch_moved = False
-            elif te_type == "move" and getattr(self.game, '_world_touch_dragging', False) and te_id == getattr(self.game, '_world_touch_id', -1):
-                delta = te_pos[1] - self.game._world_touch_drag_start_y
-                if abs(delta) > 5:
-                    self.game._world_touch_moved = True
-                self.game.codex_world_list_scroll = max(0, min(max_scroll, self.game._world_touch_drag_start_scroll - delta))
-            elif te_type == "up" and te_id == getattr(self.game, '_world_touch_id', -1):
-                self.game._world_touch_dragging = False
-                # 非拖动的抬手 = 点击选择
-                if not getattr(self.game, '_world_touch_moved', False) and list_rect.collidepoint(te_pos[0], te_pos[1]):
-                    for _i, (_key, _data) in enumerate(lore_items):
-                        _item_y = list_y + 10 + _i * (item_height + 5) - self.game.codex_world_list_scroll
-                        _item_rect = pygame.Rect(list_x + 10, _item_y, list_w - 20, item_height)
-                        if _item_rect.collidepoint(te_pos[0], te_pos[1]):
-                            self.game.codex_world_selected = _key
-                            self.game.codex_scroll = 0
-                            if hasattr(self.game, '_world_scroll_panel') and self.game._world_scroll_panel:
-                                self.game._world_scroll_panel.scroll_y = 0
-                            break
-
-        # 绘制条目（使用裁剪区域）
-        clip_rect = pygame.Rect(list_x + 5, list_y + 5, list_w - 10, list_h - 10)
-        self.screen.set_clip(clip_rect)
-        
-        was_pressed = getattr(self.game, '_world_btn_was_pressed', False)
-        for i, (key, data) in enumerate(lore_items):
-            item_y = list_y + 10 + i * (item_height + 5) - self.game.codex_world_list_scroll
-            if item_y + item_height < list_y or item_y > list_y + list_h:
-                continue
-            is_selected = self.game.codex_world_selected == key
-            bg_color = PURPLE if is_selected else (50, 50, 70)
-            pygame.draw.rect(self.screen, bg_color, (list_x + 10, item_y, list_w - 20, item_height))
-            pygame.draw.rect(self.screen, WHITE, (list_x + 10, item_y, list_w - 20, item_height), 1)
-            
-            title_text = self.game.font_small.render(data["title"], True, WHITE)
-            self.screen.blit(title_text, (list_x + 20, item_y + 10))
-            
-            # 点击检测（按下沿触发，且不是拖动）
-            item_rect = pygame.Rect(list_x + 10, item_y, list_w - 20, item_height)
-            if mouse_pressed[0] and item_rect.collidepoint(mouse_pos) and not was_pressed and not self.game._world_list_dragging:
-                self.game.codex_world_selected = key
-                self.game.codex_scroll = 0
-                if hasattr(self.game, '_world_scroll_panel') and self.game._world_scroll_panel:
-                    self.game._world_scroll_panel.scroll_y = 0
-        self.game._world_btn_was_pressed = mouse_pressed[0]
-        
-        self.screen.set_clip(None)
-        
-        # 滚动条
-        if max_scroll > 0:
-            scrollbar_h = max(20, int(list_h * (list_h / total_list_height)))
-            scrollbar_y = list_y + int((self.game.codex_world_list_scroll / max_scroll) * (list_h - scrollbar_h))
-            pygame.draw.rect(self.screen, (150, 150, 180), (list_x + list_w - 8, scrollbar_y, 6, scrollbar_h), border_radius=3)
-        
-        # 右侧详情面板（使用 ScrollablePanel）
-        detail_x = list_x + list_w + int(20 * scale)
-        detail_y = list_y
-        detail_w = sw - detail_x - int(20 * scale)
-        detail_h = list_h
-        
-        selected_data = WORLD_LORE.get(self.game.codex_world_selected, {})
-        title = selected_data.get("title", "")
-        content_text = selected_data.get("content", "")
-        
-        # 创建或更新 ScrollablePanel
-        if not hasattr(self.game, '_world_scroll_panel') or self.game._world_scroll_panel is None:
-            self.game._world_scroll_panel = ScrollablePanel(
-                detail_x, detail_y, detail_w, detail_h,
-                title=title, font=self.game.font_small, title_font=self.game.font_large
-            )
-        
-        panel = self.game._world_scroll_panel
-        panel.x = detail_x
-        panel.y = detail_y
-        panel.width = detail_w
-        panel.height = detail_h
-        panel.title = title
-        panel.set_content(content_text)
-        
-        # 处理输入
-        panel.handle_mouse(mouse_pos, mouse_pressed)
-        if hasattr(self.game, 'touch_events'):
-            panel.handle_touch(self.game.touch_events)
-        
-        # 绘制
-        panel.draw(self.screen)
-        
-        # 返回按钮
-        back_btn = self.game.codex_back_btn
-        if back_btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
-            self.game.logger.info("图鉴返回菜单")
-            self.game.state = GameState.MENU
-            self.game.codex_scroll = 0
-            self.game.codex_selected = None
-        back_btn.draw(self.screen, self.game.font_large, scale)
 
     def _draw_settings(self):
         self.screen.fill(VOID_BLACK)
@@ -3447,7 +3278,7 @@ class UiMixin:
         _pvpm = bool(getattr(g.config, 'pvp_enabled', False))
         _nteams = max(2, min(4, int(getattr(g.config, 'pvp_teams', 2) or 2)))
         # 候选数据
-        _maps = ["校园", "街道", "市中心", "郊区", "核电站", "随机"]
+        _maps = ["岚川大学", "边境城区", "联合指挥区", "白垩走廊", "零号设施", "随机"]
         try:
             from config import MapType
             _map_vals = [MapType.SCHOOL, MapType.STREET, MapType.DOWNTOWN,
@@ -4444,6 +4275,50 @@ class UiMixin:
         # v2.5.6：结局文本重写——把王某（夜枭计划签字人/同为实验受害者）纳入抉择，
         # 并交代龙某、向某、王某三人的去向（剧情补完）
         endings = {
+            "broadcast_truth": {
+                "title": "开放结局 - 所有人都听见了半句话",
+                "text": [
+                    "你把赫尔维亚的疫苗订单、白垩计划的释放记录、归民的《九席宣言》打包播向所有联盟。",
+                    "信号在第三秒被切断。岚川说你叛国，赫尔维亚说你伪造，环陆同盟把整座城市划为“永久观察区”。",
+                    "但地下电台开始重复一句话：“第九席，同意。”",
+                    "三个月后，停火线两侧都出现了同样的涂鸦：一只睁开的眼睛。",
+                    "没有人知道零号井里发生了什么。也没有人再敢说，那只是一场病毒。"
+                ],
+                "color": CYAN
+            },
+            "hive_pact": {
+                "title": "开放结局 - 归民自治区",
+                "text": [
+                    "你把闸门打开，交出疫苗样本，换取归民停止推进。",
+                    "归民在废墟上建立第一个“自治区”，用人类的法律、死者的记忆和一种没人听懂的语言治理。",
+                    "岚川宣布你阵亡，赫尔维亚宣布你被绑架。三年后，边境多了一座不向任何国家纳税的城市。",
+                    "城门口写着：未归者，亦可入。",
+                    "只是没人知道，签字那晚，你在协议末尾多加了一行什么。"
+                ],
+                "color": GREEN
+            },
+            "purge_order": {
+                "title": "开放结局 - 净化之后",
+                "text": [
+                    "你上传净化指令。九席同时沉默，尸潮像断线的木偶倒下。",
+                    "但赫尔维亚的疫苗批次在同一分钟失效——他们自己的接种者开始“归巢”。",
+                    "铁砧公约以此为借口越过边境。环陆同盟保持沉默。",
+                    "你站在零号井的控制室里，听见广播里自己的声音：“为了党和人民。”",
+                    "你已经不记得这句话是谁教你的。"
+                ],
+                "color": RED
+            },
+            "silence": {
+                "title": "开放结局 - 静默档案",
+                "text": [
+                    "你销毁档案，关掉电台，从通风井爬回地面。",
+                    "没有人知道零号设施里有什么。岚川、赫尔维亚、环陆同盟各自发布胜利公报。",
+                    "半年后，一个孩子在废墟里捡到你的军牌，背面刻着一行不是你的字：第九席，保留席位。",
+                    "远处，尸群正在排队过马路。",
+                    "战争没有结束。它只是学会了低声说话。"
+                ],
+                "color": PURPLE
+            },
             "perfect": {
                 "title": "完美结局 - 三人重逢",
                 "text": [

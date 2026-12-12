@@ -475,7 +475,7 @@ class NetUiMixin:
                           color=(36, 96, 150) if _sel else NET_PANEL2, big=False):
                 g.net_cfg["mode"] = mkey
         self._ntext("地图", 40, _y + 350, (140, 152, 170))
-        _map_names = ["学校", "街道", "市中心", "郊区", "核电站"]
+        _map_names = ["岚川大学", "边境城区", "联合指挥区", "白垩走廊", "零号设施"]
         _mi = int(g.net_cfg.get("map", 0) or 0) % len(_map_names)
         for i, nm in enumerate(_map_names):
             _sel = (i == _mi)

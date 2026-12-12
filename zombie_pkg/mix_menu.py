@@ -319,9 +319,7 @@ class MenuMixin:
         self.codex_tab_buttons = [
             Button(120, 80, 120, 40, "怪物图鉴", color=CRIMSON),
             Button(260, 80, 120, 40, "武器图鉴", color=CYAN),
-            Button(400, 80, 120, 40, "世界观", color=PURPLE),
         ]
-        self.codex_world_selected = "origin"  # 当前选中的世界观条目
         # 难度选择按钮
         self.difficulty_select_buttons = [
             Button(cx, 200, 220, 55, "简单", color=GREEN),

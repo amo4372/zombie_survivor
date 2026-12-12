@@ -203,11 +203,9 @@ class StoryMixin:
             dialogues = STORY_INTRO_DIALOGUE[self.current_map]
         else:
             dialogues = [
-                {"speaker": "???", "text": "醒醒！快醒醒！"},
-                {"speaker": "你", "text": "...这里是...学校？发生什么事了？"},
-                {"speaker": "广播", "text": "紧急通知：学校出现不明病毒感染，所有人员立即撤离..."},
-                {"speaker": "你", "text": "龙某？向某？你们在哪？"},
-                {"speaker": "???", "text": "他们...他们已经...不，快逃！那些东西来了！"},
+                {"speaker": "无线电", "text": "前线呼叫增援，岚川北部防线已失去建制……"},
+                {"speaker": "你", "text": "这里是第7空降突击队。告诉我坐标。"},
+                {"speaker": "无线电", "text": "坐标失效。重复，坐标失效。那些东西……它们在排队。"},
             ]
         def on_complete():
             self.state = GameState.PLAYING
@@ -314,8 +312,9 @@ class StoryMixin:
         ))
         self.assets.play_sound("pickup")
         # 显示剧情内容对话
+        _pov = item.get("pov", "")
         dialogues = [
-            {"speaker": "资料", "text": f"【{item['title']}】"},
+            {"speaker": "资料", "text": f"【{_pov}】{item['title']}" if _pov else f"【{item['title']}】"},
             {"speaker": "资料", "text": item["content"]},
         ]
         def on_close():
@@ -383,7 +382,7 @@ class StoryMixin:
             MapType.STREET: "街上的便利店还有吃的，但晚上会有大群游荡。",
             MapType.DOWNTOWN: "市中心那帮当兵的，听说撤走前炸了桥。",
             MapType.SUBURB: "郊外那些大个子的变异体，别跟它们硬碰硬。",
-            MapType.NUCLEAR_PLANT: "核电站方向一直有奇怪的绿光...别靠近那里。",
+            MapType.NUCLEAR_PLANT: "零号设施方向一直有奇怪的绿光……别靠近那里。",
         }
         tip = map_lines.get(self.current_map, "这世道，活着就是胜利。")
         dialogues = [
@@ -561,85 +560,84 @@ class StoryMixin:
             self.subtitle_timer = 0.0
 
     def _boss_dialogue_lines(self, boss_type):
-        # v2.0.19 六位 BOSS 专属台词（含交互式选项问答）
+        """v2.13.0 多视角 Boss 台词：每个 Boss 代表一方叙事，而不是单一“怪物”。"""
         _d = {
             EnemyType.BOSS_LONG: [
-                {"speaker": "龙某", "text": "吼...吼...是你吗...朋友..."},
-                {"speaker": "你", "text": "龙某！你还认得我？"},
-                {"speaker": "龙某", "text": "脑子里...全是血腥的命令...我快压不住了..."},
-                {"speaker": "你", "text": "撑住！我会想办法的！"},
-                {"speaker": "龙某", "text": "来不及了...趁我还清醒...你选吧...",
+                {"speaker": "龙某", "text": "林昭……你还是来了。"},
+                {"speaker": "你", "text": "龙某。向某说你自愿走进翻译机。"},
+                {"speaker": "龙某", "text": "维生系统修不好。我只能把自己接进去。"},
+                {"speaker": "你", "text": "我现在带你回家。"},
+                {"speaker": "龙某", "text": "家？你先听完九席的话。他们不是你以为的那种东西。",
                  "choices": [
-                     {"text": "我会救你", "effect": None},
-                     {"text": "对不起，只能送你走", "effect": None},
-                     {"text": "动手吧", "effect": None},
+                     {"text": "我只信我看到的", "effect": None},
+                     {"text": "那就让我听完", "effect": None},
                  ]},
-                {"speaker": "龙某", "text": "好...无论哪条路...你都是我最好的兄弟..."},
+                {"speaker": "龙某", "text": "好。无论你选哪边，别让学校再变成战场。"},
             ],
             EnemyType.BOSS_XIANG: [
-                {"speaker": "向某", "text": "呃啊啊啊！别过来！"},
-                {"speaker": "你", "text": "向某！是我！快醒醒！"},
-                {"speaker": "向某", "text": "我...我咬伤了好多人...我罪该万死..."},
-                {"speaker": "你", "text": "那不是你，是病毒！"},
-                {"speaker": "向某", "text": "答应我...如果救不了我...就亲手结束这一切...",
+                {"speaker": "向某", "text": "把枪放下。这里是议会，不是战场。"},
+                {"speaker": "你", "text": "你身后是尸群。"},
+                {"speaker": "向某", "text": "他们听得懂‘停火’，也听得懂‘最后通牒’。你想说哪个？"},
+                {"speaker": "你", "text": "向某，你还记得宿舍楼吗？"},
+                {"speaker": "向某", "text": "记得。所以我才会站在这里，替他们说话。",
                  "choices": [
-                     {"text": "我发誓一定会救你", "effect": None},
-                     {"text": "我会亲手送你安息", "effect": None},
+                     {"text": "我听听你们的条件", "effect": None},
+                     {"text": "我只带你们一个人出去", "effect": None},
                  ]},
-                {"speaker": "向某", "text": "谢谢你...能遇见你，是我这辈子最幸运的事..."},
+                {"speaker": "向某", "text": "那就先活着走出这一层。第九席不杀谈判的人。"},
             ],
             EnemyType.BOSS_MUTANT: [
-                {"speaker": "突变体", "text": "呲——！实验体X-27，识别到入侵者！"},
-                {"speaker": "你", "text": "核电站的实验室造物……你还有人性吗？"},
-                {"speaker": "突变体", "text": "人性？我的记忆里只剩冰冷的培养槽和电击..."},
-                {"speaker": "你", "text": "我会结束你的痛苦。"},
-                {"speaker": "突变体", "text": "终于...有人愿意给我一个结局了...",
+                {"speaker": "白垩-7", "text": "识别到岚川军装。你不是来杀我的。"},
+                {"speaker": "你", "text": "为什么？"},
+                {"speaker": "白垩-7", "text": "因为你还带着录音机。你想确认我还会不会说话。"},
+                {"speaker": "你", "text": "你会。"},
+                {"speaker": "白垩-7", "text": "那就别把我算进净化名单。我也会排队，也会疼。",
                  "choices": [
-                     {"text": "我会让你解脱", "effect": None},
-                     {"text": "告诉我实验室的秘密", "effect": None},
+                     {"text": "跟我走", "effect": None},
+                     {"text": "告诉我零号井的入口", "effect": None},
                  ]},
-                {"speaker": "突变体", "text": "秘密...都在地下三层...代号「原点」...快逃吧..."},
+                {"speaker": "白垩-7", "text": "入口在冷却井下面。别走电梯，电梯会数人数。"},
             ],
             EnemyType.BOSS_QUEEN: [
-                {"speaker": "尸后", "text": "臣民们…这就是闯入我领地的人类？"},
-                {"speaker": "你", "text": "你就是尸群的源头？"},
-                {"speaker": "尸后", "text": "我是新世界的母亲，而你，是旧世界的残渣。"},
-                {"speaker": "你", "text": "我的朋友们也在你的尸群里！"},
-                {"speaker": "尸后", "text": "他们现在是完美的子民。你也想加入吗？",
+                {"speaker": "第一执政", "text": "九席不选王。我们轮流借这具身体说话。"},
+                {"speaker": "你", "text": "你们到底是什么？"},
+                {"speaker": "第一执政", "text": "你们留下的后果。会排队，会投票，会埋人的后果。"},
+                {"speaker": "你", "text": "赫尔维亚说你们是武器。"},
+                {"speaker": "第一执政", "text": "他们给我们编号。我们给自己起了名字。你带的是疫苗，还是炸弹？",
                  "choices": [
-                     {"text": "我宁愿战死", "effect": None},
-                     {"text": "让我带走我的朋友", "effect": None},
+                     {"text": "我带的是停火", "effect": None},
+                     {"text": "我带的是最后通牒", "effect": None},
                  ]},
-                {"speaker": "尸后", "text": "那就用你的血，为我的王冠献祭吧。"},
+                {"speaker": "第一执政", "text": "那就让第九层记住你的选择。"},
             ],
             EnemyType.BOSS_TITAN: [
-                {"speaker": "泰坦", "text": "轰——！蝼蚁，为何挡我之路？"},
-                {"speaker": "你", "text": "你要去哪？城市已经被你毁了一半！"},
-                {"speaker": "泰坦", "text": "大地在颤抖……只有力量，才是唯一的真理。"},
-                {"speaker": "你", "text": "力量不该用来践踏生命！"},
-                {"speaker": "泰坦", "text": "那就用你的命，证明你的道理！",
+                {"speaker": "铁砧壁垒", "text": "编号T-04。赫尔维亚说我是防御工事。"},
+                {"speaker": "你", "text": "防御工事不会走路。"},
+                {"speaker": "铁砧壁垒", "text": "所以他们给我装了腿。还装了扩音器。"},
+                {"speaker": "你", "text": "你替谁守这门？"},
+                {"speaker": "铁砧壁垒", "text": "替一个从没来过的家。",
                  "choices": [
-                     {"text": "来吧，我不怕你", "effect": None},
-                     {"text": "我会召集所有人对抗你", "effect": None},
+                     {"text": "你可以不用守了", "effect": None},
+                     {"text": "那我就拆了这门", "effect": None},
                  ]},
-                {"speaker": "泰坦", "text": "呵呵……你的勇气，值得我认真碾碎。"},
+                {"speaker": "铁砧壁垒", "text": "拆吧。记得把编号一起拆掉。"},
             ],
             EnemyType.BOSS_WANG: [
-                {"speaker": "王某", "text": "呵…幸存者？还是来送死的？"},
-                {"speaker": "你", "text": "你手里的……是死神镰刀？"},
-                {"speaker": "王某", "text": "识货。可惜它只收割灵魂，从不讲价。"},
-                {"speaker": "你", "text": "你到底是谁？为什么有这种东西？"},
-                {"speaker": "王某", "text": "一个厌倦了当人类的前研究员。你——",
+                {"speaker": "王某", "text": "你比我预计的早到七分钟。"},
+                {"speaker": "你", "text": "我的晋升令、空降坐标、S-7，都是你安排的。"},
+                {"speaker": "王某", "text": "是。因为名单上第四个人是你。"},
+                {"speaker": "你", "text": "为什么是我？"},
+                {"speaker": "王某", "text": "因为只有你能活着听完九席的话。现在，证明你还是你。",
                  "choices": [
-                     {"text": "我会夺走你的镰刀", "effect": None},
-                     {"text": "为什么背叛人类？", "effect": None},
+                     {"text": "让开", "effect": None},
+                     {"text": "你先告诉我真相", "effect": None},
                  ]},
-                {"speaker": "王某", "text": "背叛？我只是看见了世界的终局。来，让你亲眼见证吧。"},
+                {"speaker": "王某", "text": "真相在门后。门后没有敌人，只有一份你愿不愿意签的协议。"},
             ],
         }
         dialogues = _d.get(boss_type, [
-            {"speaker": "？？？", "text": "呃啊啊啊！"},
-            {"speaker": "你", "text": "坚持住！我会找到办法的！"},
+            {"speaker": "？？？", "text": "这不是你该来的地方。"},
+            {"speaker": "你", "text": "我只想知道，谁在说谎。"},
         ])
         # v2.7.1：带 choices 的那句改为「台词 + 选项提示」，不再阻塞等待玩家选择
         _flat = []
@@ -653,45 +651,31 @@ class StoryMixin:
         return _flat
 
     def _final_dialogue(self):
-        """v2.5.6 故事结局抉择：疫苗到底救谁？
+        """v2.13.0 结局抉择：面对归民九席，玩家只有一次对外信号。
 
-        剧情修正：龙某、向某是主角的同伴；王某（校长/前研究员）是「夜枭计划」的
-        签字人，但他同样是实验的受害者——三人此刻都等着主角的决定。
-        旧版本只让玩家在「救两人 / 只救一人 / 都不救」里选，王某从未被纳入抉择，
-        属于剧情漏洞；本版把王某一并纳入，并让结局文本交代三人的去向。
+        四条路都留了后续钩子，没有“全救/全灭”的完美答案：
+        - broadcast_truth：把真相播给所有联盟，信号被截断，只留下半句话；
+        - hive_pact：以岚川军官身份与归民签署停火，承认自治区；
+        - purge_order：执行净化，连赫尔维亚的接种者一起陪葬；
+        - silence：销毁档案、关闭零号井，让所有人自己去猜。
         """
-        choices = []
-        if self.has_vaccine:
-            choices = [
-                {"text": "三个人都救（用我的血扩增疫苗）", "effect": "save_all"},
-                {"text": "救龙某和向某（两个朋友）", "effect": "save_friends"},
-                {"text": "只救龙某", "effect": "save_long"},
-                {"text": "只救向某", "effect": "save_xiang"},
-                {"text": "救王某（他是实验的受害者）", "effect": "save_wang"},
-                {"text": "谁都不救（把疫苗带出学校）", "effect": "save_none"},
-            ]
-        else:
-            choices = [
-                {"text": "杀死三人", "effect": "kill_both"},
-                {"text": "放他们走", "effect": "let_go"},
-            ]
+        choices = [
+            {"text": "向所有联盟广播真相", "effect": "broadcast_truth"},
+            {"text": "以岚川军官身份签署停火", "effect": "hive_pact"},
+            {"text": "执行净化指令", "effect": "purge_order"},
+            {"text": "销毁档案，关闭零号井", "effect": "silence"},
+        ]
 
         dialogues = [
-            {"speaker": "龙某", "text": "终于...我们面对面了..."},
-            {"speaker": "向某", "text": "你变强了...但我们已经无法回头了..."},
-            {"speaker": "龙某", "text": "杀了我们吧...这是我们最后的请求..."},
-            {"speaker": "向某", "text": "或者...如果你能找到疫苗..."},
-            {"speaker": "王某", "text": "（培养舱里，锁链还缠在他手腕上）...夜枭计划是我签的字。"},
-            {"speaker": "王某", "text": "但被关进舱里的人，不只有我。"},
-            {"speaker": "龙某", "text": "疫苗只有一剂......救不了三个人。"},
-            {"speaker": "向某", "text": "别管我们了，活下去比什么都重要。"},
-            {"speaker": "你", "text": "...", "choices": choices},
+            {"speaker": "第一执政", "text": "门开了。岚川的士兵，你带来的不是疫苗，是一份还没签字的条约。"},
+            {"speaker": "向某", "text": "九席已经表决：停火，承认，交出样本。但我们需要一个人类签字。"},
+            {"speaker": "龙某", "text": "净化指令也在你手上。按下去，我们全死；赫尔维亚的接种者，也会一起死。"},
+            {"speaker": "王某", "text": "播出去，谈下来，或者把门关上。三条路都不会干净。"},
+            {"speaker": "你", "text": "我只有一次信号。", "choices": choices},
         ]
 
         def on_complete():
-            # v2.5.6：结局记录（此时 session 可能已被结算并置空 → 直接写 records）
-            self._record_ending(self.ending_type or "kill_both")
-            # 播放结局音乐
+            self._record_ending(self.ending_type or "silence")
             self.assets.play_music("ending")
             self.state = GameState.ENDING
 
@@ -726,7 +710,18 @@ class StoryMixin:
                         if _it and not _it.get("unlocked", False):
                             _it["unlocked"] = True
                             _it["date"] = _now
-                    if _ends and all(v > 0 for v in _ends.values()):
+                    _new_ach = {
+                        "broadcast_truth": "truth_ending",
+                        "hive_pact": "hive_pact_ending",
+                        "purge_order": "purge_ending",
+                        "silence": "silence_ending",
+                    }.get(ending_type)
+                    if _new_ach:
+                        _it3 = _ach.get(_new_ach)
+                        if _it3 and not _it3.get("unlocked", False):
+                            _it3["unlocked"] = True
+                            _it3["date"] = _now
+                    if all(_ends.get(k, 0) > 0 for k in ("broadcast_truth", "hive_pact", "purge_order", "silence")):
                         _it2 = _ach.get("all_endings")
                         if _it2 and not _it2.get("unlocked", False):
                             _it2["unlocked"] = True
@@ -778,10 +773,15 @@ class StoryMixin:
         # 旧式结局字符串（兼容）
         if isinstance(effect, str):
             ending_map = {
-                # v2.5.6：新增"三人全救"与"只救王某"，并修正"救两个朋友"的表述
-                "save_all": "perfect",        # 三人全救（扩增疫苗）→ 完美结局
-                "save_both": "perfect",        # 旧键（兼容旧存档/旧对话）
-                "save_friends": "save_friends",  # 救龙某+向某
+                # v2.13.0：新主线四结局
+                "broadcast_truth": "broadcast_truth",
+                "hive_pact": "hive_pact",
+                "purge_order": "purge_order",
+                "silence": "silence",
+                # 旧键保留，兼容旧存档与历史测试
+                "save_all": "perfect",
+                "save_both": "perfect",
+                "save_friends": "save_friends",
                 "save_long": "save_long",
                 "save_xiang": "save_xiang",
                 "save_wang": "save_wang",

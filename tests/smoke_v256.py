@@ -134,10 +134,9 @@ from entities import Player as _P
 g.player2 = _P(150, 0)
 g.pvp_scan_active = 0
 g.pvp_scan_cd = 0
-check(g._trigger_pvp_scan(auto=False), "手动触发扫描脉冲")
-check(g.pvp_scan_active > 0, "扫描窗口开启")
-g.pvp_scan_active = 0
-check(not g._trigger_pvp_scan(auto=False), "冷却期内无法再次扫描")
+# v2.13.0：旧自动脉冲扫描已废弃，由「战术扫描」主动技能取代
+check(g._trigger_pvp_scan(auto=False) is False, "旧脉冲扫描已废弃（返回 False）")
+check(hasattr(g.player, "skill_tree"), "战术扫描走技能树，不再走脉冲接口")
 g.player2 = None
 g.config.pvp_enabled = False
 
@@ -169,17 +168,17 @@ _g = 0
 while g.dialogue.active and _g < 20:
     g.dialogue.advance()
     _g += 1
-check(len(g.dialogue.choices) >= 5, f"结局选项 {len(g.dialogue.choices)} 个")
+check(len(g.dialogue.choices) == 4, f"结局选项 {len(g.dialogue.choices)} 个")
 _lay = g.dialogue.get_choice_layout(g.font, g.scaled_width, g.scaled_height)
 check(len(_lay) == len(g.dialogue.choices), "每个选项都有布局矩形")
 check(all(r.right <= g.scaled_width and r.bottom <= g.scaled_height
           for _i, r, _t in _lay), "选项全部落在屏幕内（不溢出）")
-g._apply_choice_effect("save_all")
-check(g.ending_type == "perfect", "三人全救 → perfect")
-g._apply_choice_effect("save_wang")
-check(g.ending_type == "save_wang", "救王某 → save_wang")
-g._apply_choice_effect("save_friends")
-check(g.ending_type == "save_friends", "救两个朋友 → save_friends")
+for _eff, _want in (("broadcast_truth", "broadcast_truth"),
+                    ("hive_pact", "hive_pact"),
+                    ("purge_order", "purge_order"),
+                    ("silence", "silence")):
+    g._apply_choice_effect(_eff)
+    check(g.ending_type == _want, f"{_eff} → {_want}")
 
 print("[7] 多人故事模式 HUD（双方倒计时 + 尸潮进度条）")
 g.config.game_mode = GameMode.STORY

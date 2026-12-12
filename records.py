@@ -141,11 +141,17 @@ class GameRecords:
             },
             # === 结局统计 ===
             "endings": {
+                # v2.13.0 新主线四结局
+                "broadcast_truth": 0,
+                "hive_pact": 0,
+                "purge_order": 0,
+                "silence": 0,
+                # 旧版结局键保留，兼容旧存档
                 "perfect": 0,
-                "save_friends": 0,   # v2.5.6：救龙某+向某
+                "save_friends": 0,
                 "save_long": 0,
                 "save_xiang": 0,
-                "save_wang": 0,      # v2.5.6：救王某
+                "save_wang": 0,
                 "tragic": 0,
                 "kill_both": 0,
                 "let_go": 0,
@@ -200,7 +206,7 @@ class GameRecords:
                 "apostle_hunter": {"unlocked": False, "desc": "单局击杀4位伪神使徒", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 1.0,
                     "detail": '单局击杀4位伪神使徒。每一次处决读条都是一次考试，逃出去，然后回头把它打碎。'},
                 "map_complete": {"unlocked": False, "desc": "通关全部故事地图", "date": None, "group":"剧情", "hidden":False, "coef_threshold": 0,
-                    "detail": '通关全部故事地图。从学校到核电站，五张大地图、五段故事，等你一路走完。'},
+                    "detail": '通关全部故事地图。从岚川大学到零号设施，五张大地图、五种视角，等你一路走完。'},
                 "coin_rich": {"unlocked": False, "desc": "累计获得1000金币", "date": None, "group":"财富", "hidden":False, "coef_threshold": 0,
                     "detail": '累计获得1000金币。金币来自击杀、宝箱与挑战结算，是解锁武器与角色的硬通货。'},
                 "combo_master": {"unlocked": False, "desc": "解锁3个组合技", "date": None, "group":"技能", "hidden":False, "coef_threshold": 0,
@@ -252,8 +258,16 @@ class GameRecords:
                 # 结局挑战
                 "millionaire": {"unlocked": False, "desc": "单局得分超过100万", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 0,
                     "detail": '单局得分超过100万。连杀、精英怪与Boss击杀是高分来源，保持节奏冲向百万大关。'},
-                "perfect_ending": {"unlocked": False, "desc": "达成完美结局", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 2.0,
-                    "detail": '达成完美结局。剧情中的每个选择都可能改变结局走向，试着找出最优路线。'},
+                "truth_ending": {"unlocked": False, "desc": "达成「所有人都听见了半句话」", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 0.0,
+                    "detail": '向所有联盟广播真相。信号只持续了三秒，但足够让一些人开始追问。'},
+                "hive_pact_ending": {"unlocked": False, "desc": "达成「归民自治区」", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 0.0,
+                    "detail": '以岚川军官身份与归民签署停火。你被宣布阵亡，但边境多了一座不向任何国家纳税的城市。'},
+                "purge_ending": {"unlocked": False, "desc": "达成「净化之后」", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 0.0,
+                    "detail": '执行净化指令。九席沉默，赫尔维亚的接种者也一起倒下，战争换了一个名字继续。'},
+                "silence_ending": {"unlocked": False, "desc": "达成「静默档案」", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 0.0,
+                    "detail": '销毁档案，关闭零号井。没有人知道地下有什么，但有人替你保留了第九席。'},
+                "perfect_ending": {"unlocked": False, "desc": "达成旧版完美结局", "date": None, "group":"结局挑战", "hidden":True, "coef_threshold": 2.0,
+                    "detail": '旧版故事线的完美结局，保留给经历过旧剧情的玩家。'},
                 "all_endings": {"unlocked": False, "desc": "达成所有结局", "date": None, "group":"结局挑战", "hidden":False, "coef_threshold": 2.5,
                     "detail": '达成所有结局。故事模式的多分支选择通向不同结局，集齐它们等于读完整个故事。'},
                 # === Buff/新机制相关成就 ===
@@ -305,7 +319,7 @@ class GameRecords:
                 "hell_no_damage": {"unlocked": False, "desc": "地狱难度单局不受伤通关", "date": None, "group":"极限挑战", "hidden":False, "coef_threshold": 3.0,
                                    "detail": "在地狱难度下完成一次不受伤通关。这是极限中的极限，需要完美的走位、格挡时机和对敌人攻击模式的深刻理解。"},
                 "hell_boss_all": {"unlocked": False, "desc": "地狱难度击败全部6种Boss", "date": None, "group":"极限挑战", "hidden":False, "coef_threshold": 3.5,
-                                  "detail": "在地狱难度下击败龙哥、向雨晨、变异体、尸潮女王、泰坦和王某。每一位Boss都是地狱级别的考验，集齐它们证明你是真正的末日王者。"},
+                                  "detail": "在地狱难度下击败龙某、向某、白垩-7、第一执政、铁砧壁垒 T-04 和王某。每一位Boss都是地狱级别的考验，集齐它们证明你是真正的末日王者。"},
                 "hell_speed_clear": {"unlocked": False, "desc": "地狱难度10分钟内通关", "date": None, "group":"极限挑战", "hidden":False, "coef_threshold": 3.0,
                                    "detail": "在地狱难度下10分钟内通关任意地图。极速清场需要极高的输出效率和完美的资源管理，是速度与实力的双重证明。"},
                 "hell_1v5": {"unlocked": False, "desc": "地狱难度单局击败5个Boss", "date": None, "group":"极限挑战", "hidden":False, "coef_threshold": 3.0,
@@ -386,6 +400,11 @@ class GameRecords:
             if top_key not in self.data:
                 self.data[top_key] = default_val
 
+        # v2.13.0：旧存档的 endings 是旧键集合，必须把新四结局键补进去
+        if isinstance(self.data.get("endings"), dict):
+            for _ek, _ev in defaults["endings"].items():
+                self.data["endings"].setdefault(_ek, _ev)
+
         # 成就单独兼容：旧存档已有成就key，只补group/hidden，不覆盖unlocked/date
         ach_defaults = defaults["achievements"]
         if "achievements" not in self.data:
@@ -448,7 +467,8 @@ class GameRecords:
                 "survivor": 300, "veteran": 900, "legend": 1800,
                 "horde_survivor_5": 5, "horde_survivor_20": 20,
                 "shield_master": 100, "grapple_master": 50, "berserker": 10,
-                "millionaire": 1000000, "perfect_ending": 1, "all_endings": 8,
+                "millionaire": 1000000, "perfect_ending": 1, "all_endings": 4,
+                "truth_ending": 1, "hive_pact_ending": 1, "purge_ending": 1, "silence_ending": 1,
                 "untouchable": 1, "iron_will": 480, "speedrunner": 1,
                 "skill_master": 20, "weapon_collector": 13, "full_armory": 13,
                 "no_skill_challenge": 1, "secret_zombie": 1,
@@ -495,7 +515,11 @@ class GameRecords:
             # 结局挑战
             "millionaire": (d.get("best_score", 0), 1000000),
             "perfect_ending": (_end.get("perfect", 0), 1),
-            "all_endings": (sum(1 for v in _end.values() if v > 0), 8),
+            "truth_ending": (_end.get("broadcast_truth", 0), 1),
+            "hive_pact_ending": (_end.get("hive_pact", 0), 1),
+            "purge_ending": (_end.get("purge_order", 0), 1),
+            "silence_ending": (_end.get("silence", 0), 1),
+            "all_endings": (sum(1 for k in ("broadcast_truth", "hive_pact", "purge_order", "silence") if _end.get(k, 0) > 0), 4),
             # 争分夺秒（v2.2.0）
             "race_first_win": (self.data.get("race_wins", 0), 1),
             "race_5_wins": (self.data.get("race_wins", 0), 5),
@@ -737,8 +761,16 @@ class GameRecords:
         ending = d.get("ending")
         if ending == "perfect":
             unlock("perfect_ending")
+        _end_ach = {
+            "broadcast_truth": "truth_ending",
+            "hive_pact": "hive_pact_ending",
+            "purge_order": "purge_ending",
+            "silence": "silence_ending",
+        }
+        if ending in _end_ach:
+            unlock(_end_ach[ending])
         _end = self.data.get("endings", {}) or {}
-        if all(_end.get(e, 0) > 0 for e in _end):
+        if all(_end.get(k, 0) > 0 for k in ("broadcast_truth", "hive_pact", "purge_order", "silence")):
             unlock("all_endings")
         # 其他旧成就
         if self.data.get("total_shield_blocks", 0) >= 100:
