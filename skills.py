@@ -385,6 +385,30 @@ class SkillTree:
                   lore="把「魔法抗性」推到极限后，护甲表面会析出一层会思考的镜面。"
                        "它不懂防御，只懂把疼痛原样寄回去 —— 寄不回去的东西（比如轨道炮），"
                        "就顺着来路弹回去。"),
+            # v2.14.0：磐石壁垒（固定弧形屏障）
+            Skill(SkillType.BULWARK, "磐石壁垒", "在面前展开一道固定弧形壁垒：独立耐久，阻挡敌人与敌方投射物，友军与友方子弹可自由穿过",
+                  5, icon_color=(196, 174, 126), requires=[(SkillType.ARMOR_UP, 1)],
+                  is_active=True, weight=1.8,
+                  base_radius=110, radius_per_level=8,
+                  max_level_bonus="不动如山：壁垒破碎时向正面释放一次震荡，短暂击退敌人",
+                  level_descriptions={1: "壁垒·立：弧长 130°，耐久 420，持续 12 秒",
+                                      2: "壁垒·固：耐久 560，持续 14 秒",
+                                      3: "壁垒·城：弧长 150°，耐久 720，持续 16 秒",
+                                      4: "壁垒·山：耐久 900，持续 18 秒，敌人撞击壁垒时受到反震",
+                                      5: "壁垒·天堑：弧长 170°，耐久 1120，持续 20 秒，破碎时释放正面震荡"},
+                  lore="岚川工兵把边境哨所的折叠装甲板改成了单兵可部署的弧形掩体。它不挡自己人，只挡那些已经不再认得门牌的东西。"),
+            # v2.14.0：火炮支援（远方弧线炮弹，无落点预警圈）
+            Skill(SkillType.ARTILLERY, "远火支援", "呼叫后方火炮群：多枚炮弹沿弧线从远方飞来，随机覆盖目标区域；不显示落点预警圈",
+                  5, icon_color=(255, 166, 92), requires=[(SkillType.AIRSTRIKE, 1)],
+                  is_active=True, weight=1.6,
+                  base_damage=520, damage_per_level=240, base_radius=180, radius_per_level=30,
+                  max_level_bonus="火力覆盖：炮弹数量 +2，末发为重型榴弹",
+                  level_descriptions={1: "试射：4 发炮弹，单发 520 伤害，覆盖半径 180",
+                                      2: "效力射：5 发，单发 760，半径 210",
+                                      3: "压制射击：6 发，单发 1000，半径 240，落点更密集",
+                                      4: "弹幕覆盖：7 发，单发 1240，半径 270",
+                                      5: "天崩：8 发，单发 1480，半径 300，末发重型榴弹"},
+                  lore="岚川的炮兵团在通讯中断后仍然守着最后一条射击诸元。只要前沿还有人报坐标，远方的炮口就会替他们说话。"),
             # v2.7.0：盾牌肘击技能已从技能池移除（肘击改为防爆套装自带机制，Q/射击键触发）
             Skill(SkillType.GRAPPLE_PULL, "钩爪牵引", "发射钩爪抓取敌人/道具/地形，独立技能无需防爆套装", 5, icon_color=GREEN,
                   requires=[], is_active=True, weight=2.0,
@@ -455,8 +479,10 @@ class SkillTree:
                                       4: "幻影风暴：10 个分身，每个 420 伤害，落地再爆一次 35% 伤害",
                                       5: "千影护体：14 个分身，每个 600 伤害，命中回血 2%/个 + 1.5 秒 30% 减伤"}),
             Skill(SkillType.KILL_CD_SLASH, "死亡咏唱", "每击杀一个敌人：全部技能冷却大幅缩短 + 回复生命 + 叠加攻速（最多 10 层）", 3,
-                  icon_color=PURPLE, is_active=False, weight=1.8,
-                  requires=[(SkillType.BERSERK, 1), (SkillType.COOLDOWN_REDUCTION, 1)],
+                  icon_color=PURPLE, is_active=False, weight=3.2,
+                  # v2.14.0：旧前置 BERSERK→OVERLOAD→… 链路太深，实战几乎刷不到；
+                  # 改为无前置，作为纯被动直接在卡池出现。
+                  requires=[],
                   level_descriptions={1: "收割咏唱：击杀 -3% 全部冷却，回 2% 生命",
                                       2: "死亡颂歌：击杀 -5% 全部冷却，回 3% 生命，叠加 4% 攻速",
                                       3: "轮回终曲：击杀 -7% 全部冷却，回 5% 生命，每层 6% 攻速（最多 10 层）"}),
@@ -468,13 +494,15 @@ class SkillTree:
                                       2: "金色大运：血量+67%、撞击伤害+57%、移速提升、车身更大",
                                       3: "银色大运：血量+144%、撞击伤害+129%、移速更快、车身最大"},
                   max_level_bonus="王牌载具：召唤物属性全面提升（红→金→银）"),
-            Skill(SkillType.MEDIC_POD, "医疗舱", "部署持续回血区域", 5, icon_color=GREEN,
-                  requires=[(SkillType.REGENERATION, 1)], is_active=True, weight=1.5,
-                  base_damage=0, damage_per_level=0, base_radius=80, radius_per_level=20,
-                  max_level_bonus="生命之泉：回血速度翻倍+范围+50%+清除debuff",
-                  level_descriptions={1: "医疗站：范围80，每秒回5血，持续8秒", 2: "强化医疗站：范围100，每秒回8血，持续10秒",
-                                      3: "急救站：范围120，每秒回12血，持续12秒，回复护甲", 4: "生命之泉：范围150，每秒回18血，持续15秒，清除debuff",
-                                      5: "伊甸园：范围200，每秒回25血，持续20秒，清除debuff+复活一次（濒死时回满）"}),
+            Skill(SkillType.MEDIC_POD, "战地生命舱", "部署持续治疗力场：按最大生命百分比回血、范围减伤、清创；满级可保命一次", 5, icon_color=GREEN,
+                  requires=[(SkillType.REGENERATION, 1)], is_active=True, weight=2.0,
+                  base_damage=0, damage_per_level=0, base_radius=100, radius_per_level=26,
+                  max_level_bonus="生命之泉：范围内减伤 30%，首次濒死自动拉回 45% 生命",
+                  level_descriptions={1: "野战医疗舱：范围 100，每秒回复 3% 最大生命，持续 10 秒",
+                                      2: "强化生命舱：范围 126，每秒回复 4% 最大生命，持续 12 秒，部署时清除流血/中毒",
+                                      3: "急救矩阵：范围 152，每秒回复 5% 最大生命，持续 14 秒，范围内减伤 18%",
+                                      4: "生命之泉：范围 178，每秒回复 6% 最大生命，持续 16 秒，范围减伤 24%，部署时清创",
+                                      5: "伊甸园：范围 204，每秒回复 7% 最大生命，持续 18 秒，范围减伤 30%，首次濒死自动拉回 45% 生命"}),
             # v2.7.0：冲击波技能已从技能池移除（由无畏冲锋取代）
             # === Buff相关技能 ===
             Skill(SkillType.FLAME_ENCHANT, "火焰附魔", "攻击有20%几率使敌人燃烧", 5, icon_color=ORANGE,
@@ -609,10 +637,10 @@ class SkillTree:
     SKILL_CATEGORIES = {
         "生存": {"HEALTH_UP", "ARMOR_UP", "REGENERATION", "STEEL_WILL", "FORTRESS",
                  "MEDIC_POD", "PURIFY", "RIOT_GEAR", "VAMPIRE_AURA",
-                 "ENERGY_MIRROR", "NIRVANA_ECHO"},
+                 "ENERGY_MIRROR", "NIRVANA_ECHO", "BULWARK"},
         "火力": {"DAMAGE_UP", "CRIT_CHANCE", "CRIT_DAMAGE", "FIRE_RATE_UP", "RELOAD_SPEED",
                  "OVERLOAD", "BERSERK", "GRENADE", "AIRSTRIKE", "CHAIN_LIGHTNING",
-                 "PHANTOM_STRIKE", "ICE_NOVA", "BLACK_HOLE", "FLAME_ENCHANT",
+                 "PHANTOM_STRIKE", "ICE_NOVA", "BLACK_HOLE", "ARTILLERY", "FLAME_ENCHANT",
                  "FROST_ENCHANT", "POISON_ENCHANT", "MELEE_DAMAGE", "MELEE_SPEED",
                  "BERSERKER", "COMBO_MASTER", "WAR_CRY"},
         "机动": {"SPEED_UP", "DASH", "DODGE_CHANCE", "BLINK", "GRAPPLE_PULL",
@@ -805,6 +833,8 @@ SKILL_LORE = {
     "MINIGUN_OVERDRIVE": "加特林过热时枪管会发白。操作员说，那是它笑的样子。",
     "RAILGUN_ANNIHILATION": "轨道炮蓄能的声音，像有人在很远的地方拉长了一口气。射线过后，那口气就断了。",
     "PLASMA_OVERLOAD": "把线圈的保险全部拔掉。那一瞬，枪口比太阳还亮，而你会忘记呼吸。",
+    "BULWARK": "岚川工兵把边境哨所的折叠装甲板改成了单兵可部署的弧形掩体。它不挡自己人，只挡那些已经不再认得门牌的东西。",
+    "ARTILLERY": "炮兵团在通讯中断后仍然守着最后一条射击诸元。只要前沿还有人报坐标，远方的炮口就会替他们说话。",
 }
 
 # 兜底：没有专门 lore 的技能也至少有一句来历，避免详情页空白

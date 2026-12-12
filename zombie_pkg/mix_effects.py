@@ -1079,22 +1079,43 @@ class EffectsMixin:
                 self.black_holes.remove(bh)
 
     def _update_medic_pods(self, dt):
-        """更新医疗舱"""
+        """v2.14.0 战地生命舱：百分比治疗、范围减伤、清创、满级保命。"""
         if not hasattr(self, 'medic_pods'):
             self.medic_pods = []
         for pod in self.medic_pods[:]:
             pod["timer"] -= dt
             pod["heal_timer"] -= dt
+            _radius = float(pod.get("radius", 100))
+            # 每帧刷新范围减伤标记（离开力场 0.35 秒后失效）
+            for _p in self._alive_players():
+                if math.hypot(_p.x - pod["x"], _p.y - pod["y"]) <= _radius:
+                    _p.medic_cover_timer = 0.35
+                    _p.medic_cover_mult = min(0.82, 1.0 - float(pod.get("dr", 0.0)))
             if pod["heal_timer"] <= 0:
                 pod["heal_timer"] = 1.0
-                dist = math.hypot(self.player.x - pod["x"], self.player.y - pod["y"])
-                if dist < pod.get("radius", 100):
-                    self.player.heal(15 if pod.get("purify") else 10)
+                for _p in self._alive_players():
+                    if math.hypot(_p.x - pod["x"], _p.y - pod["y"]) > _radius:
+                        continue
+                    _amt = max(2, int(float(getattr(_p, 'max_hp', 100)) * float(pod.get("heal_pct", 0.03))))
+                    _p.heal(_amt)
                     if pod.get("purify"):
-                        self.player.buff_manager.clear_debuffs()
+                        for _bt in ("BLEED", "POISON"):
+                            try:
+                                _p.buff_manager.remove_buff(getattr(BuffType, _bt))
+                            except Exception:
+                                pass
+                    if pod.get("cleanse_all"):
+                        _p.buff_manager.clear_debuffs()
                     self.floating_texts.append(FloatingText(
-                        self.player.x, self.player.y - 40, "+10", color=GREEN, lifetime=0.5
-                    ))
+                        _p.x, _p.y - 40, "+%d" % _amt, color=GREEN, lifetime=0.5))
+                    # Lv5：首次濒死拉回 45% 最大生命（每个生命舱一次）
+                    if int(pod.get("level", 1)) >= 5 and not pod.get("save_used", False):
+                        if 0 < float(getattr(_p, 'hp', 0)) <= float(getattr(_p, 'max_hp', 100)) * 0.18:
+                            _p.heal(int(float(getattr(_p, 'max_hp', 100)) * 0.45))
+                            _p.invincible_timer = max(float(getattr(_p, 'invincible_timer', 0.0)), 1.2)
+                            pod["save_used"] = True
+                            self.floating_texts.append(FloatingText(
+                                _p.x, _p.y - 58, "生命之泉·回响！", color=(120, 255, 170), lifetime=1.8))
             self.particles.spawn(pod["x"], pod["y"], GREEN, 3, (2, 4), (-1, 1), (0.5, 1.0))
             if pod["timer"] <= 0:
                 self.medic_pods.remove(pod)

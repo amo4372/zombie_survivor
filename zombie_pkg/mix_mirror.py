@@ -309,6 +309,9 @@ class MirrorMixin:
             _p.damage_vs_player = _dmg
             _p.tracer = True
             _p.tracer_color = MIRROR_COLOR
+            # 反射光同样属于能量弹道：不被掩体吃掉，否则在废墟图里“看不见反射”
+            _p.ignore_cover = True
+            _p.is_plasma = True
             # v2.10.9：反射光只认发射源 —— 命中判定里 single_target 之外的对象全部跳过
             _p.from_mirror = True
             _p.from_mirror_owner = pl

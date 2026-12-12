@@ -534,10 +534,10 @@ class Weapon:
                 # 定位：AWM 的攻击节奏 + 轨道炮级的单发伤害，弹丸设为近光速，
                 # 因此**完全无视掩体**（ignore_cover 在 mix_playing 的障碍物判定里跳过）。
                 # 弹容 20，换弹/充能 4.8s，属于「打空就很难受」的高风险武器。
-                "name": "弑星者", "damage": 420, "fire_rate": 1.5,
-                # v2.12.3：传说级武器，射程从 3200 拉到 12000（约 3.75 倍），
-                # 弹丸近光速，整张地图的直线目标都在射程内。
-                "range": 12000, "speed": 96, "spread": 0.004, "pierce": 10,
+                "name": "弑星者", "damage": 480, "fire_rate": 1.5,
+                # v2.14.0：传说级武器，射程 12000 → 16000，覆盖整张地图外加
+                # 边境外的远山；弹丸近光速，出膛即命中，不存在下坠。
+                "range": 16000, "speed": 96, "spread": 0.004, "pierce": 10,
                 "rarity": "传说",
                 "is_plasma": True, "ignore_cover": True, "is_sniper": True,
                 "color": (150, 240, 255), "projectile_size": 7, "shake": 20,
@@ -624,8 +624,8 @@ class Weapon:
         try:
             if self.weapon_type == WeaponType.PLASMA_SNIPER:
                 self.pierce = max(10, int(getattr(self, "pierce", 0) or 0))
-                # 老库仍是 range=3200：只向上修，保证老玩家也吃到新射程。
-                self.range = max(12000.0, float(getattr(self, "range", 0) or 0))
+                # 老库仍是 range=3200 / 12000：只向上修，保证老玩家吃到新射程。
+                self.range = max(16000.0, float(getattr(self, "range", 0) or 0))
                 self.rarity = "传说"
                 if float(getattr(self, "spread", 0.0) or 0.0) <= 0.0:
                     self.spread = 0.006

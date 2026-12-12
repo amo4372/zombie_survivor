@@ -1518,6 +1518,9 @@ class PlayingMixin:
         # v2.10.6：镜面护盾计时/反伤、涅槃残响 30 秒与崩解（所有玩家）
         try:
             self._update_mirror(dt)
+            # v2.14.0 新技能：固定弧障计时 / 远火炮弹弧线
+            self._update_bulwark(dt)
+            self._update_artillery(dt)
         except Exception:
             pass
 
@@ -2084,6 +2087,8 @@ class PlayingMixin:
             except Exception:
                 pass
             result = enemy.update(dt, target_x, target_y, target_obj, self.world)
+            # v2.14.0 磐石壁垒：敌人/僵尸撞上弧面会被挡住并持续磨损壁垒
+            self._bulwark_block_enemy(enemy, dt)
             # 显示敌人受到的buff伤害数字（Enemy.update内部已处理buff_manager.update）
             for dmg, dtype in getattr(enemy, 'buff_damage_events', []):
                 if dmg > 0:
@@ -2749,6 +2754,14 @@ class PlayingMixin:
         # 更新投射物
         for proj in self.projectiles[:]:
             result = proj.update(dt)
+            # v2.14.0 磐石壁垒：敌方（非同队）子弹/投掷物被弧面吸收；
+            # 自己与友方的子弹直接穿过。
+            if getattr(proj, 'alive', True) and self._bulwark_absorb_projectile(proj):
+                try:
+                    self.projectiles.remove(proj)
+                except ValueError:
+                    pass
+                continue
             # v2.9.21 障碍物按材质抵挡不同子弹（扫掠线段 + 网格候选，性能可控）
             try:
                 _w = getattr(self, 'world', None)
@@ -3242,6 +3255,10 @@ class PlayingMixin:
 
         for proj in self.enemy_projectiles[:]:
             proj.update(dt)
+            # v2.14.0：敌方投射物先在弧障上结算，不再穿过壁垒打玩家
+            if getattr(proj, 'alive', True) and self._bulwark_absorb_projectile(proj):
+                self.enemy_projectiles.remove(proj)
+                continue
             if not proj.alive:
                 self.enemy_projectiles.remove(proj)
                 continue

@@ -19,6 +19,9 @@ class SkillSelector:
         self.base_y = y
         self.base_radius = radius
         self.visible = True
+        # v2.14.0：HUD 编辑器的尺寸/透明度字段（技能键此前完全没接）
+        self.size_scale = 1.0
+        self.alpha = 255
         self.touch_id = None
         self.pressed = False
         self.just_released = False
@@ -33,6 +36,7 @@ class SkillSelector:
 
     def handle_touch(self, touch_events, scale=1.0):
         bx, by, r = self.get_scaled_pos(scale)
+        r *= max(0.5, min(2.0, float(getattr(self, "size_scale", 1.0) or 1.0)))
         bx, by, r = int(bx), int(by), int(r)
         self.just_released = False
         self.is_long_press = False
@@ -174,6 +178,8 @@ class SkillCaster:
         self.base_y = y
         self.base_radius = radius
         self.visible = True
+        self.size_scale = 1.0
+        self.alpha = 255
         self.touch_id = None
         self.pressed = False
         self.just_released = False
@@ -224,6 +230,7 @@ class SkillCaster:
 
     def handle_touch(self, touch_events, scale=1.0):
         bx, by, r = self.get_scaled_pos(scale)
+        r *= max(0.5, min(2.0, float(getattr(self, "size_scale", 1.0) or 1.0)))
         bx, by, r = int(bx), int(by), int(r)
         self.just_released = False
         self.was_aiming_on_release = False
@@ -537,6 +544,27 @@ class SkillCaster:
             cs = int(10 * scale)
             pygame.draw.line(screen, GREEN, (int(target_x) - cs, int(target_y)), (int(target_x) + cs, int(target_y)), 2)
             pygame.draw.line(screen, GREEN, (int(target_x), int(target_y) - cs), (int(target_x), int(target_y) + cs), 2)
+        elif skill_type == SkillType.BULWARK:
+            # v2.14.0 磐石壁垒：只画固定弧面的方向与长度，不跟随玩家移动
+            _bc = (196, 174, 126)
+            _br = max(34, int(110 * scale))
+            _half = math.radians(65)
+            _pts = []
+            for _i in range(17):
+                _aa = self.angle - _half + (2 * _half) * (_i / 16.0)
+                _pts.append((px + math.cos(_aa) * _br, py + math.sin(_aa) * _br))
+            if len(_pts) >= 2:
+                pygame.draw.lines(screen, _bc, False, _pts, max(2, int(6 * scale)))
+            _tt = _cjk_font(max(12, int(14 * scale))).render("磐石壁垒", True, _bc)
+            screen.blit(_tt, (int(px) + 6, int(py) - _br - _tt.get_height() - 4))
+        elif skill_type == SkillType.ARTILLERY:
+            # v2.14.0 远火支援：不画落点预警圈，只画一条呼叫弹道的虚线
+            _ac = (255, 186, 110)
+            draw_dashed_line(screen, _ac, (px, py), (target_x, target_y),
+                             dash_length=18 * scale, gap_length=12 * scale,
+                             width=max(1, int(2 * scale)))
+            _tt = _cjk_font(max(12, int(14 * scale))).render("远火支援", True, _ac)
+            screen.blit(_tt, (int(target_x) - _tt.get_width() // 2, int(target_y) - 28))
         elif skill_type == SkillType.FEARLESS_CHARGE:
             # v2.7.0 无畏冲锋：沿面朝方向的冲锋轨迹
             _col = (255, 130, 60)

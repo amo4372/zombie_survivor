@@ -547,6 +547,9 @@ class SkillType(Enum):
     # v2.10.6 新技能
     ENERGY_MIRROR = auto()     # 能量镜面护盾 - 主动：按比例反伤 + 轨道炮按入射角反射
     NIRVANA_ECHO = auto()      # 涅槃残响 - 被动（1 级）：死亡强制复活 30 秒
+    # v2.14.0 新技能
+    BULWARK = auto()           # 磐石壁垒 - 固定弧形屏障，独立耐久，阻挡敌方单位与投射物
+    ARTILLERY = auto()         # 火炮支援 - 远方弧线炮弹随机覆盖，无落点预警圈
 
 
 # ==================== v2.5.7 技能冷却表（P1/P2 唯一真源） ====================
@@ -583,6 +586,8 @@ SKILL_COOLDOWNS = {
     SkillType.VEHICLE_SUMMON: 60.0,
     SkillType.SCAN: 18.0,             # v2.9.31 战术扫描
     SkillType.ENERGY_MIRROR: 26.0,    # v2.10.6 能量镜面护盾
+    SkillType.BULWARK: 28.0,          # v2.14.0 磐石壁垒
+    SkillType.ARTILLERY: 42.0,        # v2.14.0 火炮支援
 }
 DEFAULT_SKILL_COOLDOWN = 10.0
 
@@ -621,9 +626,9 @@ FEARLESS_CHARGE_DURATION = {1: 10.0, 2: 11.0, 3: 12.0, 4: 13.0, 5: 15.0}   # 各
 FEARLESS_CHARGE_DAMAGE_REDUCTION = 0.50   # 冲锋期间任意伤害减伤 50%
 FEARLESS_CHARGE_SPEED_MULT = 1.50         # 冲锋期间移速 +50%
 FEARLESS_CHARGE_TURN_RATE = 70.0          # 冲锋期间转向速度（度/秒，正常为瞬时转向）
-FEARLESS_CHARGE_CD_BASE = 18.0            # 1级冷却，每级 -1.5s（最低 10s）
+FEARLESS_CHARGE_CD_BASE = 26.0            # v2.14.0：冷却必须始终长于持续时间（防无缝）
 FEARLESS_CHARGE_CD_PER_LEVEL = 1.5
-FEARLESS_CHARGE_CD_MIN = 10.0
+FEARLESS_CHARGE_CD_MIN = 20.0
 FEARLESS_PLAYER_HP_DRAIN = 0.50           # 撞到敌对玩家：直接扣除其 50% 最大生命
 FEARLESS_PLAYER_STUN = 2.0                # 撞到敌对玩家：强眩晕秒数
 
@@ -650,7 +655,11 @@ def get_fearless_charge_cooldown(level=1, cooldown_mult=1.0):
     if mult < 0:
         mult = 1.0
     cd = FEARLESS_CHARGE_CD_BASE - (lv - 1) * FEARLESS_CHARGE_CD_PER_LEVEL
-    return max(FEARLESS_CHARGE_CD_MIN, cd) * mult
+    cd = max(FEARLESS_CHARGE_CD_MIN, cd) * mult
+    # v2.14.0：即使冷却缩减堆满，也必须留出 4 秒空窗；
+    # 旧版 Lv5 持续 15s、冷却最低 10s → 冲锋结束即可再冲，表现为无缝。
+    _dur = get_fearless_charge_duration(lv)
+    return max(cd, _dur + 4.0)
 
 
 # ==================== 局外商店：武器价格（金币） ====================
@@ -677,36 +686,42 @@ SCYTHE_REQUIRES_WANG = True
 # 每个角色：价格、描述、能力、初始属性加成
 CHARACTERS = {
     "幸存者": {
-        "price": 0, "desc": "均衡型，适合新手",
+        "price": 0, "label": "列兵·林昭",
+        "desc": "岚川陆军列兵，各科目均衡，从边境哨所一路打到旧校区",
         "hp_bonus": 0, "speed_bonus": 0, "damage_bonus": 0,
-        "crit_bonus": 0, "ability": "无特殊能力"
+        "crit_bonus": 0, "ability": "新兵底子：无额外加成，但没有任何短板"
     },
     "医护兵": {
-        "price": 500, "desc": "随时间缓慢回血（每 2 秒 1 点）",
+        "price": 500, "label": "卫生员·苏芮",
+        "desc": "前线卫生队出身，能在临时掩体里把伤口从鬼门关拉回来",
         "hp_bonus": 20, "speed_bonus": 0, "damage_bonus": 0,
-        "crit_bonus": 0, "ability": "回血: 每2秒回复1点生命",
+        "crit_bonus": 0, "ability": "战地包扎：每2秒回复1点生命",
         "regen": 0.5
     },
     "突击手": {
-        "price": 800, "desc": "所有武器伤害更高，暴击更稳",
+        "price": 800, "label": "突击兵·陈锋",
+        "desc": "把火力覆盖当成战术的猛人，信奉「先打空弹匣再讲道理」",
         "hp_bonus": 0, "speed_bonus": 0, "damage_bonus": 0.12,
-        "crit_bonus": 0.05, "ability": "火力: 全武器伤害+12%，暴击+5%"
+        "crit_bonus": 0.05, "ability": "火力压制：全武器伤害+12%，暴击+5%"
     },
     "疾行者": {
-        "price": 900, "desc": "移动速度更快，便于走位拉扯",
+        "price": 900, "label": "侦察兵·叶莺",
+        "desc": "边境侦察连的活地图，习惯在尸群合围前先找到缝隙",
         "hp_bonus": 0, "speed_bonus": 0.35, "damage_bonus": 0,
-        "crit_bonus": 0, "ability": "疾风: 移速+10%"
+        "crit_bonus": 0, "ability": "轻装疾进：移速+10%"
     },
     "铁壁": {
-        "price": 1100, "desc": "生命上限更高，受伤更少",
+        "price": 1100, "label": "重装兵·岳岩",
+        "desc": "背着重型防爆甲走在最前面，替身后的人挡下第一轮冲击",
         "hp_bonus": 50, "speed_bonus": 0, "damage_bonus": 0,
-        "crit_bonus": 0, "ability": "铁壁: 生命上限+50，受到伤害-10%",
+        "crit_bonus": 0, "ability": "重装壁垒：生命上限+50，受到伤害-10%",
         "dmg_reduce": 0.1
     },
     "死神": {
-        "price": 2500, "desc": "近战伤害极高，嗜血成性（需解锁死神镰刀后出现）",
+        "price": 2500, "label": "肃清者·无名",
+        "desc": "档案被整页涂黑的近战处决者，只在归民九席的名单上留下刀痕（需击败王某后出现）",
         "hp_bonus": -10, "speed_bonus": 0.1, "damage_bonus": 0.25,
-        "crit_bonus": 0.1, "ability": "死神: 仅近战伤害+25%，暴击+10%",
+        "crit_bonus": 0.1, "ability": "肃清：仅近战伤害+25%，暴击+10%",
         "requires_scythe": True, "melee_only_damage": True
     },
 }

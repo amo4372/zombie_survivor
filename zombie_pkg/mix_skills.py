@@ -263,6 +263,8 @@ class SkillsMixin:
             SkillType.BLINK: 300,
             SkillType.BLACK_HOLE: 400,
             SkillType.MEDIC_POD: 150,
+            SkillType.BULWARK: 0,       # 方向固定为面朝/预瞄方向，不需要距离
+            SkillType.ARTILLERY: 1200,
             SkillType.CHAIN_LIGHTNING: 350,
             SkillType.DASH: 150,
             SkillType.FEARLESS_CHARGE: 120,   # v2.7.0 无畏冲锋（沿面朝方向冲撞，不需瞄准）
@@ -487,6 +489,13 @@ class SkillsMixin:
             target_x = self.player.x + math.cos(angle) * actual_dist
             target_y = self.player.y + math.sin(angle) * actual_dist
             success = self._skill_medic_pod(target_x, target_y)
+        elif skill_type == SkillType.BULWARK:
+            # 壁垒方向跟预瞄方向；位置固定，不跟随后续移动
+            success = self._skill_bulwark(angle=angle)
+        elif skill_type == SkillType.ARTILLERY:
+            target_x = self.player.x + math.cos(angle) * actual_dist
+            target_y = self.player.y + math.sin(angle) * actual_dist
+            success = self._skill_artillery((target_x, target_y))
         elif skill_type == SkillType.RAILGUN_ANNIHILATION:
             # v2.5.7 修复：湮灭射线按预瞄方向释放（原来忽略瞄准角，恒定朝 facing_angle）
             success = self._skill_railgun_annihilation(angle=angle)
@@ -1254,22 +1263,334 @@ class SkillsMixin:
 
 
     def _skill_medic_pod(self, x, y):
-        """医疗舱 - 半径随技能等级缩放，满级清除debuff"""
+        """v2.14.0 战地生命舱：百分比治疗 + 范围减伤 + 清创；满级一次濒死保命。"""
         mp_skill = self.player.skill_tree.get_skill(SkillType.MEDIC_POD) if self.player else None
-        if mp_skill and mp_skill.current_level > 0:
-            mp_radius = int(mp_skill.get_effective_radius())
-            is_max = mp_skill.is_maxed()
-        else:
-            mp_radius = 100
-            is_max = False
+        lv = max(1, int(mp_skill.current_level)) if mp_skill and mp_skill.current_level > 0 else 1
+        mp_radius = int(100 + 26 * (lv - 1))
+        duration = 10.0 + 2.0 * (lv - 1)
         if not hasattr(self, 'medic_pods'):
             self.medic_pods = []
-        self.medic_pods.append({"x": x, "y": y, "timer": 8.0, "heal_timer": 0, "radius": mp_radius, "purify": is_max})
-        label = "生命之泉!" if is_max else "医疗舱部署!"
-        self.floating_texts.append(FloatingText(
-            x, y - 30, label, color=GREEN, lifetime=1.5
-        ))
+        pod = {
+            "x": x, "y": y, "timer": duration, "heal_timer": 0.0,
+            "radius": mp_radius, "level": lv,
+            "heal_pct": 0.03 + 0.01 * (lv - 1),   # 每秒 3%~7% 最大生命
+            "dr": 0.0 if lv < 3 else min(0.30, 0.12 + 0.06 * lv),
+            "purify": lv >= 2,
+            "cleanse_all": lv >= 4,
+            "save_used": False,
+            "owner": self.player,
+        }
+        self.medic_pods.append(pod)
+        # 部署瞬间：清创 + 小口急救
+        try:
+            for _p in self._alive_players():
+                if math.hypot(_p.x - x, _p.y - y) <= mp_radius:
+                    _p.heal(int(getattr(_p, 'max_hp', 100) * 0.10))
+                    if pod["purify"]:
+                        for _bt in ("BLEED", "POISON"):
+                            try:
+                                _p.buff_manager.remove_buff(getattr(BuffType, _bt))
+                            except Exception:
+                                pass
+                    if pod["cleanse_all"]:
+                        _p.buff_manager.clear_debuffs()
+        except Exception:
+            pass
+        label = "伊甸园展开!" if lv >= 5 else ("生命之泉展开!" if lv >= 4 else "战地生命舱部署!")
+        self.floating_texts.append(FloatingText(x, y - 30, label, color=GREEN, lifetime=1.8))
+        self.particles.spawn_explosion(x, y, GREEN, 26)
         return True
+
+    # ==================== v2.14.0 磐石壁垒 ====================
+    def _bulwark_half_angle(self, level):
+        return math.radians({1: 65.0, 2: 65.0, 3: 75.0, 4: 75.0, 5: 85.0}.get(int(level), 65.0))
+
+    def _skill_bulwark(self, angle=None):
+        """在面前部署固定弧形壁垒。中心点固定，不随玩家移动。"""
+        if self.player is None:
+            return False
+        sk = self.player.skill_tree.get_skill(SkillType.BULWARK)
+        if not sk or sk.current_level <= 0:
+            return False
+        lv = max(1, int(sk.current_level))
+        facing = math.radians(float(self.player.facing_angle or 0.0)) if angle is None else float(angle)
+        radius = float(110 + 8 * (lv - 1))
+        # 壁垒圆心在玩家前方 0.62R，弧面落在约 1.62R 处；固定后不再跟随。
+        cx = float(self.player.x) + math.cos(facing) * radius * 0.62
+        cy = float(self.player.y) + math.sin(facing) * radius * 0.62
+        hp = float(360 + 190 * lv)
+        if not hasattr(self, 'arc_barriers'):
+            self.arc_barriers = []
+        # 同一玩家最多两面，旧的不叠加
+        self.arc_barriers = [b for b in self.arc_barriers if b.get("owner") is not self.player]
+        self.arc_barriers.append({
+            "owner": self.player,
+            "team": int(getattr(self.player, 'team_id', 0) or 0),
+            "x": cx, "y": cy, "angle": facing,
+            "radius": radius, "half": self._bulwark_half_angle(lv),
+            "hp": hp, "max_hp": hp, "timer": 12.0 + 2.0 * (lv - 1),
+            "level": lv, "flash": 0.0, "hit_cd": {},
+        })
+        self.floating_texts.append(FloatingText(
+            self.player.x, self.player.y - 56,
+            "磐石壁垒展开 · 耐久 %d" % int(hp), color=(210, 190, 140), lifetime=1.8))
+        self.particles.spawn_explosion(cx, cy, (196, 174, 126), 22)
+        self.assets.play_sound_random(["bash", "shield_block", "ui_click"])
+        return True
+
+    def _bulwark_segment_hit(self, x0, y0, x1, y1, team, damage, attacker=None, is_laser=False):
+        """线段与所有敌对壁垒求交；命中则扣壁垒耐久并返回 True。"""
+        try:
+            for b in list(getattr(self, 'arc_barriers', []) or []):
+                if int(b.get("team", 0)) == int(team):
+                    continue
+                dx, dy = x1 - x0, y1 - y0
+                fx, fy = x0 - b["x"], y0 - b["y"]
+                a = dx * dx + dy * dy
+                if a < 1e-9:
+                    continue
+                c2 = fx * fx + fy * fy - b["radius"] * b["radius"]
+                bq = fx * dx + fy * dy
+                disc = bq * bq - a * c2
+                if disc < 0:
+                    continue
+                sq = math.sqrt(disc)
+                for t in ((-bq - sq) / a, (-bq + sq) / a):
+                    if t < 0.0 or t > 1.0:
+                        continue
+                    hx, hy = x0 + dx * t, y0 + dy * t
+                    ang = math.atan2(hy - b["y"], hx - b["x"])
+                    diff = abs((ang - b["angle"] + math.pi) % (math.pi * 2) - math.pi)
+                    if diff > b["half"]:
+                        continue
+                    _dmg = max(6.0, float(damage) * (0.22 if is_laser else 0.60))
+                    b["hp"] = max(0.0, float(b["hp"]) - _dmg)
+                    b["flash"] = 0.18
+                    try:
+                        self.particles.spawn(hx, hy, (235, 220, 170), 5,
+                                             (2, 5), (-45, 45), (0.15, 0.35))
+                    except Exception:
+                        pass
+                    if b["hp"] <= 0:
+                        self._bulwark_break(b)
+                    return True
+            return False
+        except Exception:
+            return False
+
+    def _bulwark_absorb_projectile(self, proj):
+        """敌方子弹/投掷物撞壁垒。友方（同队）子弹直接穿过。"""
+        if not getattr(proj, 'alive', True) or not getattr(self, 'arc_barriers', None):
+            return False
+        owner = getattr(proj, 'owner', None)
+        if owner is None:
+            # enemy_projectiles 没有 owner，默认按敌方处理
+            team = -999
+        else:
+            team = int(getattr(owner, 'team_id', 0) or 0)
+        x0 = float(getattr(proj, 'prev_x', proj.x))
+        y0 = float(getattr(proj, 'prev_y', proj.y))
+        if self._bulwark_segment_hit(x0, y0, float(proj.x), float(proj.y), team,
+                                     getattr(proj, 'damage', 10) or 10,
+                                     attacker=owner,
+                                     is_laser=bool(getattr(proj, 'is_laser', False))):
+            proj.alive = False
+            return True
+        return False
+
+    def _bulwark_block_enemy(self, enemy, dt):
+        """阻挡敌人穿过弧面，并对壁垒造成持续撞击伤害。"""
+        try:
+            if not getattr(self, 'arc_barriers', None) or not getattr(enemy, 'alive', True):
+                return
+            ex, ey = float(enemy.x), float(enemy.y)
+            esz = float(getattr(enemy, 'size', 16) or 16)
+            for b in list(self.arc_barriers):
+                dx, dy = ex - b["x"], ey - b["y"]
+                d = math.hypot(dx, dy)
+                if d < 1e-3:
+                    continue
+                ang = math.atan2(dy, dx)
+                diff = abs((ang - b["angle"] + math.pi) % (math.pi * 2) - math.pi)
+                margin = min(math.radians(28.0), math.asin(min(0.95, (esz + 12.0) / max(1.0, b["radius"]))))
+                if diff > b["half"] + margin:
+                    continue
+                # 只处理贴近弧面的敌人；远处正常接近，内侧（玩家一侧）不推
+                if d < b["radius"] - esz - 8:
+                    continue
+                if d > b["radius"] + esz + 20:
+                    continue
+                # 推回外侧，并给一点切向滑动，避免卡死
+                target_d = b["radius"] + esz + 8
+                enemy.x = b["x"] + dx / d * target_d
+                enemy.y = b["y"] + dy / d * target_d
+                # 撞击耐久（每个敌人 22/s，Boss 35/s）
+                _rate = 35.0 if getattr(enemy, 'is_boss', False) else 22.0
+                b["hp"] = max(0.0, float(b["hp"]) - _rate * float(dt))
+                b["flash"] = 0.12
+                if b["hp"] <= 0:
+                    self._bulwark_break(b)
+                    break
+        except Exception:
+            pass
+
+    def _bulwark_break(self, b):
+        try:
+            if b not in self.arc_barriers:
+                return
+            self.arc_barriers.remove(b)
+            self.particles.spawn_explosion(b["x"], b["y"], (196, 174, 126), 34)
+            self.floating_texts.append(FloatingText(
+                b["x"], b["y"] - 24, "壁垒破碎", color=(210, 190, 140), lifetime=1.2))
+            # Lv5：破碎时正面震荡
+            if int(b.get("level", 1)) >= 5:
+                _ang = b["angle"]
+                for e in self.enemies:
+                    if not getattr(e, 'alive', True):
+                        continue
+                    _dx, _dy = e.x - b["x"], e.y - b["y"]
+                    if math.hypot(_dx, _dy) > 240:
+                        continue
+                    if abs((math.atan2(_dy, _dx) - _ang + math.pi) % (math.pi * 2) - math.pi) > math.radians(85):
+                        continue
+                    e.x += _dx * 0.35
+                    e.y += _dy * 0.35
+                    try:
+                        e.take_damage(90, damage_type="aoe")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _update_bulwark(self, dt):
+        for b in list(getattr(self, 'arc_barriers', []) or []):
+            b["timer"] = float(b["timer"]) - float(dt)
+            b["flash"] = max(0.0, float(b.get("flash", 0.0)) - float(dt))
+            if b["timer"] <= 0 or b["hp"] <= 0:
+                self._bulwark_break(b)
+
+    # ==================== v2.14.0 远火支援 ====================
+    def _skill_artillery(self, target=None):
+        if self.player is None:
+            return False
+        sk = self.player.skill_tree.get_skill(SkillType.ARTILLERY)
+        if not sk or sk.current_level <= 0:
+            return False
+        lv = max(1, int(sk.current_level))
+        if target is None:
+            _ang = math.radians(float(self.player.facing_angle or 0.0))
+            target = (self.player.x + math.cos(_ang) * 760.0,
+                      self.player.y + math.sin(_ang) * 760.0)
+        tx, ty = float(target[0]), float(target[1])
+        count = 3 + lv
+        radius = float(150 + 30 * lv)
+        damage = 280 + 240 * lv
+        if not hasattr(self, 'artillery_shells'):
+            self.artillery_shells = []
+        for i in range(count):
+            # 随机落点：不画范围圈，也不预告具体落点
+            _a = random.uniform(0, math.pi * 2)
+            _r = random.uniform(0.15, 1.0) * radius
+            ix = tx + math.cos(_a) * _r
+            iy = ty + math.sin(_a) * _r
+            # 从远方某方向切入，形成弧线
+            _sa = random.uniform(0, math.pi * 2)
+            _sd = random.uniform(1300.0, 1700.0)
+            sx = ix + math.cos(_sa) * _sd
+            sy = iy + math.sin(_sa) * _sd
+            self.artillery_shells.append({
+                "sx": sx, "sy": sy, "tx": ix, "ty": iy,
+                "x": sx, "y": sy, "t": -0.22 * i,
+                "dur": 1.15 + random.uniform(0.0, 0.25),
+                "arc": 420.0 + random.uniform(-60.0, 80.0),
+                "damage": float(damage) * (1.45 if (i == count - 1 and lv >= 5) else 1.0),
+                "radius": 150.0 + 22.0 * lv,
+                "owner": self.player,
+                "team": int(getattr(self.player, 'team_id', 0) or 0),
+                "heavy": bool(i == count - 1 and lv >= 5),
+                "done": False,
+            })
+        self.floating_texts.append(FloatingText(
+            self.player.x, self.player.y - 56, "远火支援已呼叫 · 注意弹着", color=(255, 186, 110), lifetime=2.2))
+        self.assets.play_sound_random(["ui_click", "explosion"])
+        return True
+
+    def _update_artillery(self, dt):
+        if not getattr(self, 'artillery_shells', None):
+            return
+        for sh in list(self.artillery_shells):
+            sh["t"] = float(sh["t"]) + float(dt)
+            if sh["t"] < 0:
+                continue
+            u = min(1.0, float(sh["t"]) / max(0.01, float(sh["dur"])))
+            # 二次贝塞尔：起点 → 高空控制点 → 落点
+            mx, my = (sh["sx"] + sh["tx"]) * 0.5, (sh["sy"] + sh["ty"]) * 0.5
+            dx, dy = sh["tx"] - sh["sx"], sh["ty"] - sh["sy"]
+            dl = math.hypot(dx, dy) or 1.0
+            px, py = -dy / dl, dx / dl
+            cx, cy = mx + px * sh["arc"], my + py * sh["arc"]
+            iu = 1.0 - u
+            sh["x"] = iu * iu * sh["sx"] + 2 * iu * u * cx + u * u * sh["tx"]
+            sh["y"] = iu * iu * sh["sy"] + 2 * iu * u * cy + u * u * sh["ty"]
+            # 尾迹
+            try:
+                self.particles.spawn(sh["x"], sh["y"], (255, 190, 120), 2,
+                                     (2, 4), (-18, 18), (0.18, 0.4))
+            except Exception:
+                pass
+            if u >= 1.0 and not sh["done"]:
+                sh["done"] = True
+                self._artillery_impact(sh)
+                self.artillery_shells.remove(sh)
+
+    def _artillery_impact(self, sh):
+        x, y = float(sh["tx"]), float(sh["ty"])
+        radius = float(sh.get("radius", 180))
+        damage = float(sh.get("damage", 600))
+        owner = sh.get("owner")
+        team = int(sh.get("team", 0))
+        # 爆炸表现
+        try:
+            if not hasattr(self, "blast_fx"):
+                self.blast_fx = []
+            self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 1.6,
+                                  "r0": 24, "r1": radius * 0.85, "kind": "ring"})
+            self.particles.spawn_explosion(x, y, ORANGE, 46 if not sh.get("heavy") else 80)
+            self.camera.shake(18 if sh.get("heavy") else 9, 0.45)
+            self.assets.play_sound("explosion")
+        except Exception:
+            pass
+        for e in self.enemies[:]:
+            if not getattr(e, 'alive', True):
+                continue
+            _d = math.hypot(e.x - x, e.y - y)
+            if _d <= radius + float(getattr(e, 'size', 16) or 16):
+                _fall = max(0.35, 1.0 - _d / max(1.0, radius))
+                try:
+                    e._last_hit_team = team
+                    e._last_hit_player = owner
+                    e.take_damage(damage * _fall, damage_type="explosion")
+                    self.damage_numbers.append(DamageNumber(e.x, e.y, damage * _fall, damage_type="explosion"))
+                    if not e.alive:
+                        self._on_enemy_death(e)
+                except Exception:
+                    pass
+        # PvP：只打敌方玩家；绝不伤自己与同队
+        if getattr(self.config, 'pvp_enabled', False):
+            for p in self._all_players():
+                if p is owner or not getattr(p, 'alive', True) or getattr(p, 'downed', False):
+                    continue
+                if int(getattr(p, 'team_id', 0) or 0) == team:
+                    continue
+                _d = math.hypot(p.x - x, p.y - y)
+                if _d <= radius + float(getattr(p, 'size', 20) or 20):
+                    _fall = max(0.35, 1.0 - _d / max(1.0, radius))
+                    try:
+                        p.take_damage(damage * _fall, damage_type="explosion",
+                                      attack_x=x, attack_y=y, attacker=owner,
+                                      bypass_dodge=True, source="player")
+                    except Exception:
+                        pass
 
     # v2.7.0：冲击波技能已从技能池移除，由无畏冲锋取代
 
@@ -1444,47 +1765,50 @@ class SkillsMixin:
         self._toggle_riot_gear_skill()
 
     def _toggle_riot_gear_skill(self):
-        """切换防爆套装（技能模式）"""
-        if self.riot_anim_state != "idle":
-            return False
-
+        """切换防爆套装（v2.14.0：即时装卸，冷却只在卸下时开始）。"""
         riot_skill = self.player.skill_tree.get_skill(SkillType.RIOT_GEAR)
         if not riot_skill or riot_skill.current_level == 0:
             self.floating_texts.append(FloatingText(
-                self.player.x, self.player.y - 40, 
-                "未解锁防爆套装!", color=RED, lifetime=1.5
-            ))
+                self.player.x, self.player.y - 40,
+                "未解锁防爆套装!", color=RED, lifetime=1.5))
             return False
-
-        if self.player.riot_gear.equipped:
-            self.riot_anim_state = "unequipping"
-            self.riot_anim_timer = self.riot_anim_duration
+        rg = getattr(self.player, 'riot_gear', None)
+        if rg is None:
+            return False
+        # 装备动画不再作为操作门槛：按一下就能穿，再按一下立刻脱。
+        self.riot_anim_state = "idle"
+        self.riot_anim_timer = 0
+        if getattr(rg, 'equipped', False):
+            rg.unequip(cd_reduction_mult=self.player.cooldown_mult)
+            # 卸下瞬间才开始结算冷却（30s × 冷却缩减）
+            self.player.riot_gear_cooldown = float(getattr(rg, 'riot_gear_cd_timer', 0.0) or 0.0)
+            try:
+                self.player.active_skills.pop(SkillType.RIOT_GEAR, None)
+            except Exception:
+                pass
             self.floating_texts.append(FloatingText(
-                self.player.x, self.player.y - 40, 
-                "卸下防爆套装...", color=ORANGE, lifetime=1.0
-            ))
+                self.player.x, self.player.y - 40,
+                "防爆套装已卸下 · 冷却开始", color=(255, 170, 90), lifetime=1.4))
             return True
-        else:
-            # v2.2.3 载具期间禁止装备防爆套装（触控入口同样拦截）
-            if getattr(self.player, 'vehicle', None) is not None and getattr(self.player.vehicle, 'alive', False):
-                self.floating_texts.append(FloatingText(
-                    self.player.x, self.player.y - 40,
-                    "载具内无法装备防爆套装!", color=(255, 160, 60), lifetime=1.2))
-                return False
-            if self.player.riot_gear_cooldown <= 0:
-                self.riot_anim_state = "equipping"
-                self.riot_anim_timer = self.riot_anim_duration
-                self.floating_texts.append(FloatingText(
-                    self.player.x, self.player.y - 40, 
-                    "装备防爆套装...", color=BLUE, lifetime=1.0
-                ))
-                return True
-            else:
-                self.floating_texts.append(FloatingText(
-                    self.player.x, self.player.y - 40, 
-                    f"冷却中 {int(self.player.riot_gear_cooldown)}s", color=GRAY, lifetime=1.0
-                ))
-                return False
+        # 装备：只检查卸下后留下的内部冷却，不再额外写“装备冷却”
+        if float(getattr(rg, 'riot_gear_cd_timer', 0.0) or 0.0) > 0 or self.player.riot_gear_cooldown > 0:
+            _left = int(max(float(getattr(rg, 'riot_gear_cd_timer', 0.0) or 0.0),
+                            float(self.player.riot_gear_cooldown or 0.0)))
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 40,
+                f"冷却中 {_left}s", color=GRAY, lifetime=1.0))
+            return False
+        if getattr(self.player, 'vehicle', None) is not None and getattr(self.player.vehicle, 'alive', False):
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 40,
+                "载具内无法装备防爆套装!", color=(255, 160, 60), lifetime=1.2))
+            return False
+        ok = bool(rg.equip())
+        if ok:
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 40,
+                "防爆套装已装备", color=(120, 200, 255), lifetime=1.2))
+        return ok
 
     def _perform_bash(self, direction_angle=None, player=None):
         """盾牌肘击（v2.2.0 原地肘击：一次性范围伤害+击退+眩晕，不位移）

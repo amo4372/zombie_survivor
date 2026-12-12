@@ -82,6 +82,9 @@ class Player:
         # 待结算的反射事件（由 game._update_mirror 消费，避免在 take_damage 里反查世界）
         self.mirror_pending = []
         self.mirror_reflect_total = 0.0  # 统计：累计返还伤害（测试/HUD 用）
+        # v2.14.0 战地生命舱范围减伤（由 medic pod 每帧刷新）
+        self.medic_cover_timer = 0.0
+        self.medic_cover_mult = 1.0
         # v2.10.7：轨道炮是「每帧小伤害」的持续光束，逐帧各反射一发等于什么都没反射。
         # 这里把同一道光束的帧伤攒起来，攒够/光束断开时合成一发真实反射弹。
         self.mirror_rail_acc = 0.0       # 待反射的累计伤害
@@ -303,11 +306,12 @@ class Player:
         if not riot_skill or riot_skill.current_level == 0:
             return False
         if self.riot_gear.equipped:
-            self.riot_gear.unequip()
+            self.riot_gear.unequip(cd_reduction_mult=self.cooldown_mult)
+            # v2.14.0：冷却从卸下瞬间开始，而不是装备时
+            self.riot_gear_cooldown = float(getattr(self.riot_gear, 'riot_gear_cd_timer', 0.0) or 0.0)
             return True
-        if self.riot_gear_cooldown <= 0:
+        if self.riot_gear_cooldown <= 0 and float(getattr(self.riot_gear, 'riot_gear_cd_timer', 0.0) or 0.0) <= 0:
             self.riot_gear.equip()
-            self.riot_gear_cooldown = self.riot_gear_equip_cooldown
             return True
         return False
 
@@ -353,6 +357,11 @@ class Player:
         self.aim_fan_jitter = _heat * 0.05
 
     def update(self, dt, move_x, move_y, mouse_angle, world=None, sprinting=False):
+        # v2.14.0 战地生命舱：离开力场后 0.35 秒减伤失效
+        if self.medic_cover_timer > 0:
+            self.medic_cover_timer = max(0.0, self.medic_cover_timer - dt)
+            if self.medic_cover_timer <= 0:
+                self.medic_cover_mult = 1.0
         # v2.9.20 冰冻 debuff 化：status.freeze 是权威，frozen_timer 只是旧链路镜像。
         # 任一侧被写入都能同步到另一侧，保证冰块覆盖 / 移速 / 免疫一致。
         try:
@@ -795,6 +804,9 @@ class Player:
                 _f_red = min(0.75, 0.24 + 0.06 * fortress_skill.current_level)
                 damage *= (1 - _f_red)
 
+        # v2.14.0 战地生命舱：范围内减伤（不叠护甲，离开即失效）
+        if self.medic_cover_timer > 0:
+            damage *= float(getattr(self, 'medic_cover_mult', 1.0))
         # v2.11.0 能量镜面护盾：**先吃下整段伤害**（不吃护甲/爆炸抗性/魔法抗性的折扣）。
         # 旧顺序是"护甲先削 80%，再让护盾吃剩下的 20%" —— 实机上轨道炮打盾只掉 20% 盾值，
         # 看起来像"护盾没承伤"。现在护盾是真正的第一层血条：任何伤害原样扣盾，

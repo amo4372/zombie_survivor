@@ -1592,6 +1592,10 @@ class GameCore:
             return self._skill_vehicle_summon()
         elif skill_type == SkillType.ENERGY_MIRROR:
             return self._skill_energy_mirror()
+        elif skill_type == SkillType.BULWARK:
+            return self._skill_bulwark()
+        elif skill_type == SkillType.ARTILLERY:
+            return self._skill_artillery()
         # v2.10.9：闪烁 / 战术扫描此前只存在于"预瞄释放"分支里。
         # 短按（以及 P2 走 acting_as 复用 _execute_skill 的路径）落到这里直接
         # return False → 表现为"按了没反应/技能释放失败"。
@@ -2357,7 +2361,7 @@ class GameCore:
         if self.riot_anim_timer <= 0:
             if self.riot_anim_state == "equipping":
                 self.player.riot_gear.equip()
-                self.player.riot_gear_cooldown = self.player.riot_gear_equip_cooldown
+                # v2.14.0：装备不写冷却；冷却只在卸下时开始
                 self.floating_texts.append(FloatingText(
                     self.player.x, self.player.y - 40, 
                     "防爆套装已装备!", color=GREEN, lifetime=1.5

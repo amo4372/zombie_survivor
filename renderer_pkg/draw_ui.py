@@ -1213,7 +1213,7 @@ class UiMixin:
         else:
             try:
                 _crows = list(g.get_character_shop_rows())
-                rows = [(_r[0], _r[0]) for _r in _crows]
+                rows = [(_r[0], CHARACTERS.get(_r[0], {}).get("label", _r[0])) for _r in _crows]
                 for _r in _crows:
                     if len(_r) > 6 and _r[6]:
                         _locked[_r[0]] = _r[6]
@@ -1290,7 +1290,7 @@ class UiMixin:
             else:
                 if getattr(g, "net_sel_char", None) is None and rows:
                     _defc = (getattr(g, "net_cfg", {}) or {}).get("character")
-                    g.net_sel_char = (_defc if any(n == _defc for _, n in rows)
+                    g.net_sel_char = (_defc if any(v == _defc for v, _ in rows)
                                       else rows[0][0])
                 _cur = getattr(g, "net_sel_char", None)
         else:
@@ -1617,7 +1617,8 @@ class UiMixin:
             if is_sel:
                 pygame.draw.rect(self.screen, GOLD, rect, 2, border_radius=8)
             ncol = LIGHT_GRAY if clocked else WHITE
-            n_txt = self.game.font_small.render(cname, True, ncol)
+            _label = CHARACTERS.get(cname, {}).get("label", cname)
+            n_txt = self.game.font_small.render(_label, True, ncol)
             self.screen.blit(n_txt, (rect.x + 10, rect.y + 6))
             ab = self.game.font_small.render(cability, True, LIGHT_GRAY)
             self.screen.blit(ab, (rect.x + 10, rect.y + 24))
@@ -1654,12 +1655,12 @@ class UiMixin:
             if _clocked:
                 c_op = ("disabled", f"未解锁: {_clocked}")
             elif not _cowned:
-                c_op = ("unlock", f"解锁 {_cname}  {_cprice}金币")
+                c_op = ("unlock", f"解锁 {CHARACTERS.get(_cname, {}).get('label', _cname)}  {_cprice}金币")
             elif _clevel < 5:
                 _cup = g.get_character_upgrade_price(_cname)
-                c_op = ("upgrade", f"升级 {_cname} 至Lv.{_clevel + 1}  {_cup}金币")
+                c_op = ("upgrade", f"升级 {CHARACTERS.get(_cname, {}).get('label', _cname)} 至Lv.{_clevel + 1}  {_cup}金币")
             else:
-                c_op = ("disabled", f"{_cname} 已满级 Lv.5")
+                c_op = ("disabled", f"{CHARACTERS.get(_cname, {}).get('label', _cname)} 已满级 Lv.5")
         c_op_rect = pygame.Rect(cx + 6, cy + ch + 8, cw - 12, int(54 * scale))
         c_op_enabled = c_op and c_op[0] != "disabled"
         if c_op_enabled:
@@ -2624,14 +2625,22 @@ class UiMixin:
                 self.screen.blit(desc_text, (detail_x + 20, desc_y))
                 desc_y += 25
 
-            # 属性
+            # 属性（v2.14.0：图鉴不再露出 hp/damage/rate 这类程序字段）
             stats_y = desc_y + 20
-            stats_title = self.game.font_small.render("属性", True, CYAN)
+            stats_title = self.game.font_small.render("归巢档案", True, CYAN)
             self.screen.blit(stats_title, (detail_x + 20, stats_y))
             stats_y += 30
 
+            _label_map = {
+                "hp": "耐久", "health": "耐久", "speed": "机动",
+                "damage": "杀伤", "exp": "威胁", "threat": "威胁",
+                "fire_rate": "射速", "rate": "射速", "range": "射程",
+                "ammo": "弹容", "reload": "装填", "accuracy": "精度",
+                "pierce": "穿透", "armor": "护甲", "size": "体型",
+            }
             for stat_name, stat_value in stats.items():
-                stat_text = self.game.font_small.render(f"  {stat_name}: {stat_value}", True, WHITE)
+                _label = _label_map.get(str(stat_name).lower(), str(stat_name))
+                stat_text = self.game.font_small.render(f"  {_label}：{stat_value}", True, WHITE)
                 self.screen.blit(stat_text, (detail_x + 20, stats_y))
                 stats_y += 25
 

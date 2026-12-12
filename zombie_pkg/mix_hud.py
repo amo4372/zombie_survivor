@@ -148,13 +148,13 @@ class Config:
                     self.update_auto_check = data.get("update_auto_check", True)
                     _hl = data.get("hud_layout", {})
                     if isinstance(_hl, dict):
-                        self.hud_layout = {k: list(v) for k, v in _hl.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.hud_layout = {k: list(v)[:4] for k, v in _hl.items() if isinstance(v, (list, tuple)) and len(v) in (2, 3, 4)}
                     _p1 = data.get("mp_p1_layout", {})
                     if isinstance(_p1, dict):
-                        self.mp_p1_layout = {k: list(v) for k, v in _p1.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.mp_p1_layout = {k: list(v)[:4] for k, v in _p1.items() if isinstance(v, (list, tuple)) and len(v) in (2, 3, 4)}
                     _p2 = data.get("p2_hud_layout", {})
                     if isinstance(_p2, dict):
-                        self.p2_hud_layout = {k: list(v) for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.p2_hud_layout = {k: list(v)[:4] for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) in (2, 3, 4)}
                     self.hud_layout_version = data.get("hud_layout_version", 0)
                     # v2.5.7 多人房间配置持久化
                     _mrc = data.get("mp_room_cfgs", {})

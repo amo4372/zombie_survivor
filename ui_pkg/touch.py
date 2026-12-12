@@ -484,6 +484,14 @@ def _install_touch_style(cls):
     cls.draw = _draw
 
 
-for _cls in (VirtualJoystick, BlockStick, TouchButton, AimButton, WeaponSwitchButton):
+try:
+    from ui_pkg.skills_ui import SkillSelector as _SkillSelector, SkillCaster as _SkillCaster
+    _HUD_STYLE_CLASSES = (VirtualJoystick, BlockStick, TouchButton, AimButton,
+                          WeaponSwitchButton, _SkillSelector, _SkillCaster)
+except Exception:
+    _HUD_STYLE_CLASSES = (VirtualJoystick, BlockStick, TouchButton, AimButton,
+                          WeaponSwitchButton)
+
+for _cls in _HUD_STYLE_CLASSES:
     _install_touch_style(_cls)
 

@@ -149,13 +149,13 @@ class Config:
                     self.update_auto_check = data.get("update_auto_check", True)
                     _hl = data.get("hud_layout", {})
                     if isinstance(_hl, dict):
-                        self.hud_layout = {k: list(v) for k, v in _hl.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.hud_layout = {k: list(v)[:4] for k, v in _hl.items() if isinstance(v, (list, tuple)) and len(v) in (2, 3, 4)}
                     _p1 = data.get("mp_p1_layout", {})
                     if isinstance(_p1, dict):
-                        self.mp_p1_layout = {k: list(v) for k, v in _p1.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.mp_p1_layout = {k: list(v)[:4] for k, v in _p1.items() if isinstance(v, (list, tuple)) and len(v) in (2, 3, 4)}
                     _p2 = data.get("p2_hud_layout", {})
                     if isinstance(_p2, dict):
-                        self.p2_hud_layout = {k: list(v) for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                        self.p2_hud_layout = {k: list(v)[:4] for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) in (2, 3, 4)}
                     self.hud_layout_version = data.get("hud_layout_version", 0)
                     # v2.5.7 多人房间配置持久化
                     _mrc = data.get("mp_room_cfgs", {})
@@ -256,8 +256,15 @@ class MultiplayerMixin:
             def _set2(ctrl, key):
                 if ctrl is not None and key in lay2:
                     try:
-                        ctrl.base_x = int(lay2[key][0])
-                        ctrl.base_y = int(lay2[key][1])
+                        _v2 = lay2[key]
+                        ctrl.base_x = int(_v2[0])
+                        ctrl.base_y = int(_v2[1])
+                        # v2.14.0：P2 此前只还原坐标，尺寸/透明度被丢掉 ——
+                        # HUD 编辑器对 P2 保存了 4 个值，进游戏却只生效前两个。
+                        if len(_v2) >= 3:
+                            ctrl.size_scale = max(0.5, min(2.0, float(_v2[2])))
+                        if len(_v2) >= 4:
+                            ctrl.alpha = max(40, min(255, int(_v2[3])))
                     except (TypeError, IndexError, ValueError):
                         pass
             c2 = self.p2_controls
@@ -767,6 +774,23 @@ class MultiplayerMixin:
                 if math.hypot(e.x - p2.x, e.y - p2.y) <= 240:
                     e.buff_manager.add_buff(BuffType.FROST, duration=3.0)
                     e.take_damage(40 * p2.damage_multiplier, damage_type="aoe")
+        elif skill_type == SkillType.BULWARK:
+            _ang = math.radians(float(getattr(p2, "facing_angle", 0.0) or 0.0))
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_bulwark(angle=_ang))
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.ARTILLERY:
+            _ang = math.radians(float(getattr(p2, "facing_angle", 0.0) or 0.0))
+            actual_dist = self._get_skill_max_distance(SkillType.ARTILLERY) * 0.75
+            tx = p2.x + math.cos(_ang) * actual_dist
+            ty = p2.y + math.sin(_ang) * actual_dist
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_artillery((tx, ty)))
+            except Exception:
+                ok = False
         elif skill_type == SkillType.SCYTHE_DANCE:
             ok = self._skill_p2_scythe_dance(p2)
         elif skill_type == SkillType.MINIGUN_OVERDRIVE:
@@ -785,27 +809,12 @@ class MultiplayerMixin:
                               is_laser=True, laser_width=50, laser_duration=0.85)
             self.projectiles.append(proj)
         elif skill_type == SkillType.RIOT_GEAR:
-            # v2.2.7：P2 防爆套装（不再提示"暂不支持双人"）——切换装备，规则与 P1 一致
-            ok = True
-            rg = getattr(p2, 'riot_gear', None)
-            if rg is None:
-                try:
-                    from entities_pkg.gear import RiotGear
-                    rg = RiotGear(p2)
-                    p2.riot_gear = rg
-                except Exception:
-                    rg = None
-            if rg is None:
-                self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "防爆套装不可用", color=GRAY, lifetime=1.2))
-            elif getattr(p2, 'vehicle', None) is not None and getattr(p2.vehicle, 'alive', False):
-                self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "载具内无法装备防爆套装!", color=(255, 160, 60), lifetime=1.2))
-            elif rg.equipped:
-                rg.end_aim()
-                rg.equipped = False
-                self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "卸下防爆套装", color=ORANGE, lifetime=1.0))
-            else:
-                rg.equip()
-                self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "装备防爆套装", color=(120, 200, 255), lifetime=1.0))
+            # v2.14.0：P2 与 P1 共用同一套即时装卸逻辑；长按/短按都只切换一次。
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._toggle_riot_gear_skill())
+            except Exception:
+                ok = False
         elif skill_type == SkillType.FEARLESS_CHARGE:
             # v2.7.0：P2 无畏冲锋（与 P1 同规则：未装备则强制装备并重置套装CD）
             ok = self._skill_fearless_charge(p2)
@@ -829,7 +838,9 @@ class MultiplayerMixin:
                     p2.x, p2.y - 40, "技能释放失败", color=GRAY, lifetime=1.2))
                 return
         if ok:
-            p2.active_skills[skill_type] = cd
+            # 防爆套装的冷却由装备自身在卸下时计时，不写技能表（否则会立刻锁 30s）
+            if skill_type != SkillType.RIOT_GEAR:
+                p2.active_skills[skill_type] = cd
             self.floating_texts.append(FloatingText(p2.x, p2.y - 45, "技能释放!", color=GOLD, lifetime=1.5))
 
     # v2.7.0：盾牌肘击技能已从技能池移除（肘击保留为防爆套装自带机制）
@@ -852,6 +863,21 @@ class MultiplayerMixin:
             ty = p2.y + math.sin(angle) * actual_dist
             self._throw_skill_grenade_p2(tx, ty, p2)
             ok = True
+        elif skill_type == SkillType.BULWARK:
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_bulwark(angle=float(angle)))
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.ARTILLERY:
+            actual_dist = self._get_skill_max_distance(SkillType.ARTILLERY) * max(0.25, distance_ratio)
+            tx = p2.x + math.cos(angle) * actual_dist
+            ty = p2.y + math.sin(angle) * actual_dist
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_artillery((tx, ty)))
+            except Exception:
+                ok = False
         elif skill_type == SkillType.AIRSTRIKE:
             # v2.9.33：P2 同样支持拖拽落点（此前 P2 没有该分支 → 多人导弹失效）
             actual_dist = self._get_skill_max_distance(SkillType.AIRSTRIKE) * max(0.1, distance_ratio)
@@ -925,7 +951,10 @@ class MultiplayerMixin:
         else:
             return self._use_skill_p2(skill_type)
         if ok:
-            p2.active_skills[skill_type] = cd
+            # 防爆套装/载具的冷却由自身计时，写进技能表会把「刚穿上」锁死 30 秒，
+            # 长按卸甲就会完全没反应（用户报的 P2 长按无法卸除）。
+            if skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
+                p2.active_skills[skill_type] = cd
             self.floating_texts.append(FloatingText(p2.x, p2.y - 45, "技能释放!", color=GOLD, lifetime=1.5))
         return ok
 

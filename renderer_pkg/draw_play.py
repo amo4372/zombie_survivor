@@ -669,6 +669,71 @@ class PlayMixin:
             except Exception:
                 continue
 
+    def _draw_arc_barriers(self, cam_x, cam_y, scale):
+        """v2.14.0 磐石壁垒：世界层弧形装甲带 + 耐久刻度。"""
+        g = self.game
+        for b in list(getattr(g, 'arc_barriers', []) or []):
+            try:
+                sx = (float(b['x']) - cam_x) * scale
+                sy = (float(b['y']) - cam_y) * scale
+                R = max(8.0, float(b['radius']) * scale)
+                if sx < -R - 200 or sx > self.screen.get_width() + R + 200:
+                    continue
+                if sy < -R - 200 or sy > self.screen.get_height() + R + 200:
+                    continue
+                half = float(b['half'])
+                ang = float(b['angle'])
+                pts = []
+                for i in range(25):
+                    a = ang - half + (2 * half) * (i / 24.0)
+                    pts.append((sx + math.cos(a) * R, sy + math.sin(a) * R))
+                # 外发光 + 主装甲带 + 内衬
+                _flash = float(b.get('flash', 0.0))
+                _core = (255, 238, 190) if _flash > 0 else (214, 196, 150)
+                pygame.draw.lines(self.screen, (80, 68, 48), False, pts, max(3, int(10 * scale)))
+                pygame.draw.lines(self.screen, (170, 150, 112), False, pts, max(2, int(7 * scale)))
+                pygame.draw.lines(self.screen, _core, False, pts, max(1, int(3 * scale)))
+                # 耐久比例：沿弧点亮
+                ratio = max(0.0, min(1.0, float(b['hp']) / max(1.0, float(b['max_hp']))))
+                if ratio > 0.01:
+                    hpts = []
+                    for i in range(max(2, int(25 * ratio))):
+                        a = ang - half + (2 * half) * (i / max(1, int(25 * ratio) - 1))
+                        hpts.append((sx + math.cos(a) * R, sy + math.sin(a) * R))
+                    if len(hpts) >= 2:
+                        pygame.draw.lines(self.screen, (140, 230, 255), False, hpts,
+                                          max(2, int(3 * scale)))
+                # 端点锚桩
+                for _a in (ang - half, ang + half):
+                    ex = sx + math.cos(_a) * R
+                    ey = sy + math.sin(_a) * R
+                    pygame.draw.circle(self.screen, (230, 214, 170), (int(ex), int(ey)),
+                                       max(3, int(5 * scale)))
+            except Exception:
+                continue
+
+    def _draw_artillery_shells(self, cam_x, cam_y, scale):
+        """v2.14.0 远火支援：只画飞行中的炮弹与尾迹，不画落点预警圈。"""
+        for sh in list(getattr(self.game, 'artillery_shells', []) or []):
+            try:
+                if float(sh.get('t', 0)) < 0:
+                    continue
+                sx = (float(sh['x']) - cam_x) * scale
+                sy = (float(sh['y']) - cam_y) * scale
+                _r = max(2, int((5 if sh.get('heavy') else 3) * scale))
+                pygame.draw.circle(self.screen, (255, 236, 190), (int(sx), int(sy)), _r)
+                pygame.draw.circle(self.screen, (255, 150, 70), (int(sx), int(sy)), _r + 2, 1)
+                # 尾迹：朝起点方向拉一条渐隐短线
+                _dx = float(sh['sx']) - float(sh['x'])
+                _dy = float(sh['sy']) - float(sh['y'])
+                _dl = math.hypot(_dx, _dy) or 1.0
+                _tx = sx + _dx / _dl * 26 * scale
+                _ty = sy + _dy / _dl * 26 * scale
+                pygame.draw.line(self.screen, (255, 170, 90), (int(sx), int(sy)),
+                                 (int(_tx), int(_ty)), max(1, int(2 * scale)))
+            except Exception:
+                continue
+
     def _draw_mirror_shields(self, cam_x, cam_y, scale):
         """v2.10.7：给所有带镜面护盾的玩家画能量圈 + 护盾数值。
 
@@ -1163,6 +1228,12 @@ class PlayMixin:
         # 放在玩家绘制之后：穹顶是半透明覆盖层，画在角色身上才像"罩着"他。
         try:
             self._draw_mirror_shields(cam_x, cam_y, scale)
+        except Exception:
+            pass
+        # v2.14.0：弧形壁垒与远火炮弹（世界层）
+        try:
+            self._draw_arc_barriers(cam_x, cam_y, scale)
+            self._draw_artillery_shells(cam_x, cam_y, scale)
         except Exception:
             pass
 

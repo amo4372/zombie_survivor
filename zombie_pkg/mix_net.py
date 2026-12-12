@@ -998,14 +998,16 @@ class NetMixin:
             _aimed = (skill_type in (SkillType.GRENADE, SkillType.AIRSTRIKE,
                                      SkillType.BLACK_HOLE, SkillType.MEDIC_POD,
                                      SkillType.DASH, SkillType.BLINK,
-                                     SkillType.GRAPPLE_PULL))
+                                     SkillType.GRAPPLE_PULL, SkillType.BULWARK,
+                                     SkillType.ARTILLERY))
             with self.acting_as(pl):
                 if _aimed:
                     ok = bool(self._use_skill_aimed(skill_type, angle, ratio))
                 else:
                     ok = bool(self._execute_skill(skill_type))
             if ok:
-                pl.active_skills[skill_type] = cd
+                if skill_type != SkillType.RIOT_GEAR:
+                    pl.active_skills[skill_type] = cd
                 # 让队友屏幕上也看得到这次施法（否则"技能同步"永远只在主机可见）
                 self.net_fx.append({
                     "id": self._net_fx_seq,
