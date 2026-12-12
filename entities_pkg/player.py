@@ -350,7 +350,7 @@ class Player:
         _fan = _v0 + (_v1 - _v0) * settle
         _fan *= (1.0 + 3.8 * _heat)
         self.aim_fan_half = max(0.006, _fan)
-        self.aim_fan_jitter = _heat * 0.10
+        self.aim_fan_jitter = _heat * 0.05
 
     def update(self, dt, move_x, move_y, mouse_angle, world=None, sprinting=False):
         # v2.9.20 冰冻 debuff 化：status.freeze 是权威，frozen_timer 只是旧链路镜像。

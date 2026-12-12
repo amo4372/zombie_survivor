@@ -236,6 +236,7 @@ class WeaponSelectPage(InfoPage):
         _d = item if isinstance(item, dict) else {}
         _out = []
         _stats = [
+            ("品质", _d.get("rarity", "-")),
             ("基础伤害", _d.get("damage", "-")),
             ("对玩家伤害", _d.get("damage_vs_player", _d.get("damage", "-"))),
             ("射速", _d.get("fire_rate", "-")),
@@ -346,10 +347,16 @@ def build_info_page(game, kind, who="P1"):
                         _w = _W(_wt)
                         _rows.append({"key": _n, "name": _w.name,
                                       "desc": getattr(_w, "desc", ""),
+                                      "rarity": getattr(_w, "rarity", ""),
                                       "damage": getattr(_w, "damage", 0),
+                                      "damage_vs_player": getattr(_w, "damage_vs_player", None),
                                       "fire_rate": getattr(_w, "fire_rate", 0),
                                       "range": getattr(_w, "range", 0),
-                                      "ammo": str(getattr(_w, "ammo", "∞"))})
+                                      "speed": getattr(_w, "speed", 0),
+                                      "spread": getattr(_w, "spread", 0),
+                                      "pierce": getattr(_w, "pierce", 0),
+                                      "ammo": str(getattr(_w, "ammo", "∞")),
+                                      "reload": getattr(_w, "reload", 0)})
                     except Exception:
                         continue
             except Exception:

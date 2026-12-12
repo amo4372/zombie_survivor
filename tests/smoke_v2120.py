@@ -145,6 +145,10 @@ check(_fans[WeaponType.RIFLE][0] >= 0.34,
       f"步枪起手扇形更大（{_fans[WeaponType.RIFLE][0]:.3f} rad）")
 check(_fans[WeaponType.RIFLE][0] > _fans[WeaponType.SMG][0] > _fans[WeaponType.PLASMA_SNIPER][0],
       "起手宽度：步枪 > 冲锋枪 > 狙击")
+_ps = Weapon(WeaponType.PLASMA_SNIPER)
+check(getattr(_ps, "rarity", "") == "传说", f"弑星者品质为传说（{getattr(_ps, 'rarity', '-')}）")
+check(float(getattr(_ps, "range", 0) or 0) >= 10000,
+      f"弑星者射程极大幅提升（{float(getattr(_ps, 'range', 0)):.0f}）")
 
 # 连续开火：扇形扩大 + 抖动（v2.12.1）
 g = new_game()
@@ -166,6 +170,8 @@ check(_bloom > _fans_seq[0] * 1.4,
       f"连续开火扇形明显扩大（{_fans_seq[0]:.3f}→{_bloom:.3f}）")
 check(g.player.aim_fan_jitter > 0.02,
       f"连续开火扇形抖动（jitter={g.player.aim_fan_jitter:.3f}）")
+check(g.player.aim_fan_jitter <= 0.055,
+      f"抖动已削弱（jitter={g.player.aim_fan_jitter:.3f} ≤ 0.055）")
 check(g.player.get_current_weapon().heat > 0.3,
       f"连续开火热量累积（heat={g.player.get_current_weapon().heat:.2f}）")
 

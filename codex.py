@@ -539,7 +539,7 @@ WEAPON_CODEX = {
         "name": "弑星者",
         "category": "特殊",
         "description": "传说级等离子狙击步枪。弹丸被加速到接近光速，无视一切掩体；单发足以抹掉一条直线上的尸群。",
-        "stats": {"damage": "420", "fire_rate": "与AWM相近", "range": "极远", "ammo": "20"},
+        "stats": {"damage": "420", "fire_rate": "与AWM相近", "range": "全图", "ammo": "20"},
         "rarity": "传说",
         "lore": "「弑星者」的线圈每次充能都会让周围的空气发出臭氧味。开过三枪的人说，那不是枪声，是有人把星星摁灭了。",
     },

@@ -535,7 +535,10 @@ class Weapon:
                 # 因此**完全无视掩体**（ignore_cover 在 mix_playing 的障碍物判定里跳过）。
                 # 弹容 20，换弹/充能 4.8s，属于「打空就很难受」的高风险武器。
                 "name": "弑星者", "damage": 420, "fire_rate": 1.5,
-                "range": 3200, "speed": 96, "spread": 0.004, "pierce": 10,
+                # v2.12.3：传说级武器，射程从 3200 拉到 12000（约 3.75 倍），
+                # 弹丸近光速，整张地图的直线目标都在射程内。
+                "range": 12000, "speed": 96, "spread": 0.004, "pierce": 10,
+                "rarity": "传说",
                 "is_plasma": True, "ignore_cover": True, "is_sniper": True,
                 "color": (150, 240, 255), "projectile_size": 7, "shake": 20,
                 "desc": "传说级等离子狙击步枪：近光速弹丸无视掩体，单发毁灭；"
@@ -621,6 +624,9 @@ class Weapon:
         try:
             if self.weapon_type == WeaponType.PLASMA_SNIPER:
                 self.pierce = max(10, int(getattr(self, "pierce", 0) or 0))
+                # 老库仍是 range=3200：只向上修，保证老玩家也吃到新射程。
+                self.range = max(12000.0, float(getattr(self, "range", 0) or 0))
+                self.rarity = "传说"
                 if float(getattr(self, "spread", 0.0) or 0.0) <= 0.0:
                     self.spread = 0.006
         except Exception:
