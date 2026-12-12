@@ -1431,6 +1431,8 @@ class PlayMixin:
 
         # 绘制粒子
         self.game.particles.draw(self.screen, cam_x, cam_y, scale)
+        # v2.15.0：声呐波 / 游隼蜂群 / 猎隼巡航弹
+        self._draw_v215_entities(cam_x, cam_y, scale)
 
         # v2.9.3 双子 Boss 已禁用（表现异常 + 卡顿），绘制与更新全部跳过。
         # 实现保留在 twin_boss.py / zombie_pkg/mix_twinboss.py，待重构后恢复。
@@ -3054,6 +3056,126 @@ class PlayMixin:
             pygame.draw.circle(self.screen, _col, (int(hx), int(hy)),
                               max(4, int(8 * scale)), max(1, int(1 * scale)))
 
+    def _draw_v215_entities(self, cam_x, cam_y, scale):
+        """v2.15.0 新增表现：声呐锥、无人机蜂群、巡航弹与导弹视角雷达。"""
+        _sw, _sh = self.screen.get_size()
+        # ---- 声呐波 ----
+        for _r in list(getattr(self.game, "scan_rings", []) or []):
+            try:
+                _p = max(0.0, min(1.0, float(_r.get("t", 0.0)) / max(0.01, float(_r.get("dur", 0.8)))))
+                _rr = int(float(_r.get("range", 4500.0)) * _p * scale)
+                _cx = int((float(_r["x"]) - cam_x) * scale)
+                _cy = int((float(_r["y"]) - cam_y) * scale)
+                if _r.get("final"):
+                    if _rr > 4:
+                        pygame.draw.circle(self.screen, (110, 220, 255), (_cx, _cy), _rr, max(1, int(3 * scale)))
+                else:
+                    _half = float(_r.get("half", math.radians(55)))
+                    _ang = float(_r.get("angle", 0.0))
+                    _a1, _a2 = _ang - _half, _ang + _half
+                    if _rr > 4:
+                        _pts = [(_cx, _cy)]
+                        for _i in range(13):
+                            _aa = _a1 + (_a2 - _a1) * (_i / 12.0)
+                            _pts.append((int(_cx + math.cos(_aa) * _rr), int(_cy + math.sin(_aa) * _rr)))
+                        pygame.draw.polygon(self.screen, (110, 220, 255), _pts, max(1, int(2 * scale)))
+            except Exception:
+                continue
+        # ---- 游隼蜂群 ----
+        for _dr in list(getattr(self.game, "drone_swarm", []) or []):
+            try:
+                if not _dr.get("alive", True):
+                    continue
+                _dx = int((float(_dr["x"]) - cam_x) * scale)
+                _dy = int((float(_dr["y"]) - cam_y) * scale)
+                _aa = float(_dr.get("angle", 0.0))
+                _sz = max(4.0, 8.0 * scale)
+                _pts = [
+                    (_dx + math.cos(_aa) * _sz * 1.5, _dy + math.sin(_aa) * _sz * 1.5),
+                    (_dx + math.cos(_aa + 2.5) * _sz, _dy + math.sin(_aa + 2.5) * _sz),
+                    (_dx + math.cos(_aa - 2.5) * _sz, _dy + math.sin(_aa - 2.5) * _sz),
+                ]
+                pygame.draw.polygon(self.screen, (255, 176, 80), [(int(a), int(b)) for a, b in _pts])
+                pygame.draw.circle(self.screen, (255, 230, 160), (_dx, _dy), max(1, int(2 * scale)))
+            except Exception:
+                continue
+        # ---- 猎隼巡航弹 ----
+        _gr = getattr(self.game, "guided_rocket", None)
+        if isinstance(_gr, dict):
+            try:
+                _gx = int((float(_gr["x"]) - cam_x) * scale)
+                _gy = int((float(_gr["y"]) - cam_y) * scale)
+                _aa = float(_gr.get("angle", 0.0))
+                _sz = max(9.0, 14.0 * scale)
+                _pts = [
+                    (_gx + math.cos(_aa) * _sz * 1.8, _gy + math.sin(_aa) * _sz * 1.8),
+                    (_gx + math.cos(_aa + 2.5) * _sz, _gy + math.sin(_aa + 2.5) * _sz),
+                    (_gx + math.cos(_aa - 2.5) * _sz, _gy + math.sin(_aa - 2.5) * _sz),
+                ]
+                pygame.draw.polygon(self.screen, (255, 220, 100), [(int(a), int(b)) for a, b in _pts])
+                pygame.draw.circle(self.screen, (255, 255, 220), (_gx, _gy), max(2, int(4 * scale)))
+                # 导弹视角雷达：屏幕边缘箭头 + 距离
+                if getattr(self.game, "missile_view", None):
+                    _cx, _cy = _sw / 2.0, _sh / 2.0
+                    for _c in list(_gr.get("contacts", []) or [])[:8]:
+                        _wx = (_c["x"] - cam_x) * scale
+                        _wy = (_c["y"] - cam_y) * scale
+                        _on = (-30 <= _wx <= _sw + 30 and -30 <= _wy <= _sh + 30)
+                        if _on:
+                            _col = (255, 90, 90) if _c.get("player") else (255, 190, 90)
+                            pygame.draw.circle(self.screen, _col, (int(_wx), int(_wy)), max(3, int(6 * scale)), max(1, int(2 * scale)))
+                            _txt = f"{int(_c['dist'])}m" + (f" {_c.get('label','')}" if _c.get("player") else "")
+                            _srf = pygame.font.SysFont("arial", max(11, int(13 * scale))).render(_txt, True, _col)
+                            self.screen.blit(_srf, (int(_wx) + 8, int(_wy) - 16))
+                        else:
+                            _dxv, _dyv = _wx - _cx, _wy - _cy
+                            _ln = math.hypot(_dxv, _dyv) or 1.0
+                            _ux, _uy = _dxv / _ln, _dyv / _ln
+                            _txv = ((_sw / 2 - 34) / abs(_ux)) if abs(_ux) > 1e-6 else 1e9
+                            _tyv = ((_sh / 2 - 34) / abs(_uy)) if abs(_uy) > 1e-6 else 1e9
+                            _tt = min(_txv, _tyv)
+                            _ex, _ey = int(_cx + _ux * _tt), int(_cy + _uy * _tt)
+                            _col = (255, 70, 70) if _c.get("player") else (255, 190, 90)
+                            pygame.draw.polygon(self.screen, _col, [
+                                (_ex + int(_ux * 13), _ey + int(_uy * 13)),
+                                (_ex - int(_uy * 8), _ey + int(_ux * 8)),
+                                (_ex + int(_uy * 8), _ey - int(_ux * 8)),
+                            ])
+            except Exception:
+                pass
+        # ---- 导弹视角 HUD ----
+        if isinstance(_gr, dict) and getattr(self.game, "missile_view", None):
+            try:
+                _font = pygame.font.SysFont("arial", max(14, int(18 * scale)), bold=True)
+                _hp = max(0, int(_gr.get("hp", 0)))
+                _mhp = max(1, int(_gr.get("max_hp", 1)))
+                _srf = _font.render(f"猎隼巡航弹  HP {_hp}/{_mhp}", True, (255, 225, 130))
+                self.screen.blit(_srf, (24, 20))
+                _srf2 = pygame.font.SysFont("arial", max(12, int(14 * scale))).render(
+                    "移动键/摇杆操舵 · 射击键主动引爆", True, (235, 235, 235))
+                self.screen.blit(_srf2, (24, 24 + _srf.get_height()))
+                _bar_w = int(240 * scale)
+                pygame.draw.rect(self.screen, (40, 30, 20), (24, 26 + _srf.get_height() + _srf2.get_height(), _bar_w, max(5, int(7 * scale))))
+                pygame.draw.rect(self.screen, (255, 190, 80), (24, 26 + _srf.get_height() + _srf2.get_height(), int(_bar_w * _hp / _mhp), max(5, int(7 * scale))))
+            except Exception:
+                pass
+
+        # ---- 被声呐探测到的玩家告警 ----
+        for _p in self.game._alive_players():
+            try:
+                _wt = float(getattr(_p, "sonar_warning_timer", 0.0) or 0.0)
+                if _wt <= 0:
+                    continue
+                _px = int((_p.x - cam_x) * scale)
+                _py = int((_p.y - cam_y) * scale)
+                _rr = int((28 + 6 * math.sin(pygame.time.get_ticks() / 120.0)) * scale)
+                pygame.draw.circle(self.screen, (255, 90, 90), (_px, _py), max(10, _rr), max(1, int(2 * scale)))
+                _tag = pygame.font.SysFont("arial", max(10, int(12 * scale))).render(
+                    f"声呐探测 {getattr(_p,'sonar_warning_tag','')}", True, (255, 110, 110))
+                self.screen.blit(_tag, (_px - _tag.get_width() // 2, _py - 44))
+            except Exception:
+                continue
+
     def _draw_guided_missiles(self, cam_x, cam_y, scale):
         """绘制制导导弹（v2.9.43 规则）
 
@@ -3071,6 +3193,8 @@ class PlayMixin:
         for m in self.game.missiles:
             tx = int((m["tx"] - cam_x) * scale)
             ty = int((m["ty"] - cam_y) * scale)
+            lx = int(((m.get("lock_x", m["tx"])) - cam_x) * scale)
+            ly = int(((m.get("lock_y", m["ty"])) - cam_y) * scale)
             _ir = float(m.get("impact_r", 200) or 200)
             _rr = int(min(_ir * scale, _diag * 1.2))
             _falling = float(m.get("delay", 0) or 0) <= 0
@@ -3079,14 +3203,17 @@ class PlayMixin:
                 # ---- 索敌圈（还没下落）：虚线 + 目标标记，圈内优先锁人
                 _ar = int(float(m.get("acquire_r", 0) or 0) * scale)
                 if _ar > 6:
-                    _dash_ring(self.screen, (255, 170, 90), tx, ty, _ar, 10, 6, 2)
+                    _dash_ring(self.screen, (255, 170, 90), lx, ly, _ar, 10, 6, 2)
                 _lock = bool(m.get("lock_player"))
                 pygame.draw.circle(self.screen, (255, 90, 90) if _lock else (255, 180, 90),
-                                  (tx, ty), max(3, int(7 * scale)),
+                                  (lx, ly), max(3, int(7 * scale)),
                                   max(1, int(2 * scale)))
                 if _lock:
-                    pygame.draw.circle(self.screen, (255, 90, 90), (tx, ty),
+                    pygame.draw.circle(self.screen, (255, 90, 90), (lx, ly),
                                       max(4, int(11 * scale)), max(1, int(1 * scale)))
+                # 原落点提示：软锁下导弹只会打这里，锁定圈只代表目标当前位置
+                pygame.draw.circle(self.screen, (255, 210, 120), (tx, ty),
+                                  max(2, int(4 * scale)))
                 continue
 
             # ---- 下落阶段：爆炸范围圈（全体可见）
@@ -3104,6 +3231,10 @@ class PlayMixin:
                                        (255, (90 if m.get("is_nuke") else 60), 60),
                                        (tx, ty), _rr,
                                        max(2, int((3 if m.get("is_nuke") else 2) * scale)))
+            # 锁定圈（跟随目标）与真实落点分离显示
+            if (lx, ly) != (tx, ty):
+                _dash_ring(self.screen, (255, 90, 90), lx, ly,
+                           max(8, int(26 * scale)), 8, 5, 2)
             pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
                               max(2, int(4 * scale)))
 

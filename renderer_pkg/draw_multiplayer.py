@@ -129,6 +129,8 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
         sh = vp.rect.height
         for _m in _marks:
             sx, sy = _screen_pos_of(_m["x"], _m["y"], vp.camera, game.scale, player=vp.player)
+            _dist = float(_m.get("dist", 0.0) or 0.0)
+            _lbl = str(_m.get("label", "") or "")
             _in_view = (10 <= sx <= sw - 10 and 10 <= sy <= sh - 10)
             if _in_view:
                 _mr = max(8, int(10 * game.scale))
@@ -137,6 +139,10 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
                 pygame.draw.polygon(renderer.screen, (255, 200, 200),
                                     [(sx, sy - _mr + 2), (sx + _mr - 2, sy),
                                      (sx, sy + _mr - 2), (sx - _mr + 2, sy)], 1)
+                _txt = f"{_lbl} {int(_dist)}m" if _lbl else f"{int(_dist)}m"
+                _srf = pygame.font.SysFont("arial", max(10, int(12 * game.scale))).render(
+                    _txt, True, (255, 120, 120))
+                renderer.screen.blit(_srf, (sx + _mr + 4, sy - _mr))
             else:
                 # 屏幕外：边缘红色箭头，只指示扫描时的方位
                 cx, cy = sw // 2, sh // 2
@@ -150,6 +156,10 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
                     (_ax + math.cos(_ang) * _mr, _ay + math.sin(_ang) * _mr),
                     (_ax + math.cos(_ang + 2.3) * _mr, _ay + math.sin(_ang + 2.3) * _mr),
                     (_ax + math.cos(_ang - 2.3) * _mr, _ay + math.sin(_ang - 2.3) * _mr)])
+                _txt = f"{_lbl} {int(_dist)}m" if _lbl else f"{int(_dist)}m"
+                _srf = pygame.font.SysFont("arial", max(10, int(12 * game.scale))).render(
+                    _txt, True, (255, 120, 120))
+                renderer.screen.blit(_srf, (int(_ax) + 6, int(_ay) + 4))
     except Exception:
         pass
 

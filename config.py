@@ -550,6 +550,9 @@ class SkillType(Enum):
     # v2.14.0 新技能
     BULWARK = auto()           # 磐石壁垒 - 固定弧形屏障，独立耐久，阻挡敌方单位与投射物
     ARTILLERY = auto()         # 火炮支援 - 远方弧线炮弹随机覆盖，无落点预警圈
+    # v2.15.0 制导体系
+    SUICIDE_DRONE = auto()     # 游隼蜂群 - 矩形航线自爆无人机，优先追敌方玩家
+    GUIDED_ROCKET = auto()     # 猎隼巡航弹 - 进入导弹视角，手动操舵与主动引爆
 
 
 # ==================== v2.5.7 技能冷却表（P1/P2 唯一真源） ====================
@@ -588,6 +591,8 @@ SKILL_COOLDOWNS = {
     SkillType.ENERGY_MIRROR: 26.0,    # v2.10.6 能量镜面护盾
     SkillType.BULWARK: 28.0,          # v2.14.0 磐石壁垒
     SkillType.ARTILLERY: 42.0,        # v2.14.0 火炮支援
+    SkillType.SUICIDE_DRONE: 34.0,    # v2.15.0 游隼蜂群
+    SkillType.GUIDED_ROCKET: 40.0,    # v2.15.0 猎隼巡航弹
 }
 DEFAULT_SKILL_COOLDOWN = 10.0
 

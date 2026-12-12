@@ -999,7 +999,8 @@ class NetMixin:
                                      SkillType.BLACK_HOLE, SkillType.MEDIC_POD,
                                      SkillType.DASH, SkillType.BLINK,
                                      SkillType.GRAPPLE_PULL, SkillType.BULWARK,
-                                     SkillType.ARTILLERY))
+                                     SkillType.ARTILLERY, SkillType.SUICIDE_DRONE,
+                                     SkillType.GUIDED_ROCKET))
             with self.acting_as(pl):
                 if _aimed:
                     ok = bool(self._use_skill_aimed(skill_type, angle, ratio))

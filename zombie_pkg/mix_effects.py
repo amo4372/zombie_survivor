@@ -737,31 +737,58 @@ class EffectsMixin:
         if not hasattr(self, "missiles") or not self.missiles:
             return
         for m in self.missiles[:]:
+            # v2.15.0 软锁：锁定圈跟随目标，但导弹本体只朝"发射时落点"飞；
+            # 只在末段做一次预测修正。这样敌人横向拉扯就能甩掉导弹。
+            _tgt = m.get("target")
+            if _tgt is not None and getattr(_tgt, "alive", True):
+                m["lock_x"], m["lock_y"] = float(_tgt.x), float(_tgt.y)
+            elif "lock_x" not in m:
+                m["lock_x"], m["lock_y"] = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
+
             if m.get("delay", 0) > 0:
                 m["delay"] -= dt
-                # v2.9.43：来袭阶段（还没下落）也持续跟踪锁定目标 ——
-                # 敌方玩家跑动时导弹的落点圈会跟着走，这是"索敌"的手感。
-                _t0 = m.get("target")
-                if _t0 is not None and getattr(_t0, "alive", True):
-                    m["tx"], m["ty"] = _t0.x, _t0.y
-                else:
-                    # v2.9.46：发射时没锁到目标（比如 P2 把导弹丢在空地），
-                    # 来袭阶段继续在落点附近重新索敌，避免"P2 导弹永远没有锁定"。
+                # 来袭阶段只更新锁定圈；不修改导弹落点
+                if _tgt is not None and not getattr(_tgt, "alive", True):
                     m["target"] = None
                     m["reacquire_t"] = float(m.get("reacquire_t", 0.0)) + dt
-                    if m["reacquire_t"] >= 0.35:
+                    if m["reacquire_t"] >= 0.5:
                         m["reacquire_t"] = 0.0
                         _t1 = self._missile_acquire(m)
                         if _t1 is not None:
                             m["target"] = _t1
-                            m["tx"], m["ty"] = _t1.x, _t1.y
                             m["lock_player"] = bool(getattr(_t1, "skill_tree", None) is not None)
                 continue
 
-            # 目标还活着就持续修正落点（这就是"制导"）
-            tgt = m.get("target")
-            if tgt is not None and getattr(tgt, "alive", False):
-                m["tx"], m["ty"] = tgt.x, tgt.y
+            # 末段一次预测修正：读取目标最近速度，向预测点偏移，最多 220
+            if (not m.get("terminal_corrected", False)
+                    and _tgt is not None and getattr(_tgt, "alive", False)):
+                _now = float(getattr(self, "game_time", 0.0) or 0.0)
+                try:
+                    _now = time.time()
+                except Exception:
+                    pass
+                _px = float(m.get("tgt_px", _tgt.x) or _tgt.x)
+                _py = float(m.get("tgt_py", _tgt.y) or _tgt.y)
+                _pt = float(m.get("tgt_pt", 0.0) or 0.0)
+                _vx = _vy = 0.0
+                if _pt > 0.0:
+                    _dtv = max(0.05, _now - _pt)
+                    _vx = (_tgt.x - _px) / _dtv
+                    _vy = (_tgt.y - _py) / _dtv
+                m["tgt_px"], m["tgt_py"], m["tgt_pt"] = float(_tgt.x), float(_tgt.y), _now
+                _dist = math.hypot(float(m["tx"]) - float(m["x"]), float(m["ty"]) - float(m["y"]))
+                if _dist <= 1100.0:
+                    _lead = min(0.85, _dist / max(260.0, float(m.get("speed", 520.0))))
+                    _pred_x = float(_tgt.x) + _vx * _lead
+                    _pred_y = float(_tgt.y) + _vy * _lead
+                    _cx = _pred_x - float(m["tx"])
+                    _cy = _pred_y - float(m["ty"])
+                    _cl = math.hypot(_cx, _cy)
+                    if _cl > 220.0:
+                        _cx, _cy = _cx / _cl * 220.0, _cy / _cl * 220.0
+                    m["tx"] = float(m["tx"]) + _cx
+                    m["ty"] = float(m["ty"]) + _cy
+                    m["terminal_corrected"] = True
 
             dx, dy = m["tx"] - m["x"], m["ty"] - m["y"]
             dist = math.hypot(dx, dy) or 1.0

@@ -791,6 +791,19 @@ class MultiplayerMixin:
                     ok = bool(self._skill_artillery((tx, ty)))
             except Exception:
                 ok = False
+        elif skill_type == SkillType.SUICIDE_DRONE:
+            _ang = math.radians(float(getattr(p2, "facing_angle", 0.0) or 0.0))
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_suicide_drone(angle=_ang, distance_ratio=0.9))
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.GUIDED_ROCKET:
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_guided_rocket())
+            except Exception:
+                ok = False
         elif skill_type == SkillType.SCYTHE_DANCE:
             ok = self._skill_p2_scythe_dance(p2)
         elif skill_type == SkillType.MINIGUN_OVERDRIVE:
@@ -876,6 +889,19 @@ class MultiplayerMixin:
             try:
                 with self.acting_as(p2):
                     ok = bool(self._skill_artillery((tx, ty)))
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.SUICIDE_DRONE:
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_suicide_drone(angle=float(angle),
+                                                        distance_ratio=max(0.25, distance_ratio)))
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.GUIDED_ROCKET:
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_guided_rocket())
             except Exception:
                 ok = False
         elif skill_type == SkillType.AIRSTRIKE:

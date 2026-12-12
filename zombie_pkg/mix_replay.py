@@ -161,7 +161,7 @@ class ReplayMixin:
                                         round(float(getattr(_veh, 'size', 26) or 26), 1),
                                         round(float(getattr(_pp, 'x', 0)), 1),
                                         round(float(getattr(_pp, 'y', 0)), 1)])
-                elif getattr(_pp, 'riot_equipped', False) or getattr(_pp, 'riot_gear', None):
+                elif (lambda _g: bool(_g is not None and getattr(_g, 'equipped', False)))(getattr(_pp, 'riot_gear', None)):
                     _rg = getattr(_pp, 'riot_gear', None)
                     _facing = float(getattr(_pp, 'facing_angle', 0) or 0)
                     _brk = bool(getattr(_rg, 'shield_broken', False))
@@ -387,8 +387,10 @@ class ReplayMixin:
         # --- 跟随主玩家（未手动操作时） ---
         _f = _d.current
         if _f and _f.players and self.replay_follow:
-            _cam.x += (_f.players[0][0] - _cam.x) * min(1.0, dt * 3.0)
-            _cam.y += (_f.players[0][1] - _cam.y) * min(1.0, dt * 3.0)
+            # v2.15.0：回放镜头直接吸附当前帧玩家坐标。
+            # 旧版 lerp 滞后于播放进度，导致画面整体偏移、子弹与人物错位。
+            _cam.x = float(_f.players[0][0])
+            _cam.y = float(_f.players[0][1])
 
     def record_skill_event(self, who, skill_name, level=None, target=""):
         """v2.9.1：记录技能释放（玩家技能 + Boss 技能都记）

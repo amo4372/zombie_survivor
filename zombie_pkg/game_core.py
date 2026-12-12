@@ -1596,6 +1596,10 @@ class GameCore:
             return self._skill_bulwark()
         elif skill_type == SkillType.ARTILLERY:
             return self._skill_artillery()
+        elif skill_type == SkillType.SUICIDE_DRONE:
+            return self._skill_suicide_drone()
+        elif skill_type == SkillType.GUIDED_ROCKET:
+            return self._skill_guided_rocket()
         # v2.10.9：闪烁 / 战术扫描此前只存在于"预瞄释放"分支里。
         # 短按（以及 P2 走 acting_as 复用 _execute_skill 的路径）落到这里直接
         # return False → 表现为"按了没反应/技能释放失败"。
@@ -2053,6 +2057,8 @@ class GameCore:
                 "timer": 0.0,
                 "dps": 0.0,
                 "warned": False,
+                # v2.15.0：多人对局节奏更快，毒圈同步加速（同屏/联机都生效）
+                "speed_mult": 1.6 if self.is_multiplayer_active() else 1.0,
             }
         except Exception:
             self.pvp_zone = None
@@ -2070,7 +2076,7 @@ class GameCore:
                 z["dps"] = _dps
                 if not z.get("r_start"):
                     z["r_start"] = float(z["r"])
-                z["timer"] = float(z.get("timer", 0.0)) + dt
+                z["timer"] = float(z.get("timer", 0.0)) + float(dt) * float(z.get("speed_mult", 1.0) or 1.0)
                 _t = min(1.0, z["timer"] / max(0.1, _shrink_time))
                 z["r"] = float(z["r_start"]) + (_target_r - float(z["r_start"])) * _t
                 # 收缩前 10 秒预警
@@ -2503,6 +2509,9 @@ class GameCore:
         self._update_turrets(dt)
         self._update_airstrikes(dt)
         self._update_missiles(dt)
+        self._update_drones(dt)
+        self._update_guided_rocket(dt)
+        self._update_scan(dt)
         self._update_blast_fx(dt)
         self._update_melee_attack(dt)
         self._update_grenades(dt)

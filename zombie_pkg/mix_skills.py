@@ -265,6 +265,8 @@ class SkillsMixin:
             SkillType.MEDIC_POD: 150,
             SkillType.BULWARK: 0,       # 方向固定为面朝/预瞄方向，不需要距离
             SkillType.ARTILLERY: 1200,
+            SkillType.SUICIDE_DRONE: 870,
+            SkillType.GUIDED_ROCKET: 0,
             SkillType.CHAIN_LIGHTNING: 350,
             SkillType.DASH: 150,
             SkillType.FEARLESS_CHARGE: 120,   # v2.7.0 无畏冲锋（沿面朝方向冲撞，不需瞄准）
@@ -496,6 +498,11 @@ class SkillsMixin:
             target_x = self.player.x + math.cos(angle) * actual_dist
             target_y = self.player.y + math.sin(angle) * actual_dist
             success = self._skill_artillery((target_x, target_y))
+        elif skill_type == SkillType.SUICIDE_DRONE:
+            # 长按拖出矩形走廊：angle 为方向，distance_ratio 为走廊长度比例
+            success = self._skill_suicide_drone(angle=angle, distance_ratio=distance_ratio)
+        elif skill_type == SkillType.GUIDED_ROCKET:
+            success = self._skill_guided_rocket()
         elif skill_type == SkillType.RAILGUN_ANNIHILATION:
             # v2.5.7 修复：湮灭射线按预瞄方向释放（原来忽略瞄准角，恒定朝 facing_angle）
             success = self._skill_railgun_annihilation(angle=angle)
@@ -682,6 +689,9 @@ class SkillsMixin:
         # （PvP 里制导导弹应该追人，而不是被一堆僵尸抢走锁定）；圈内没有敌方
         # 玩家时再退回最近的怪物，最后才打空地。
         _acquire_r = max(120.0, float(_impact_r) * 0.75)
+        # v2.15.0 声呐引导：扫描窗口内的情报让导弹索敌圈扩大
+        if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None):
+            _acquire_r *= 1.5
         tgt = None
         best = None
         _my_team = int(getattr(self.player, "team_id", 0) or 0)
@@ -716,6 +726,10 @@ class SkillsMixin:
         self.missiles.append({
             "x": tx + 60, "y": ty - 3600,
             "tx": tx, "ty": ty, "target": tgt,
+            "lock_x": float(tx), "lock_y": float(ty),
+            "tgt_px": float(getattr(tgt, "x", tx) or tx),
+            "tgt_py": float(getattr(tgt, "y", ty) or ty),
+            "tgt_pt": 0.0, "terminal_corrected": False,
             "lock_player": bool(_lock_is_player),
             "acquire_r": _acquire_r,
             "speed": 520, "delay": _delay, "t": 0.0,
@@ -736,66 +750,234 @@ class SkillsMixin:
 
     # v2.7.0：盾牌肘击技能已从技能池移除，改为防爆套装自带机制（Q / 射击键）
     def _skill_scan(self):
-        """v2.9.31 战术扫描：无前置的主动技能，手动释放。
-        等级越高：半径越大、持续时间越长、情报越详细（数量→等级→生命值→类型）。
-        与右上小地图联动：scan_reveal_radius 内的敌人会出现在小地图上。
+        """v2.15.0 战术扫描：极远距离扇形声呐，只捕捉移动目标。
+
+        25 秒内每 3 秒脉冲一次，每次显示 2 秒；第 9 次（末次）转为 360°
+        全向强扫描。扫描结果会同步给被探测的敌方玩家（声呐告警），
+        并与制导系技能共享目标标记，形成「声呐引导」。
         """
         if self.player is None:
             return False
         skill = self.player.skill_tree.get_skill(SkillType.SCAN)
         lv = max(1, int(skill.current_level)) if skill and skill.current_level > 0 else 1
-        # v2.9.42：初始半径 700 太小（视野外就是盲区），提到 1060 起步
-        radius = 820 + 240 * lv
-        duration = 6.0 + 1.0 * lv
-        if lv >= 5:
-            duration = 12.0
-        self.scan_reveal_radius = float(radius)
-        self.scan_reveal_timer = float(duration)
-        self.scan_level = lv
-        _found = []
-        for e in getattr(self, "enemies", []) or []:
+        # 用户明确：仅能升一级，范围极远，持续 25 秒
+        range_m = 4500.0
+        self.scan_level = 1
+        self.scan_reveal_radius = float(range_m)
+        self.scan_reveal_timer = 25.0
+        self.scan_targets = []
+        self.scan_player_marks = []
+        self.scan_mini_marks = []
+        self._sonar_prev = {}
+        self._sonar_motion = {}
+        self._sonar_motion_acc = 0.0
+        # 预置当前位置，保证 0.2 秒后的第一帧就有位移可比较
+        try:
+            for _o in list(getattr(self, "enemies", []) or []) + self._alive_players():
+                self._sonar_prev[id(_o)] = (float(_o.x), float(_o.y))
+        except Exception:
+            pass
+        self.scan_state = {
+            "t": 0.0, "duration": 25.0, "next_pulse": 0.2,
+            "pulse_count": 0, "pulse_timer": 0.0, "pulse_serial": 0,
+            "final_done": False, "range": range_m, "half": math.radians(55.0),
+            "level": 1,
+        }
+        self.scan_rings = []
+        self.floating_texts.append(FloatingText(
+            self.player.x, self.player.y - 52,
+            "声呐阵列展开 · 25 秒", color=(90, 220, 255), lifetime=2.0))
+        try:
+            self.assets.play_sound("emp_pulse")
+        except Exception:
+            pass
+        return True
+
+    def _sonar_is_moving(self, obj):
+        try:
+            _m = (getattr(self, "_sonar_motion", {}) or {}).get(id(obj))
+            return bool(_m and _m.get("moving"))
+        except Exception:
+            return False
+
+    def _sonar_update_motion(self, dt):
+        """每 0.2 秒采样一次位置，用位移判断「正在移动」。"""
+        self._sonar_motion_acc = float(getattr(self, "_sonar_motion_acc", 0.0)) + float(dt)
+        if self._sonar_motion_acc < 0.2:
+            return
+        _step = self._sonar_motion_acc
+        self._sonar_motion_acc = 0.0
+        _prev = getattr(self, "_sonar_prev", None)
+        if not isinstance(_prev, dict):
+            _prev = {}
+            self._sonar_prev = _prev
+        _move = getattr(self, "_sonar_motion", None)
+        if not isinstance(_move, dict):
+            _move = {}
+            self._sonar_motion = _move
+        _objs = []
+        try:
+            _objs.extend(list(getattr(self, "enemies", []) or []))
+        except Exception:
+            pass
+        try:
+            _objs.extend(self._alive_players())
+        except Exception:
+            pass
+        for _o in _objs:
             try:
-                if not getattr(e, "alive", False):
+                _k = id(_o)
+                _x, _y = float(_o.x), float(_o.y)
+                _old = _prev.get(_k)
+                if _old is not None:
+                    _d = math.hypot(_x - _old[0], _y - _old[1])
+                    _move[_k] = {"moving": bool(_d >= 3.0), "d": _d}
+                else:
+                    _move[_k] = {"moving": False, "d": 0.0}
+                _prev[_k] = (_x, _y)
+            except Exception:
+                continue
+
+    def _sonar_pulse(self, final=False):
+        pl = getattr(self, "player", None)
+        st = getattr(self, "scan_state", None)
+        if pl is None or not st:
+            return
+        _range = float(st.get("range", 4500.0))
+        _half = math.pi if final else float(st.get("half", math.radians(55.0)))
+        _facing = math.radians(float(getattr(pl, "facing_angle", 0.0) or 0.0))
+        _my_team = int(getattr(pl, "team_id", 0) or 0)
+        _found = []
+        _mini = []
+        _player_marks = []
+        _now = time.time()
+        # 僵尸/普通敌人：只收移动目标
+        for _e in list(getattr(self, "enemies", []) or []):
+            try:
+                if not getattr(_e, "alive", False):
                     continue
-                _d = math.hypot(e.x - self.player.x, e.y - self.player.y)
-                if _d <= radius:
-                    _found.append((e, _d))
+                if not self._sonar_is_moving(_e):
+                    continue
+                _dx, _dy = float(_e.x) - float(pl.x), float(_e.y) - float(pl.y)
+                _d = math.hypot(_dx, _dy)
+                if _d > _range:
+                    continue
+                if not final:
+                    _diff = abs((math.atan2(_dy, _dx) - _facing + math.pi) % (math.pi * 2) - math.pi)
+                    if _diff > _half:
+                        continue
+                _found.append((_e, _d))
+                _mini.append((float(_e.x), float(_e.y), bool(getattr(_e, "is_boss", False))))
+            except Exception:
+                continue
+        # 敌方玩家：单独标记，附带实时距离
+        for _p in self._alive_players():
+            try:
+                if _p is pl or _p is None:
+                    continue
+                if int(getattr(_p, "team_id", 0) or 0) == _my_team:
+                    continue
+                if not self._sonar_is_moving(_p):
+                    continue
+                _dx, _dy = float(_p.x) - float(pl.x), float(_p.y) - float(pl.y)
+                _d = math.hypot(_dx, _dy)
+                if _d > _range:
+                    continue
+                if not final:
+                    _diff = abs((math.atan2(_dy, _dx) - _facing + math.pi) % (math.pi * 2) - math.pi)
+                    if _diff > _half:
+                        continue
+                _player_marks.append({
+                    "x": float(_p.x), "y": float(_p.y),
+                    "dist": float(_d), "t": _now,
+                    "label": getattr(_p, "label", "P?"),
+                    "final": bool(final),
+                })
+                # 被探测方自己也会收到声呐告警（位置暴露）
+                _p.sonar_warning_timer = 2.4
+                _p.sonar_warning_scanner = (float(pl.x), float(pl.y))
+                _p.sonar_warning_tag = getattr(pl, "label", "P1")
             except Exception:
                 continue
         self.scan_targets = _found
-        # v2.9.32：扫描瞬间快照——敌方玩家用红色箭头（非实时），僵尸/Boss 只上小地图
-        self.scan_player_marks = []
+        self.scan_mini_marks = _mini
+        self.scan_player_marks = _player_marks
+        st["pulse_serial"] = int(st.get("pulse_serial", 0)) + 1
+        st["pulse_timer"] = 2.0
+        # 声呐锥形波（最终 pulse 为全向圆）
+        try:
+            _rings = getattr(self, "scan_rings", None)
+            if not isinstance(_rings, list):
+                _rings = []
+                self.scan_rings = _rings
+            _rings.append({
+                "x": float(pl.x), "y": float(pl.y),
+                "angle": _facing, "half": _half, "range": _range,
+                "t": 0.0, "dur": 1.0 if final else 0.75,
+                "final": bool(final),
+            })
+            if len(_rings) > 6:
+                del _rings[:-6]
+        except Exception:
+            pass
+        try:
+            _mx = pl.x + math.cos(_facing) * min(260.0, _range * 0.1)
+            _my = pl.y + math.sin(_facing) * min(260.0, _range * 0.1)
+            self.particles.spawn_explosion(_mx, _my, (90, 220, 255), 18 if final else 10)
+        except Exception:
+            pass
+        if final:
+            self.floating_texts.append(FloatingText(
+                pl.x, pl.y - 74, "声呐·终末强扫描（全向）", color=(150, 240, 255), lifetime=2.2))
+
+    def _update_scan(self, dt):
+        # 被探测方告警计时（即使声呐已结束也要衰减）
         try:
             for _p in self._alive_players():
-                if _p is self.player:
-                    continue
+                _wt = float(getattr(_p, "sonar_warning_timer", 0.0) or 0.0)
+                if _wt > 0:
+                    _p.sonar_warning_timer = max(0.0, _wt - float(dt))
+        except Exception:
+            pass
+        st = getattr(self, "scan_state", None)
+        if not isinstance(st, dict):
+            return
+        st["t"] = float(st.get("t", 0.0)) + float(dt)
+        _dur = float(st.get("duration", 25.0))
+        self.scan_reveal_timer = max(0.0, _dur - st["t"])
+        self._sonar_update_motion(dt)
+        # 每 3 秒一次，共 9 次；最后一次全向
+        while (float(st.get("t", 0.0)) >= float(st.get("next_pulse", 0.2))
+               and int(st.get("pulse_count", 0)) < 9):
+            _idx = int(st.get("pulse_count", 0))
+            _final = (_idx >= 8)
+            self._sonar_pulse(final=_final)
+            st["pulse_count"] = _idx + 1
+            st["next_pulse"] = float(st.get("next_pulse", 0.2)) + 3.0
+            if _final:
+                st["final_done"] = True
+        if float(st.get("pulse_timer", 0.0)) > 0:
+            st["pulse_timer"] = max(0.0, float(st["pulse_timer"]) - float(dt))
+            if st["pulse_timer"] <= 0:
+                self.scan_targets = []
+                self.scan_player_marks = []
+                self.scan_mini_marks = []
+        # 声呐环推进
+        for _r in list(getattr(self, "scan_rings", []) or []):
+            _r["t"] = float(_r.get("t", 0.0)) + float(dt)
+            if _r["t"] >= float(_r.get("dur", 0.8)):
                 try:
-                    if getattr(_p, "team_id", 0) == getattr(self.player, "team_id", 1):
-                        continue
+                    self.scan_rings.remove(_r)
                 except Exception:
                     pass
-                if math.hypot(_p.x - self.player.x, _p.y - self.player.y) <= radius:
-                    self.scan_player_marks.append({"x": _p.x, "y": _p.y,
-                                                  "label": getattr(_p, "label", "P?")})
-        except Exception:
-            pass
-        self.scan_mini_marks = []
-        for _e, _d in _found:
-            self.scan_mini_marks.append((float(_e.x), float(_e.y),
-                                         bool(getattr(_e, "is_boss", False))))
-        self.floating_texts.append(FloatingText(
-            self.player.x, self.player.y - 52,
-            f"战术扫描：发现 {len(_found)} 个目标", color=(90, 220, 255), lifetime=2.2))
-        # 扫描波环
-        try:
-            for i in range(8):
-                self.particles.spawn(self.player.x, self.player.y, (90, 220, 255), 1,
-                                     (radius * (i + 1) / 8.0, radius * (i + 1) / 8.0),
-                                     (0, 0), (0.5, 0.9))
-        except Exception:
-            pass
-        self.assets.play_sound("emp_pulse")
-        return True
+        if st["t"] >= _dur:
+            self.scan_state = None
+            self.scan_reveal_radius = 0.0
+            self.scan_reveal_timer = 0.0
+            self.scan_targets = []
+            self.scan_player_marks = []
+            self.scan_mini_marks = []
+            self.scan_rings = []
 
     def _skill_fearless_charge(self, player=None):
         """v2.7.0 无畏冲锋：进入限时冲撞状态
@@ -1304,6 +1486,367 @@ class SkillsMixin:
     # ==================== v2.14.0 磐石壁垒 ====================
     def _bulwark_half_angle(self, level):
         return math.radians({1: 65.0, 2: 65.0, 3: 75.0, 4: 75.0, 5: 85.0}.get(int(level), 65.0))
+
+    # ==================== v2.15.0 新增技能 ====================
+    def _skill_suicide_drone(self, angle=None, distance_ratio=1.0):
+        """游隼蜂群：沿矩形走廊放出多架自爆无人机。
+
+        短按沿当前朝向发射；长按可拉出矩形轨迹（预览由 SkillCaster 负责）。
+        """
+        pl = getattr(self, "player", None)
+        if pl is None:
+            return False
+        sk = pl.skill_tree.get_skill(SkillType.SUICIDE_DRONE)
+        if not sk or sk.current_level <= 0:
+            return False
+        lv = int(sk.current_level)
+        count = 4 + (lv - 1)
+        damage = 180.0 + 80.0 * (lv - 1)
+        radius = 110.0 + 18.0 * (lv - 1)
+        _ang = math.radians(float(angle if angle is not None else getattr(pl, "facing_angle", 0.0) or 0.0))
+        _max_len = 780.0 + 90.0 * (lv - 1)
+        _ratio = max(0.25, min(1.0, float(distance_ratio or 1.0)))
+        _length = _max_len * _ratio
+        _width = 116.0 + 18.0 * (lv - 1)
+        _ux, _uy = math.cos(_ang), math.sin(_ang)
+        _px, _py = -_uy, _ux
+        _swarm = getattr(self, "drone_swarm", None)
+        if not isinstance(_swarm, list):
+            _swarm = []
+            self.drone_swarm = _swarm
+        for _i in range(count):
+            _off = 0.0 if count <= 1 else (_i - (count - 1) / 2.0) * (_width / max(1, count - 1))
+            _sx = float(pl.x) + _px * _off
+            _sy = float(pl.y) + _py * _off
+            _ex = float(pl.x) + _ux * _length + _px * _off
+            _ey = float(pl.y) + _uy * _length + _py * _off
+            _swarm.append({
+                "x": _sx, "y": _sy,
+                "sx": _sx, "sy": _sy,
+                "ex": _ex, "ey": _ey,
+                "angle": _ang, "speed": 520.0 + 18.0 * lv,
+                "turn": 5.2,
+                "seek": (960.0 + 55.0 * lv) * (1.35 if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None) else 1.0),
+                "damage": damage, "radius": radius,
+                "owner": pl, "team": int(getattr(pl, "team_id", 0) or 0),
+                "delay": 0.09 * _i, "life": 7.0,
+                "target": None, "acquire_t": 0.0, "trail_t": 0.0,
+                "alive": True,
+            })
+        try:
+            self.assets.play_sound("drone_launch")
+        except Exception:
+            pass
+        self.floating_texts.append(FloatingText(
+            pl.x, pl.y - 48, f"游隼蜂群 ×{count}", color=(255, 170, 80), lifetime=1.6))
+        return True
+
+    def _drone_pick_target(self, dr):
+        """敌方玩家最高优先级，其次最近僵尸。"""
+        _owner = dr.get("owner")
+        _best, _best_score = None, 1e18
+        try:
+            for _p in self._alive_players():
+                if _p is _owner:
+                    continue
+                if int(getattr(_p, "team_id", 0) or 0) == int(dr.get("team", 0) or 0):
+                    continue
+                _d = math.hypot(_p.x - dr["x"], _p.y - dr["y"])
+                if _d <= dr["seek"] and _d < _best_score:
+                    _best, _best_score = _p, _d
+        except Exception:
+            pass
+        if _best is not None:
+            return _best
+        try:
+            for _e in list(getattr(self, "enemies", []) or []):
+                if not getattr(_e, "alive", False):
+                    continue
+                _d = math.hypot(_e.x - dr["x"], _e.y - dr["y"])
+                if _d <= dr["seek"] and _d < _best_score:
+                    _best, _best_score = _e, _d
+        except Exception:
+            pass
+        return _best
+
+    def _drone_explode(self, dr):
+        _x, _y = float(dr["x"]), float(dr["y"])
+        self.apply_area_damage(
+            _x, _y, float(dr["radius"]), float(dr["damage"]),
+            dtype="explosion", owner=dr.get("owner"), include_owner=False,
+            scale_by_dist=True, status_kind="burn", status_duration=2.0)
+        try:
+            self.particles.spawn_explosion(_x, _y, (255, 150, 60), 28)
+        except Exception:
+            pass
+        try:
+            self.assets.play_sound("explosion_small")
+        except Exception:
+            pass
+        dr["alive"] = False
+
+    def _update_drones(self, dt):
+        _swarm = getattr(self, "drone_swarm", None)
+        if not isinstance(_swarm, list) or not _swarm:
+            return
+        for _dr in list(_swarm):
+            if not _dr.get("alive", True):
+                try:
+                    _swarm.remove(_dr)
+                except Exception:
+                    pass
+                continue
+            _dr["delay"] = float(_dr.get("delay", 0.0)) - float(dt)
+            if _dr["delay"] > 0:
+                continue
+            _dr["life"] = float(_dr.get("life", 7.0)) - float(dt)
+            if _dr["life"] <= 0:
+                self._drone_explode(_dr)
+                continue
+            # 目标失效/超时则重新索敌
+            _t = _dr.get("target")
+            if _t is not None and (not getattr(_t, "alive", False)
+                                   or math.hypot(_t.x - _dr["x"], _t.y - _dr["y"]) > _dr["seek"] * 1.25):
+                _t = None
+                _dr["target"] = None
+            _dr["acquire_t"] = float(_dr.get("acquire_t", 0.0)) - float(dt)
+            if _t is None and _dr["acquire_t"] <= 0:
+                _t = self._drone_pick_target(_dr)
+                _dr["target"] = _t
+                _dr["acquire_t"] = 0.28
+            if _t is not None:
+                _want = math.atan2(_t.y - _dr["y"], _t.x - _dr["x"])
+                _aim = _want
+                _hit_r = max(22.0, float(getattr(_t, "size", 16) or 16) + 10.0)
+                if math.hypot(_t.x - _dr["x"], _t.y - _dr["y"]) <= _hit_r:
+                    self._drone_explode(_dr)
+                    continue
+            else:
+                _aim = math.atan2(_dr["ey"] - _dr["y"], _dr["ex"] - _dr["x"])
+                if math.hypot(_dr["ex"] - _dr["x"], _dr["ey"] - _dr["y"]) <= 30.0:
+                    self._drone_explode(_dr)
+                    continue
+            _cur = float(_dr.get("angle", 0.0))
+            _diff = (_aim - _cur + math.pi) % (math.pi * 2) - math.pi
+            _max_turn = float(_dr.get("turn", 5.0)) * float(dt)
+            _cur += max(-_max_turn, min(_max_turn, _diff))
+            _dr["angle"] = _cur
+            _sp = float(_dr.get("speed", 520.0))
+            _dr["x"] += math.cos(_cur) * _sp * float(dt)
+            _dr["y"] += math.sin(_cur) * _sp * float(dt)
+            _dr["trail_t"] = float(_dr.get("trail_t", 0.0)) - float(dt)
+            if _dr["trail_t"] <= 0:
+                _dr["trail_t"] = 0.05
+                try:
+                    self.particles.spawn_trail(_dr["x"], _dr["y"], (255, 160, 80))
+                except Exception:
+                    pass
+
+    def _skill_guided_rocket(self):
+        """猎隼巡航弹：发射后进入导弹视角，手动操舵。"""
+        pl = getattr(self, "player", None)
+        if pl is None:
+            return False
+        sk = pl.skill_tree.get_skill(SkillType.GUIDED_ROCKET)
+        if not sk or sk.current_level <= 0:
+            return False
+        lv = int(sk.current_level)
+        _ang = math.radians(float(getattr(pl, "facing_angle", 0.0) or 0.0))
+        _hp = 120.0 + 35.0 * (lv - 1)
+        self.guided_rocket = {
+            "x": float(pl.x) + math.cos(_ang) * 34.0,
+            "y": float(pl.y) + math.sin(_ang) * 34.0,
+            "angle": _ang, "speed": 620.0, "turn_rate": 2.5,
+            "hp": _hp, "max_hp": _hp,
+            "owner": pl, "team": int(getattr(pl, "team_id", 0) or 0),
+            "radius": 180.0 + 25.0 * (lv - 1),
+            "damage": 520.0 + 140.0 * (lv - 1),
+            "radar": (1500.0 + 100.0 * (lv - 1)) * (1.35 if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None) else 1.0),
+            "timer": 11.0 + lv, "armed": 0.35, "trail_t": 0.0,
+            "contacts": [], "alive": True,
+        }
+        self.missile_view = {"owner": pl, "id": id(pl)}
+        if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None):
+            self.floating_texts.append(FloatingText(
+                pl.x, pl.y - 64, "声呐引导 · 雷达增益", color=(120, 235, 255), lifetime=1.6))
+        try:
+            self.assets.play_sound("missile_launch")
+        except Exception:
+            pass
+        self.floating_texts.append(FloatingText(
+            pl.x, pl.y - 48, "猎隼巡航弹 · 已接管", color=(255, 210, 90), lifetime=1.8))
+        return True
+
+    def _rocket_detonate(self, reason="manual"):
+        gr = getattr(self, "guided_rocket", None)
+        if not isinstance(gr, dict):
+            return
+        _x, _y = float(gr["x"]), float(gr["y"])
+        self.apply_area_damage(
+            _x, _y, float(gr["radius"]), float(gr["damage"]),
+            dtype="explosion", owner=gr.get("owner"), include_owner=False,
+            scale_by_dist=True, status_kind="burn", status_duration=2.5)
+        try:
+            self.particles.spawn_explosion(_x, _y, (255, 180, 70), 52)
+        except Exception:
+            pass
+        try:
+            self.assets.play_sound("explosion")
+        except Exception:
+            pass
+        self.camera.shake(22, 0.35) if getattr(self, "camera", None) else None
+        self.guided_rocket = None
+        self.missile_view = None
+
+    def _guided_input(self, gr):
+        _mx, _my = 0.0, 0.0
+        _owner = gr.get("owner")
+        try:
+            _js = None
+            if _owner is not None and _owner is getattr(self, "player2", None) and getattr(self, "p2_controls", None):
+                _js = self.p2_controls.get("joystick")
+            if _js is None:
+                _js = getattr(self, "joystick", None)
+            if _js is not None:
+                _d = _js.get_direction()
+                if _d:
+                    _mx, _my = float(_d[0]), float(_d[1])
+        except Exception:
+            pass
+        if abs(_mx) < 0.01 and abs(_my) < 0.01:
+            try:
+                _k = pygame.key.get_pressed()
+                if _k[pygame.K_a] or _k[pygame.K_LEFT]:
+                    _mx -= 1.0
+                if _k[pygame.K_d] or _k[pygame.K_RIGHT]:
+                    _mx += 1.0
+                if _k[pygame.K_w] or _k[pygame.K_UP]:
+                    _my -= 1.0
+                if _k[pygame.K_s] or _k[pygame.K_DOWN]:
+                    _my += 1.0
+            except Exception:
+                pass
+        return _mx, _my
+
+    def _guided_radar(self, gr):
+        _out = []
+        _r = float(gr.get("radar", 1500.0))
+        try:
+            for _t in list(getattr(self, "enemies", []) or []):
+                if not getattr(_t, "alive", False):
+                    continue
+                _d = math.hypot(_t.x - gr["x"], _t.y - gr["y"])
+                if _d <= _r:
+                    _out.append({"x": float(_t.x), "y": float(_t.y), "dist": _d,
+                                 "player": False, "boss": bool(getattr(_t, "is_boss", False)),
+                                 "label": ""})
+            for _p in self._alive_players():
+                if _p is gr.get("owner"):
+                    continue
+                if int(getattr(_p, "team_id", 0) or 0) == int(gr.get("team", 0) or 0):
+                    continue
+                _d = math.hypot(_p.x - gr["x"], _p.y - gr["y"])
+                if _d <= _r:
+                    _out.append({"x": float(_p.x), "y": float(_p.y), "dist": _d,
+                                 "player": True, "boss": False,
+                                 "label": getattr(_p, "label", "P?")})
+        except Exception:
+            pass
+        _out.sort(key=lambda c: c["dist"])
+        gr["contacts"] = _out[:12]
+
+    def _update_guided_rocket(self, dt):
+        gr = getattr(self, "guided_rocket", None)
+        if not isinstance(gr, dict):
+            return
+        if not gr.get("alive", True) or not getattr(gr.get("owner"), "alive", False):
+            self._rocket_detonate("lost")
+            return
+        gr["armed"] = max(0.0, float(gr.get("armed", 0.0)) - float(dt))
+        gr["timer"] = float(gr.get("timer", 12.0)) - float(dt)
+        if gr["timer"] <= 0:
+            self._rocket_detonate("timeout")
+            return
+        _mx, _my = self._guided_input(gr)
+        if math.hypot(_mx, _my) > 0.18:
+            _want = math.atan2(_my, _mx)
+            _diff = (_want - float(gr["angle"]) + math.pi) % (math.pi * 2) - math.pi
+            _max_turn = float(gr.get("turn_rate", 2.5)) * float(dt)
+            gr["angle"] = float(gr["angle"]) + max(-_max_turn, min(_max_turn, _diff))
+        _sp = float(gr.get("speed", 620.0))
+        gr["x"] += math.cos(float(gr["angle"])) * _sp * float(dt)
+        gr["y"] += math.sin(float(gr["angle"])) * _sp * float(dt)
+        gr["trail_t"] = float(gr.get("trail_t", 0.0)) - float(dt)
+        if gr["trail_t"] <= 0:
+            gr["trail_t"] = 0.035
+            try:
+                self.particles.spawn_trail(gr["x"], gr["y"], (255, 190, 90))
+            except Exception:
+                pass
+        self._guided_radar(gr)
+        # 被敌方枪械/子弹击落（僵尸投射物 + 敌方玩家子弹）
+        _hit_r = 18.0
+        _bullet_lists = [getattr(self, "enemy_projectiles", None),
+                         getattr(self, "projectiles", None)]
+        for _bl in _bullet_lists:
+            if not isinstance(_bl, list):
+                continue
+            for _pr in list(_bl):
+                try:
+                    if not getattr(_pr, "alive", True):
+                        continue
+                    _po = getattr(_pr, "owner", None)
+                    if _po is not None and _po is gr.get("owner"):
+                        continue
+                    if _po is not None and int(getattr(_po, "team_id", 0) or 0) == int(gr.get("team", 0) or 0):
+                        continue
+                    # 玩家子弹列表里没有 owner 的通常是自己的炮塔/载具火力
+                    if _po is None and _bl is getattr(self, "projectiles", None):
+                        continue
+                    if math.hypot(float(_pr.x) - gr["x"], float(_pr.y) - gr["y"]) > _hit_r:
+                        continue
+                    gr["hp"] = float(gr.get("hp", 1.0)) - float(getattr(_pr, "damage", 10.0) or 10.0)
+                    _pr.alive = False
+                    try:
+                        _bl.remove(_pr)
+                    except Exception:
+                        pass
+                    try:
+                        self.particles.spawn_explosion(_pr.x, _pr.y, (255, 220, 120), 8)
+                    except Exception:
+                        pass
+                    if gr["hp"] <= 0:
+                        self._rocket_detonate("shot_down")
+                        return
+                except Exception:
+                    continue
+        # 射击键主动引爆（只在武装后）
+        if gr.get("armed", 0.0) <= 0.0:
+            _fire = False
+            try:
+                _btn = (getattr(self, "touch_buttons", {}) or {}).get("shoot")
+                if _btn is not None and getattr(_btn, "just_pressed", False):
+                    _fire = True
+                _owner = gr.get("owner")
+                if (not _fire and _owner is not None
+                        and _owner is getattr(self, "player2", None)
+                        and getattr(self, "p2_controls", None)):
+                    _b2 = self.p2_controls.get("shoot")
+                    if _b2 is not None and getattr(_b2, "just_pressed", False):
+                        _fire = True
+            except Exception:
+                pass
+            if not _fire:
+                try:
+                    _fire = bool(pygame.key.get_pressed()[pygame.K_SPACE]) and not bool(getattr(self, "_prev_space", False))
+                except Exception:
+                    _fire = False
+            try:
+                self._prev_space = bool(pygame.key.get_pressed()[pygame.K_SPACE])
+            except Exception:
+                pass
+            if _fire:
+                self._rocket_detonate("manual")
 
     def _skill_bulwark(self, angle=None):
         """在面前部署固定弧形壁垒。中心点固定，不随玩家移动。"""

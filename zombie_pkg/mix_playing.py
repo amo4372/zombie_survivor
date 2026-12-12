@@ -1440,17 +1440,7 @@ class PlayingMixin:
                     dmg, damage_type=dtype
                 ))
         self.player.buff_damage_events = []
-        # v2.9.31：战术扫描计时衰减
-        try:
-            if getattr(self, "scan_reveal_timer", 0.0) > 0:
-                self.scan_reveal_timer = max(0.0, self.scan_reveal_timer - dt)
-                if self.scan_reveal_timer <= 0.0:
-                    self.scan_reveal_radius = 0.0
-                    self.scan_targets = []
-                    self.scan_player_marks = []
-                    self.scan_mini_marks = []
-        except Exception:
-            pass
+        # v2.15.0：战术扫描的计时/脉冲/清理统一由 _update_scan 处理
         # v2.9.31：护甲耐久归零 → 爆甲提示
         try:
             if getattr(self.player, "_armor_break_pending", False):
@@ -1636,6 +1626,10 @@ class PlayingMixin:
                 _sb_now = self.touch_buttons.get("shoot")
                 auto_shoot = bool((_sb_now and _sb_now.pressed)
                                   or getattr(self.aim_button, 'is_shooting', False))
+
+        # v2.15.0：导弹视角下射击键改为「主动引爆」，不再触发射手武器
+        if getattr(self, "missile_view", None):
+            auto_shoot = False
 
         # v2.10.5：客户端本地子弹活不过一帧（net_client_frame 每帧清空 projectiles），
         # 所以客户端「不本地开枪」，只把 shoot 交给主机，伤害与弹道由主机快照回传。
@@ -3421,9 +3415,15 @@ class PlayingMixin:
         # v2.5.6：先同步视口尺寸（窗口缩放后玩家仍居中）
         self._sync_camera_viewports()
         _wbo = getattr(getattr(self, 'world', None), 'bounds', None)
-        self.camera.follow(self.player.x, self.player.y, dt, bounds=_wbo)
+        _gr_cam = getattr(self, "guided_rocket", None)
+        _mv = getattr(self, "missile_view", None)
+        _mv_owner = _mv.get("owner") if isinstance(_mv, dict) else None
+        if _gr_cam and _mv_owner is not None and _mv_owner is getattr(self, "player2", None) and self.camera2:
+            self.camera2.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
+        else:
+            self.camera.follow(self.player.x, self.player.y, dt, bounds=_wbo)
         if self.player2:
-            if self.camera2:
+            if self.camera2 and not (_gr_cam and _mv_owner is getattr(self, "player2", None)):
                 self.camera2.follow(self.player2.x, self.player2.y, dt, bounds=_wbo)
             # v2.1.3：P2 升级选卡时暂停 P2 游戏进程（怪物已脱锁，选卡完成后恢复）
             if not (self.player2 is not None and getattr(self.player2, 'upgrade_paused', False)):

@@ -447,6 +447,43 @@ class SkillCaster:
                            dash_length=15 * scale, gap_length=8 * scale, width=max(1, int(2 * scale)))
             pygame.draw.circle(screen, GREEN, (int(end_x), int(end_y)), int(8 * scale), max(1, int(2 * scale)))
             pygame.draw.circle(screen, (*GREEN[:3], 80), (int(end_x), int(end_y)), int(8 * scale))
+        elif skill_type == SkillType.SUICIDE_DRONE:
+            # 游隼蜂群：矩形投送走廊（长按决定长度）
+            _col = (255, 168, 80)
+            _len = max(120.0, dist * 0.92) * scale
+            _wid = 108.0 * scale
+            _ux, _uy = math.cos(self.angle), math.sin(self.angle)
+            _px2, _py2 = -_uy, _ux
+            _p1 = (px + _px2 * _wid / 2, py + _py2 * _wid / 2)
+            _p2 = (px - _px2 * _wid / 2, py - _py2 * _wid / 2)
+            _p3 = (_p2[0] + _ux * _len, _p2[1] + _uy * _len)
+            _p4 = (_p1[0] + _ux * _len, _p1[1] + _uy * _len)
+            _poly = [(int(_p1[0]), int(_p1[1])), (int(_p2[0]), int(_p2[1])),
+                     (int(_p3[0]), int(_p3[1])), (int(_p4[0]), int(_p4[1]))]
+            _ov = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+            pygame.draw.polygon(_ov, (*_col, 42), _poly)
+            screen.blit(_ov, (0, 0))
+            pygame.draw.polygon(screen, _col, _poly, max(1, int(2 * scale)))
+            for _k in range(4):
+                _fx = px + _ux * (_len * (_k + 0.5) / 4.0)
+                _fy = py + _uy * (_len * (_k + 0.5) / 4.0)
+                pygame.draw.circle(screen, _col, (int(_fx), int(_fy)), max(2, int(4 * scale)))
+            _tt = _cjk_font(max(12, int(14 * scale))).render("游隼蜂群", True, _col)
+            screen.blit(_tt, (int(px) - _tt.get_width() // 2, int(py) - 34))
+        elif skill_type == SkillType.GUIDED_ROCKET:
+            _col = (255, 214, 96)
+            _ex = px + math.cos(self.angle) * max(160.0, dist * 0.35) * scale
+            _ey = py + math.sin(self.angle) * max(160.0, dist * 0.35) * scale
+            draw_dashed_line(screen, _col, (px, py), (int(_ex), int(_ey)),
+                             dash_length=14 * scale, gap_length=8 * scale,
+                             width=max(2, int(3 * scale)))
+            pygame.draw.polygon(screen, _col, [
+                (int(_ex), int(_ey)),
+                (int(_ex - math.cos(self.angle - 0.5) * 16 * scale), int(_ey - math.sin(self.angle - 0.5) * 16 * scale)),
+                (int(_ex - math.cos(self.angle + 0.5) * 16 * scale), int(_ey - math.sin(self.angle + 0.5) * 16 * scale)),
+            ])
+            _tt = _cjk_font(max(12, int(14 * scale))).render("猎隼巡航弹 · 导弹视角", True, _col)
+            screen.blit(_tt, (int(px) - _tt.get_width() // 2, int(py) - 34))
         elif skill_type == SkillType.FEARLESS_CHARGE:
             # v2.7.0 无畏冲锋预瞄：沿面朝方向的冲锋轨迹箭头
             _ch_len = dist * scale
