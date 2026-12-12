@@ -133,7 +133,7 @@ for wt in (WeaponType.PISTOL, WeaponType.SMG, WeaponType.RIFLE, WeaponType.AWP,
     g.player.aim_hold_time = 0.0
     g.player.update_aim_state(True, 0.0)
     _f0 = g.player.aim_fan_half
-    g.player.aim_hold_time = 1.9
+    g.player.aim_hold_time = 2.4
     g.player.update_aim_state(True, 0.0)
     _f1 = g.player.aim_fan_half
     _fans[wt] = (_f0, _f1)
@@ -146,7 +146,7 @@ check(_fans[WeaponType.RIFLE][0] >= 0.34,
 check(_fans[WeaponType.RIFLE][0] > _fans[WeaponType.SMG][0] > _fans[WeaponType.PLASMA_SNIPER][0],
       "起手宽度：步枪 > 冲锋枪 > 狙击")
 
-# 连续开火不放大、不抖动扇形
+# 连续开火：扇形扩大 + 抖动（v2.12.1）
 g = new_game()
 g.player.weapons = [Weapon(WeaponType.SMG)]
 g.player.current_weapon_index = 0
@@ -161,9 +161,13 @@ for _ in range(90):
     touch(g, [])
     g.update(1 / 60)
     _fans_seq.append(g.player.aim_fan_half)
-_worst = max((_fans_seq[i] - _fans_seq[i - 1]) for i in range(1, len(_fans_seq)))
-check(_worst <= 0.0005, f"连续开火扇形不扩大（最大回升 {_worst:.6f}）")
-check(_fans_seq[-1] < _fans_seq[0] * 0.5, f"连续开火期间仍持续收拢（{_fans_seq[0]:.3f}→{_fans_seq[-1]:.3f}）")
+_bloom = max(_fans_seq)
+check(_bloom > _fans_seq[0] * 1.4,
+      f"连续开火扇形明显扩大（{_fans_seq[0]:.3f}→{_bloom:.3f}）")
+check(g.player.aim_fan_jitter > 0.02,
+      f"连续开火扇形抖动（jitter={g.player.aim_fan_jitter:.3f}）")
+check(g.player.get_current_weapon().heat > 0.3,
+      f"连续开火热量累积（heat={g.player.get_current_weapon().heat:.2f}）")
 
 # 不强制 aim/shoot 分离：HUD 里设成同坐标就保持同坐标
 g = new_game()
@@ -204,8 +208,8 @@ check(_s0 <= 0.08 and _s1 < _s0 * 0.3, f"瞄准收束 {_s0:.3f}→{_s1:.3f}")
 check(_hip <= 0.08, f"腰射初始散布很小（{_hip:.3f}）")
 w.heat = 1.0
 check(w.effective_spread(p) > _s1 * 3.0, "满热时散布显著变大")
-w.update(1.0)
-check(w.heat < 0.6, f"停火 1 秒热量衰减（heat={w.heat:.2f}）")
+w.update(2.0)
+check(w.heat < 0.8, f"停火 2 秒热量衰减（heat={w.heat:.2f}）")
 
 # --------------------------------------------------------------------------
 print("[4] 弑星者（等离子狙击）参数与高速弹结算顺序")

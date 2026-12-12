@@ -135,6 +135,7 @@ class Player:
         self.aim_hold_time = 0.0
         self.aim_settle = 0.0
         self.aim_fan_half = 0.06
+        self.aim_fan_jitter = 0.0
 
         # 钢铁意志特效
         self.steel_will_active = False
@@ -338,10 +339,18 @@ class Player:
         if settle_time > 0:
             settle = max(0.0, min(1.0, self.aim_hold_time / settle_time))
         self.aim_settle = settle
-        # v2.12.1：扇形只跟"按住瞄准的收束进度"有关，不吃 heat、
-        # 不随开火跳动；连续射击不会让扇形变大。各枪型起手/收拢角见
-        # Weapon.aim_fan_profile()。
-        self.aim_fan_half = _v0 + (_v1 - _v0) * settle
+        _heat = 0.0
+        if w is not None:
+            try:
+                _heat = max(0.0, min(1.0, float(getattr(w, "heat", 0.0) or 0.0)))
+            except Exception:
+                _heat = 0.0
+        # v2.12.1：各枪型起手/收拢角不同（步枪起手最大、狙击收得最紧）；
+        # 连续开火让扇形扩张并抖动，热量越高越明显。
+        _fan = _v0 + (_v1 - _v0) * settle
+        _fan *= (1.0 + 3.8 * _heat)
+        self.aim_fan_half = max(0.006, _fan)
+        self.aim_fan_jitter = _heat * 0.10
 
     def update(self, dt, move_x, move_y, mouse_angle, world=None, sprinting=False):
         # v2.9.20 冰冻 debuff 化：status.freeze 是权威，frozen_timer 只是旧链路镜像。

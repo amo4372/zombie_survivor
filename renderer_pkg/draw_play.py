@@ -3299,15 +3299,24 @@ def draw_charge_spread_fan(self, player, cam_x, cam_y, scale, viewport_x=0):
             _R = max(70, min(_R, int(640 * scale)))
         _px = int((getattr(player, 'x', 0) - cam_x) * scale)
         _py = int((getattr(player, 'y', 0) - cam_y) * scale)
+        # v2.12.1：连续开火时扇形抖动（热量越高抖得越明显），
+        # 只抖预览弧，不改变真实朝向/弹道。
+        _jit = float(getattr(player, 'aim_fan_jitter', 0.0) or 0.0) if _aiming else 0.0
+        _tt = pygame.time.get_ticks() / 1000.0
+        _jx = int(math.sin(_tt * 47.0) * _jit * 26.0)
+        _jy = int(math.cos(_tt * 41.0) * _jit * 26.0)
+        _px += _jx
+        _py += _jy
         _half = max(0.006, min(1.2, float(_spread)))
         _a0 = math.radians(_ang) - _half
         _a1 = math.radians(_ang) + _half
-        _stable = _ratio >= 0.999
+        _stable = _ratio >= 0.999 and _jit < 0.02
         _col = (120, 255, 170) if _stable else (255, 190, 90)
         # 弧形边界（21 点足够平滑，零 Surface 不吃性能）
         _edge = []
         for _i in range(21):
             _a = _a0 + (_a1 - _a0) * (_i / 20)
+            _a += math.sin(_tt * 36.0 + _i * 0.9) * _jit * 0.6
             _edge.append((int(_px + math.cos(_a) * _R), int(_py + math.sin(_a) * _R)))
         _wdt = max(1, int(2 * scale))
         pygame.draw.lines(self.screen, _col, False, _edge, _wdt)
@@ -3318,6 +3327,7 @@ def draw_charge_spread_fan(self, player, cam_x, cam_y, scale, viewport_x=0):
         _dim = (max(0, _col[0] // 2), max(0, _col[1] // 2), max(0, _col[2] // 2))
         for _f in (0.2, 0.4, 0.6, 0.8):
             _a = _a0 + (_a1 - _a0) * _f
+            _a += math.sin(_tt * 36.0 + _f * 9.0) * _jit * 0.6
             _r0 = _R * 0.92
             pygame.draw.line(self.screen, _dim,
                              (int(_px + math.cos(_a) * _r0), int(_py + math.sin(_a) * _r0)),

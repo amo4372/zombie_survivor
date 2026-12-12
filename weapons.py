@@ -797,7 +797,10 @@ class Weapon:
         # v2.12.0：每打出一发抬升热量；霰弹类按弹丸数更快升温
         if projectiles:
             _pellets = max(1, int(getattr(self, "pellets", 1) or 1))
-            self.heat = min(1.0, self.heat + (0.16 if _pellets <= 1 else 0.10))
+            # 慢射武器（狙击）单发升温更高，保证"连续开火"也能看出扇形扩散
+            _fr = max(0.0, float(getattr(self, "fire_rate", 0.2) or 0.2))
+            _gain = 0.22 + 0.06 * min(1.0, _fr)
+            self.heat = min(1.0, self.heat + (_gain if _pellets <= 1 else _gain * 0.7))
         return projectiles
 
     def start_reload(self):
@@ -820,49 +823,41 @@ class Weapon:
         if refill and self.current_ammo != "∞":
             self.current_ammo = self.max_ammo
 
-    def aim_fan_profile(self):
-        """v2.12.1：瞄准扇形的（起手半角, 收拢半角）。
-
-        扇形只表达"这一枪能打多准"，不参与子弹散布计算。
-        不同枪械给不同手感：
-        - 步枪起手最大（0.36 rad），压枪后收得很紧；
-        - 狙击起手较小、最终极紧（0.003 rad），像镜内十字；
-        - 霰弹枪起手最散、收拢后仍保留明显扩散。
-        """
-        wt = getattr(self, "weapon_type", None)
-        _sniper = {WeaponType.SNIPER, WeaponType.AWP, WeaponType.SEMI_AUTO_SNIPER,
-                   WeaponType.RAILGUN, WeaponType.PLASMA_SNIPER}
-        _rifle = {WeaponType.RIFLE, WeaponType.AK47, WeaponType.M4A1,
-                  WeaponType.SCAR, WeaponType.LMG, WeaponType.PLASMA_RIFLE}
-        _smg = {WeaponType.SMG, WeaponType.UMP45, WeaponType.P90,
-                WeaponType.MACHINE_GUN, WeaponType.MINIGUN}
-        _shotgun = {WeaponType.SHOTGUN, WeaponType.DOUBLE_BARREL, WeaponType.AA12}
-        _pistol = {WeaponType.PISTOL, WeaponType.REVOLVER, WeaponType.DESERT_EAGLE}
-        _heavy = {WeaponType.ROCKET_LAUNCHER, WeaponType.GRENADE_LAUNCHER,
-                  WeaponType.FLAMETHROWER, WeaponType.CROSSBOW}
-        if getattr(self, "is_melee", False):
-            return (0.45, 0.11)
-        if getattr(self, "is_sniper", False) or wt in _sniper:
-            return (0.12, 0.0055)
-        if wt in _shotgun:
-            return (0.46, 0.10)
-        if wt in _rifle:
-            return (0.36, 0.015)
-        if wt in _smg:
-            return (0.30, 0.026)
-        if wt in _heavy:
-            return (0.38, 0.05)
-        if wt in _pistol:
-            return (0.24, 0.012)
-        return (0.28, 0.02)
-
     def aim_settle_seconds(self):
         """瞄准扇形收束到最小所需时间（秒）。"""
         if getattr(self, "is_melee", False) or getattr(self, "is_throwable", False):
             return 0.75
         if getattr(self, "is_sniper", False) or float(getattr(self, "range", 0) or 0) >= 1400:
-            return 1.75
+            return 2.2
         return 1.05
+
+    def aim_fan_profile(self):
+        """v2.12.1：每种武器的「起手扇形 / 完全收束扇形」半角（弧度）。
+
+        步枪起手最大（先泼水再收），狙击最紧（收束后几乎是一条细缝），
+        冲锋枪介于两者之间；霰弹枪最散。
+        """
+        wt = getattr(self, "weapon_type", None)
+        if getattr(self, "is_melee", False) or getattr(self, "is_throwable", False):
+            return (0.12, 0.020)
+        if getattr(self, "is_sniper", False) or float(getattr(self, "range", 0) or 0) >= 1400:
+            return (0.12, 0.006)
+        try:
+            if wt in (WeaponType.RIFLE, WeaponType.AK47, WeaponType.M4A1,
+                      WeaponType.SCAR, WeaponType.PLASMA_RIFLE):
+                return (0.46, 0.043)
+            if wt in (WeaponType.SMG, WeaponType.UMP45, WeaponType.P90):
+                return (0.34, 0.075)
+            if wt in (WeaponType.SHOTGUN, WeaponType.AA12, WeaponType.DOUBLE_BARREL):
+                return (0.48, 0.150)
+            if wt in (WeaponType.LMG, WeaponType.MINIGUN,
+                      WeaponType.MACHINE_GUN, WeaponType.FLAMETHROWER):
+                return (0.40, 0.085)
+            if wt in (WeaponType.PISTOL, WeaponType.REVOLVER, WeaponType.DESERT_EAGLE):
+                return (0.30, 0.040)
+        except Exception:
+            pass
+        return (0.30, 0.050)
 
     def effective_spread(self, player=None):
         """v2.12.0 实际散布 = (腰射基础 / 瞄准收束) × (1 + 连续开火热量)。
@@ -893,9 +888,9 @@ class Weapon:
         return s * (1.0 + 2.4 * heat)
 
     def update(self, dt):
-        # v2.12.0：热量衰减。约 2.2 秒从满热回到常温。
+        # v2.12.0：热量衰减（连续射击时累积，停火数秒逐步回到常温）。
         if self.heat > 0:
-            self.heat = max(0.0, self.heat - dt * 0.45)
+            self.heat = max(0.0, self.heat - dt * 0.14)
         if self.cooldown_timer > 0:
             self.cooldown_timer -= dt
 
