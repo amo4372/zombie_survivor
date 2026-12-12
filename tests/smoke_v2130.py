@@ -91,6 +91,7 @@ check(len(tabs) == 2 and "世界观" not in "".join(tabs), f"图鉴仅两标签�
 check(codex.MONSTER_CODEX["BOSS_LONG"]["name"].startswith("龙某"), "龙某·第七席")
 check(codex.MONSTER_CODEX["BOSS_XIANG"]["name"].startswith("向某"), "向某·第九席")
 check("S-7" in codex.MONSTER_CODEX["BOSS_WANG"]["lore"], "王某 lore 提到 S-7")
+check(codex.MONSTER_CODEX["BOSS_WANG"]["name"] == "王某·守门人", "王某场内/图鉴名称统一")
 check("校园恶霸" not in codex.MONSTER_CODEX["BOSS_LONG"]["lore"], "龙某旧 lore 已清除")
 check("前研究员" not in codex.MONSTER_CODEX["BOSS_WANG"]["lore"], "王某旧 lore 已清除")
 check("病毒" not in "".join(m.get("lore", "") for m in codex.MONSTER_CODEX.values()),
