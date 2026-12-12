@@ -911,7 +911,19 @@ class PlayMixin:
                 pygame.draw.rect(self.screen, (255, 100, 100), (bar_x, bar_y, int(bar_width * progress), bar_height))
 
         # 绘制敌人
+        _vw, _vh = self.screen.get_width(), self.screen.get_height()
         for enemy in self.game.enemies:
+            # v2.12.0 性能：屏幕外剔除。尸潮时 90% 僵尸在视口外，
+            # 旧版仍然逐个走完整 Enemy.draw（贴图/血条/状态图标），
+            # 地狱模式同屏几百只时纯属白烧 GPU/CPU。
+            try:
+                _ex = (enemy.x - cam_x) * scale
+                _ey = (enemy.y - cam_y) * scale
+                _m = max(80.0, float(getattr(enemy, "size", 16) or 16) * scale * 4.0)
+                if _ex < -_m or _ex > _vw + _m or _ey < -_m or _ey > _vh + _m:
+                    continue
+            except Exception:
+                pass
             # v2.9.34：烟雾中的敌人完全不可见（不渲染本体/血条/前摇）
             try:
                 if self.game.is_in_smoke(enemy.x, enemy.y):
@@ -1359,12 +1371,16 @@ class PlayMixin:
             # v2.9.17：P1 在触控/键控下 _awm_saved 可能没被赋值，
             # 但蓄力收敛已经在跑（_charge_spread 有值）→ 扇形不该消失。
             # 只要"蓄力进行中"就画，松开后 _charge_spread 会被清空。
-            _owner = getattr(self, '_view_owner', player)
+            _owner = getattr(self, '_view_owner', None) or player
             _charge_on = (getattr(_owner, '_awm_saved', None) is not None
                           or getattr(_owner, '_charge_active', False))
-            if (_charge_on
-                    and getattr(_owner, '_charge_spread', None) is not None
+            # v2.12.0：瞄准摇杆按住时，所有武器都显示预瞄扇形（不只是蓄力枪）
+            _aim_on = bool(getattr(_owner, 'aiming', False))
+            _has_fan = ((_aim_on and getattr(_owner, 'aim_fan_half', 0) > 0)
+                        or (_charge_on and getattr(_owner, '_charge_spread', None) is not None))
+            if (_has_fan
                     and getattr(_owner, 'downed', False) is False):
+                self._aim_fan_active = _aim_on
                 # 只画本视口主人的扇形；别人的蓄力状态绝不在本视口出现
                 draw_charge_spread_fan(self, _owner, cam_x, cam_y, scale,
                                        viewport_x=viewport_x)
@@ -3248,64 +3264,61 @@ def compute_zoom_cam(camera, player, zoom, shake_x=0.0, shake_y=0.0):
 
 
 def draw_charge_spread_fan(self, player, cam_x, cam_y, scale, viewport_x=0):
-    """蓄力时绘制"子弹散布扇形"
+    """v2.12.0 预瞄散布扇形（瞄准摇杆 / 蓄力武器共用）。
 
-    扇形圆心角随蓄力时长**由大变小**：起始是一个很宽的大扇形（表示子弹
-    散布很大、打不准），随蓄力收敛到阈值后变成极窄的一条（表示稳定精准）。
-    达到最小散布后扇形变色提示"已稳定"。
+    规则：
+    - 一开始是**大圆心角扇形**，按住瞄准后圆心角逐渐收小（不是直线）；
+    - 狙击类武器扇形半径更远（视野更广），普通武器较短；
+    - 只画弧形边界与两条边缘，不画中心直线、不填充实心。
     """
     try:
-        _ratio = float(getattr(player, '_charge_ratio', 0.0) or 0.0)
-        _spread = getattr(player, '_charge_spread', None)
+        _aiming = bool(getattr(player, 'aiming', False))
+        if _aiming:
+            _ratio = float(getattr(player, 'aim_settle', 0.0) or 0.0)
+            _spread = getattr(player, 'aim_fan_half', None)
+        else:
+            _ratio = float(getattr(player, '_charge_ratio', 0.0) or 0.0)
+            _spread = getattr(player, '_charge_spread', None)
         if _spread is None:
             return
         _ang = float(getattr(player, 'facing_angle', 0.0) or 0.0)
         _w = player.get_current_weapon() if hasattr(player, 'get_current_weapon') else None
         _rng = float(getattr(_w, 'range', 900) or 900)
-        # 扇形半径取武器射程（屏幕上按 scale 换算）
-        _R = int(_rng * scale * 0.55)
-        _R = max(60, min(_R, 1400))
-        # v2.9.20：扇形画在视口 subsurface 里，坐标已是**视口局部**，
-        # 不能加 viewport_x（那会把整个扇形推到视口外）；参数保留兼容调用点。
+        _is_sniper = bool(getattr(_w, 'is_sniper', False)) or _rng >= 1400
+        # 扇形半径：狙击显著更远，普通武器只到中距离
+        _vw, _vh = self.screen.get_size()
+        if _is_sniper:
+            _R = int(_rng * scale * 0.95)
+            # 狙击扇形更远，但不能远到整条弧都在屏幕外（那样只剩两条长线）
+            _R = max(220, min(_R, int(min(_vw, _vh) * 0.72)))
+        else:
+            _R = int(max(180.0, min(620.0, _rng * 0.70)) * scale)
+            _R = max(70, min(_R, int(640 * scale)))
         _px = int((getattr(player, 'x', 0) - cam_x) * scale)
         _py = int((getattr(player, 'y', 0) - cam_y) * scale)
-        # v2.9.14：_spread 本身就是**弧度半角**（fire 里直接用
-        # random.uniform(-s, s)），旧版又乘 2.2 把扇形画成实际弹道的
-        # 两倍宽，看着"扇形很大但子弹笔直"。现在所见即所得。
-        _half = max(0.004, min(1.2, float(_spread)))
+        _half = max(0.006, min(1.2, float(_spread)))
         _a0 = math.radians(_ang) - _half
         _a1 = math.radians(_ang) + _half
         _stable = _ratio >= 0.999
         _col = (120, 255, 170) if _stable else (255, 190, 90)
-        # v2.9.15：**不填充实心多边形**。旧版用不透明色直接 polygon 到主屏，
-        # 整块橙色盖住游戏画面（用户反馈"扇形不透明"）；用全屏 SRCALPHA
-        # 又会吃性能。现在只画边界 + 少量放射细线，零 Surface、完全不遮挡。
-        _R = min(_R, int(360 * scale))
+        # 弧形边界（21 点足够平滑，零 Surface 不吃性能）
         _edge = []
         for _i in range(21):
             _a = _a0 + (_a1 - _a0) * (_i / 20)
             _edge.append((int(_px + math.cos(_a) * _R), int(_py + math.sin(_a) * _R)))
-        pygame.draw.lines(self.screen, _col, False, _edge, max(1, int(2 * scale)))
-        pygame.draw.line(self.screen, _col, (_px, _py), _edge[0], max(1, int(2 * scale)))
-        pygame.draw.line(self.screen, _col, (_px, _py), _edge[-1], max(1, int(2 * scale)))
-        # 三条淡放射线表示"散布范围"（颜色压暗，不遮画面）
-        _dim = (_col[0] // 2, _col[1] // 2, _col[2] // 2)
-        for _f in (0.25, 0.5, 0.75):
+        _wdt = max(1, int(2 * scale))
+        pygame.draw.lines(self.screen, _col, False, _edge, _wdt)
+        # 两条边缘（从玩家位置出发，是扇形边而不是瞄准直线）
+        pygame.draw.line(self.screen, _col, (_px, _py), _edge[0], _wdt)
+        pygame.draw.line(self.screen, _col, (_px, _py), _edge[-1], _wdt)
+        # 弧上刻度：强化"这是范围"的视觉，不引入中心线
+        _dim = (max(0, _col[0] // 2), max(0, _col[1] // 2), max(0, _col[2] // 2))
+        for _f in (0.2, 0.4, 0.6, 0.8):
             _a = _a0 + (_a1 - _a0) * _f
-            pygame.draw.line(self.screen, _dim, (_px, _py),
+            _r0 = _R * 0.92
+            pygame.draw.line(self.screen, _dim,
+                             (int(_px + math.cos(_a) * _r0), int(_py + math.sin(_a) * _r0)),
                              (int(_px + math.cos(_a) * _R), int(_py + math.sin(_a) * _R)), 1)
-        pygame.draw.line(self.screen, _col, (_px, _py),
-                         (int(_px + math.cos(math.radians(_ang)) * _R),
-                          int(_py + math.sin(math.radians(_ang)) * _R)),
-                         max(1, int(2 * scale)))
-        # 收敛进度文字
-        try:
-            _g = self.game
-            _txt = ("已稳定" if _stable else f"收束 {int(_ratio * 100)}%")
-            _s = _g.font_small.render(_txt, True, _col)
-            self.screen.blit(_s, (_px - _s.get_width() // 2, _py - int(46 * scale)))
-        except Exception:
-            pass
     except Exception:
         pass
 

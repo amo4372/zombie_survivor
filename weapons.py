@@ -300,6 +300,8 @@ class Weapon:
         self.level = level
         self.cooldown_timer = 0
         self.shake_intensity = 2
+        # v2.12.0：开火热量（0~1）。连续开火抬升散布，停火自然冷却。
+        self.heat = 0.0
         # 近战攻击标记
         self.melee_attack_triggered = False
         self.melee_attack_angle = 0
@@ -533,7 +535,7 @@ class Weapon:
                 # 因此**完全无视掩体**（ignore_cover 在 mix_playing 的障碍物判定里跳过）。
                 # 弹容 20，换弹/充能 4.8s，属于「打空就很难受」的高风险武器。
                 "name": "弑星者", "damage": 420, "fire_rate": 1.5,
-                "range": 3200, "speed": 96, "spread": 0.0, "pierce": 3,
+                "range": 3200, "speed": 96, "spread": 0.004, "pierce": 10,
                 "is_plasma": True, "ignore_cover": True, "is_sniper": True,
                 "color": (150, 240, 255), "projectile_size": 7, "shake": 20,
                 "desc": "传说级等离子狙击步枪：近光速弹丸无视掩体，单发毁灭；"
@@ -613,6 +615,16 @@ class Weapon:
             pass
         for k, v in config.items():
             setattr(self, k, v)
+        # v2.12.0：老玩家本地 game_data.db 里弑星者还是 pierce=3 / spread=0，
+        # 数据库是权威值，会在代码配置之后覆盖。这里做一次"只向上修"的兜底，
+        # 保证高速弹不再打两三只就停，预览扇形也有可收束的基准散布。
+        try:
+            if self.weapon_type == WeaponType.PLASMA_SNIPER:
+                self.pierce = max(10, int(getattr(self, "pierce", 0) or 0))
+                if float(getattr(self, "spread", 0.0) or 0.0) <= 0.0:
+                    self.spread = 0.006
+        except Exception:
+            pass
         # v2.9.14 蓄力武器散布兜底：数据库是权威，但老库/源码里
         # AWM 的 spread 列仍是 0（历史上"扇形在收窄、子弹笔直"的根因）。
         # 有 charge_spread_max 却没基础散布时，取其 45% 作为平射散布。
@@ -724,8 +736,11 @@ class Weapon:
             # 但子弹依然笔直"——散布根本没生效。
             # v2.9.14：基础散布 = 武器 spread 与「蓄力上限」取大者，
             # 保证不蓄力直接平射也能看到明显散布（此前 AWM spread=0）。
-            _eff_spread = max(float(getattr(self, "spread", 0.0) or 0.0),
-                              float(getattr(self, "charge_spread_max", 0.0) or 0.0) * 0.45)
+            # v2.12.0：统一走 effective_spread（瞄准收束 + 连续开火热量 + 腰射）
+            _eff_spread = self.effective_spread(player)
+            if getattr(self, "hold_charge", False):
+                _eff_spread = max(_eff_spread,
+                                  float(getattr(self, "charge_spread_max", 0.0) or 0.0) * 0.45)
             # v2.9.3：优先用开火瞬间固化的 _fire_spread（松开时保留的收敛值），
             # 其次才是仍在蓄力中的 _charge_spread
             _cs = getattr(player, "_fire_spread", None)
@@ -779,6 +794,10 @@ class Weapon:
             # v2.9.32：武器命中玩家附加 debuff（各类武器有各自的"打人状态"）
             proj.player_buff = _weapon_player_buff(self, player)
             projectiles.append(proj)
+        # v2.12.0：每打出一发抬升热量；霰弹类按弹丸数更快升温
+        if projectiles:
+            _pellets = max(1, int(getattr(self, "pellets", 1) or 1))
+            self.heat = min(1.0, self.heat + (0.16 if _pellets <= 1 else 0.10))
         return projectiles
 
     def start_reload(self):
@@ -801,7 +820,41 @@ class Weapon:
         if refill and self.current_ammo != "∞":
             self.current_ammo = self.max_ammo
 
+    def aim_settle_seconds(self):
+        """瞄准扇形收束到最小所需时间（秒）。"""
+        if getattr(self, "is_melee", False) or getattr(self, "is_throwable", False):
+            return 0.75
+        if getattr(self, "is_sniper", False) or float(getattr(self, "range", 0) or 0) >= 1400:
+            return 1.75
+        return 1.05
+
+    def effective_spread(self, player=None):
+        """v2.12.0 实际散布 = (腰射基础 / 瞄准收束) × (1 + 连续开火热量)。
+
+        - 初始散布很小：基础 spread 本身不大，瞄准后迅速收束到 12%；
+        - 连续开火：heat 每发上升，散布最多放大到约 3.4 倍；
+        - 腰射：不按瞄准摇杆时直接用基础 spread。
+        """
+        base = max(0.0, float(getattr(self, "spread", 0.0) or 0.0))
+        if base <= 0.0:
+            return 0.0
+        floor = float(getattr(self, "charge_spread_min", 0.0) or 0.0)
+        if floor <= 0.0:
+            floor = base * 0.12
+        floor = max(0.0, min(base, floor))
+        aiming = bool(getattr(player, "aiming", False)) if player is not None else False
+        settle = float(getattr(player, "aim_settle", 0.0) or 0.0) if player is not None else 0.0
+        if aiming:
+            s = base + (floor - base) * max(0.0, min(1.0, settle))
+        else:
+            s = base
+        heat = max(0.0, min(1.0, float(getattr(self, "heat", 0.0) or 0.0)))
+        return s * (1.0 + 2.4 * heat)
+
     def update(self, dt):
+        # v2.12.0：热量衰减。约 2.2 秒从满热回到常温。
+        if self.heat > 0:
+            self.heat = max(0.0, self.heat - dt * 0.45)
         if self.cooldown_timer > 0:
             self.cooldown_timer -= dt
 

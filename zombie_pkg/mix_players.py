@@ -390,7 +390,11 @@ class PlayerRegistryMixin:
                                    520.0)
             except Exception:
                 pass
-            _aiming = bool(_charge or _skill_d > 0.0)
+            # v2.12.0：狙击类武器按住瞄准摇杆时视野更广（普通武器不拉远）
+            _gun_aim = bool(getattr(player, "aiming", False) and _w is not None
+                            and (getattr(_w, "is_sniper", False) or _wr >= 1400))
+            _gun_want = (max(620.0, _wr * 0.85) if _gun_aim else 0.0)
+            _aiming = bool(_charge or _skill_d > 0.0 or _gun_aim)
             # v2.9.32：技能预瞄时，视野要能装下**整个技能范围圈**，
             # 不再只按"中心点距离"算 zoom（否则圈总有一半在屏幕外）。
             _aim_r = 0.0
@@ -408,7 +412,7 @@ class PlayerRegistryMixin:
                     pass
                 _target = _base
             else:
-                _want = max(_skill_d,
+                _want = max(_skill_d, _gun_want,
                             _wr * (0.35 + 0.65 * _ratio) if _charge else 0.0)
                 if _want <= 0 and _aim_r <= 0:
                     _target = _base

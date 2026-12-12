@@ -201,12 +201,11 @@ class HudMixin:
         """触控按钮位置调整 - 重新布局避免重叠，三列两行"""
         # 移动摇杆 - 左下角
         self.joystick = VirtualJoystick(120, BASE_HEIGHT - 120, 70)
-        # 攻击/瞄准摇杆 - 右下角
-        self.aim_button = AimButton(BASE_WIDTH - 500, BASE_HEIGHT - 145, 62)
-
-        # 触控按钮 - 三列两行布局，避免重叠
+        # v2.12.0：瞄准与射击彻底分开。
+        # 瞄准摇杆放在射击键左上方，只改朝向；射击键只负责开火。
+        self.aim_button = AimButton(BASE_WIDTH - 620, BASE_HEIGHT - 250, 68)
         self.touch_buttons = {
-            "shoot": TouchButton(BASE_WIDTH - 500, BASE_HEIGHT - 145, 62, "射击", RED),
+            "shoot": TouchButton(BASE_WIDTH - 500, BASE_HEIGHT - 145, 52, "射击", RED),
             "pause": TouchButton(60, 55, 38, "II", GRAY),
             "sprint": TouchButton(210, BASE_HEIGHT - 130, 40, "疾跑", AMBER),
             # v2.2.0 争分夺秒：主动结算按钮（仅 TIMED 模式显示）
@@ -275,6 +274,23 @@ class HudMixin:
         _set(self.throwable_switch_btn, "throwable_switch")
         _set(self.throwable_caster, "throwable_caster")
         _set(self.block_stick, "block")
+        # v2.12.0：旧存档里 aim 与 shoot 是同一个坐标（叠在一起），
+        # 直接加进来会让新瞄准摇杆又被射击键盖住。检测到重叠就把瞄准摇杆
+        # 移到射击键左上方的默认位。
+        try:
+            _sb = self.touch_buttons.get("shoot")
+            if self.aim_button is not None and _sb is not None:
+                if (abs(self.aim_button.base_x - _sb.base_x) < 80
+                        and abs(self.aim_button.base_y - _sb.base_y) < 80):
+                    if _sb.base_x < 600:
+                        _ax, _ay = 600, BASE_HEIGHT - 250
+                    elif _sb.base_x < 900:
+                        _ax, _ay = BASE_WIDTH - 620, BASE_HEIGHT - 250
+                    else:
+                        _ax, _ay = min(BASE_WIDTH - 40, _sb.base_x + 100), BASE_HEIGHT - 250
+                    self.aim_button.base_x, self.aim_button.base_y = _ax, _ay
+        except Exception:
+            pass
 
     def _save_hud_layout(self, target="单机"):
         """保存触控布局（单机→hud_layout / P1→mp_p1_layout / P2→p2_hud_layout）"""

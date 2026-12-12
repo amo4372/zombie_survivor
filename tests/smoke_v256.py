@@ -66,7 +66,7 @@ g.config.control_mode = ControlMode.TOUCH
 g.player.weapons = [Weapon(WeaponType.AWP)]
 g.player.current_weapon_idx = 0
 g.projectiles.clear()
-tgt = Enemy(g.player.x + 260, g.player.y, EnemyType.ZOMBIE_NORMAL, 1, None)
+tgt = Enemy(g.player.x + 90, g.player.y, EnemyType.ZOMBIE_NORMAL, 1, None)
 tgt.hp = 5000
 tgt.max_hp = 5000
 tgt.alive = True
@@ -75,42 +75,33 @@ hp0 = tgt.hp
 g.aim_button.is_shooting = True
 g.aim_button.angle = 0.0
 frames(g, 3, draw=False)
-check(len(g.projectiles) == 0, "AWM 按住时蓄力（未发射）")
+# v2.12.0 新规：触控射击按钮点按单发、长按连续发射（狙击同样不再蓄力）
+check(len(g.projectiles) >= 1, "AWM 触控按住即发射（v2.12.0 连发新规）")
 g.aim_button.is_shooting = False
 frames(g, 20, draw=False)
-check(len(g.projectiles) >= 1, "AWM 松开发射")
 check(tgt.hp < hp0, f"AWM 子弹命中远处僵尸（{hp0}→{tgt.hp}）")
 
-print("[2] AWM/轨道炮 蓄力预瞄（按住预览 / 拖拽跟随 / 松开开火 / 预瞄线不卡死）")
+print("[2] v2.12.0 触控射击：AWM/轨道炮按住即连发，不再走蓄力")
 g.config.control_mode = ControlMode.TOUCH
 g.player.weapons = [Weapon(WeaponType.AWP)]
 g.player.current_weapon_idx = 0
 g.projectiles.clear()
 g.aim_button.is_shooting = True
 g.aim_button.angle = 0.0
-frames(g, 2, draw=False)
-check(g.player._awm_saved is not None, "按住 → 进入蓄力（预瞄角已记录）")
-check(len(g.projectiles) == 0, "按住 → 不发射（未松开不发射）")
-g.aim_button.angle = 0.9
-frames(g, 2, draw=False)
-check(abs(g.player._awm_saved - 0.9) < 1e-6, "拖拽 → 预瞄角实时跟随")
+frames(g, 8, draw=False)
+check(len(g.projectiles) >= 1, "AWM 触控按住即发射")
 g.aim_button.is_shooting = False
 frames(g, 2, draw=False)
-check(len(g.projectiles) == 1, "松开 → 发射一发")
-check(g.player._awm_saved is None, "松开 → 预瞄线立即消失（不卡死）")
-# 轨道炮同样支持预瞄
+# 轨道炮同样直接连发
 g.player.weapons = [Weapon(WeaponType.RAILGUN)]
 g.player.current_weapon_idx = 0
 g.projectiles.clear()
 g.aim_button.is_shooting = True
 g.aim_button.angle = 0.2
-frames(g, 2, draw=False)
-check(g.player._awm_saved is not None and len(g.projectiles) == 0,
-      "轨道炮：按住蓄力不发射")
+frames(g, 8, draw=False)
+check(len(g.projectiles) >= 1, "轨道炮触控按住即发射")
 g.aim_button.is_shooting = False
 frames(g, 2, draw=False)
-check(len(g.projectiles) == 1 and g.player._awm_saved is None,
-      "轨道炮：松开开火且预瞄线消失")
 g.config.control_mode = ControlMode.KEYBOARD
 
 print("[3] 多人升级选卡（限时免伤 / 超时自动选卡 / 到期后重新被锁定）")

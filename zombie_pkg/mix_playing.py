@@ -25,6 +25,29 @@ from mod_loader import (load_all_mods, trigger_hook, HOOK_GAME_START, HOOK_GAME_
 from logger import GameLogger
 import updater
 
+
+def projectile_enemy_order(proj, enemies):
+    """v2.12.0：高速/穿透弹的命中结算顺序。
+
+    按目标在弹道方向上的投影距离由近到远排序。否则先进了远处目标、
+    把 pierce 次数耗光，弹道近处的僵尸就会整只漏伤（弑星者最明显）。
+    """
+    try:
+        _vx = float(getattr(proj, 'vx', 0.0) or 0.0)
+        _vy = float(getattr(proj, 'vy', 0.0) or 0.0)
+        _spd = math.hypot(_vx, _vy)
+        if _spd <= 0:
+            return enemies
+        if int(getattr(proj, 'pierce', 1) or 1) <= 1 and _spd < 55:
+            return enemies
+        _px = float(getattr(proj, 'x', 0.0) or 0.0)
+        _py = float(getattr(proj, 'y', 0.0) or 0.0)
+        return sorted(enemies,
+                      key=lambda e: ((float(getattr(e, 'x', 0.0) or 0.0) - _px) * _vx
+                                     + (float(getattr(e, 'y', 0.0) or 0.0) - _py) * _vy) / _spd)
+    except Exception:
+        return enemies
+
 # ============ 存档加密工具（内联，避免加密打包后外部依赖） ============
 _SAVE_CRYPT_KEY = b"Z0mb13_Surv1v0r_Save_Crypt_2024!@#$%"
 _SAVE_CRYPT_SALT = b"ZombieSaveSalt_2024"
@@ -1075,10 +1098,15 @@ class PlayingMixin:
             if sprint_btn and sprint_btn.pressed:
                 sprinting = True
 
-            # 攻击/瞄准摇杆
+            # v2.12.0：瞄准摇杆（只改朝向，不再开火）
             self.aim_button.handle_touch(_tev, self.scale)
             mouse_angle = self.aim_button.get_angle()
-            self.player.facing_angle = math.degrees(mouse_angle)
+            # 只有手指真的拖出了死区才改朝向；点一下中心不会让人物乱转。
+            _aim_has_dir = bool(self.aim_button.active and (
+                abs(getattr(self.aim_button, 'knob_offset_x', 0.0)) > 0.5
+                or abs(getattr(self.aim_button, 'knob_offset_y', 0.0)) > 0.5))
+            if _aim_has_dir:
+                self.player.facing_angle = math.degrees(mouse_angle)
 
             # === 技能轮盘处理 ===
             if self.skill_wheel_active:
@@ -1261,6 +1289,17 @@ class PlayingMixin:
                     _ss = getattr(self, '_settle_race_manual', None)
                     if _ss is not None:
                         _ss()
+
+        # v2.12.0：瞄准扇形随按住时长收束（触控摇杆按住才算瞄准）
+        try:
+            if self.config.control_mode == ControlMode.TOUCH:
+                self.player.facing_locked = True
+                self.player.update_aim_state(self.aim_button.active, dt)
+            else:
+                self.player.facing_locked = False
+                self.player.update_aim_state(False, dt)
+        except Exception:
+            pass
 
         move_len = math.hypot(move_x, move_y)
         if move_len > 1:
@@ -1589,7 +1628,11 @@ class PlayingMixin:
                 elif not getattr(self.player, 'fearless_charge_active', False):
                     auto_shoot = bool(mouse_left and self.player.can_act())
             else:
-                auto_shoot = self.aim_button.is_shooting
+                # v2.12.0：开火只由射击按钮决定（点按单发 / 长按连发）；
+                # 保留 aim_button.is_shooting 作为旧测试的兼容入口。
+                _sb_now = self.touch_buttons.get("shoot")
+                auto_shoot = bool((_sb_now and _sb_now.pressed)
+                                  or getattr(self.aim_button, 'is_shooting', False))
 
         # v2.10.5：客户端本地子弹活不过一帧（net_client_frame 每帧清空 projectiles），
         # 所以客户端「不本地开枪」，只把 shoot 交给主机，伤害与弹道由主机快照回传。
@@ -1616,6 +1659,7 @@ class PlayingMixin:
         except Exception:
             _charge_weapon = None
         if (_charge_weapon is not None and getattr(_charge_weapon, "hold_charge", False)
+                and self.config.control_mode != ControlMode.TOUCH
                 and not self.player.riot_gear.equipped
                 and float(getattr(self.player, "plasma_overload_timer", 0.0) or 0.0) <= 0):
             _saved_aim = getattr(self.player, "_awm_saved", None)
@@ -1855,7 +1899,8 @@ class PlayingMixin:
 
         # 防爆套装自动肘击
         if self.player.riot_gear.equipped and self.config.control_mode == ControlMode.TOUCH:
-            if self.aim_button.is_shooting and self.player.riot_gear.can_bash():
+            _sb_bash = self.touch_buttons.get("shoot")
+            if _sb_bash and _sb_bash.pressed and self.player.riot_gear.can_bash():
                 self._perform_bash(self.player.facing_angle)
 
         # v2.6.0：开发者面板禁用僵尸刷新（任一玩家开启则全局禁用）
@@ -3000,7 +3045,11 @@ class PlayingMixin:
             # 修复高速弹丸（AWM 34/帧、加特林弹幕、低帧率 dt=0.05）穿过目标导致碰撞事件丢失
             # v2.10.9：反射光只认发射源；目标若是玩家，路径上的僵尸全部穿过
             _st_en = getattr(proj, 'single_target', None)
-            for enemy in self.enemies:
+            # v2.12.0：高速弹（弑星者等）按「沿弹道的投影距离」由近到远结算。
+            # 旧版按 self.enemies 的生成顺序遍历，先撞上远处目标会把穿透次数
+            # 耗光，近处目标整段漏伤 —— 这是"子弹太快、路径上对象没伤害"的根因。
+            _enemy_iter = projectile_enemy_order(proj, self.enemies)
+            for enemy in _enemy_iter:
                 if enemy in proj.hits:
                     continue
                 if _st_en is not None and enemy is not _st_en:

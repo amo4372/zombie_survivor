@@ -296,8 +296,9 @@ class AimButton:
                     self.active = True
                     self.touch_id = event.get("id", 0)
                     self.press_start_time = time.time()
+                    # v2.12.0：瞄准摇杆只负责朝向/预瞄，不再兼任射击。
                     self.is_aiming = False
-                    self.is_shooting = True
+                    self.is_shooting = False
                     self._update_angle(pos[0], pos[1], bx, by)
             elif event["type"] == "move" and self.active:
                 if event.get("id", 0) == self.touch_id:
@@ -320,7 +321,9 @@ class AimButton:
         dx = tx - bx
         dy = ty - by
         dist = math.hypot(dx, dy)
-        if dist > 0:
+        # v2.12.0：中心死区。手指按在摇杆中心附近时不改朝向，
+        # 避免"点一下瞄准摇杆人物就突然转向"。
+        if dist > max(8.0, self.base_radius * 0.14):
             self.angle = math.atan2(dy, dx)
             r = self.base_radius
             if dist > r:

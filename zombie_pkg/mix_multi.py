@@ -202,8 +202,9 @@ class MultiplayerMixin:
         """同屏双人：P1 控件移到左半屏，新建 P2 控件（右半屏）；默认布局各自半屏内分散，避免误触"""
         # P1 控件重定位（左半屏 0-640 逻辑坐标）
         self.joystick = VirtualJoystick(130, BASE_HEIGHT - 120, 70)
-        self.aim_button = AimButton(500, BASE_HEIGHT - 150, 62)
-        self.touch_buttons["shoot"] = TouchButton(500, BASE_HEIGHT - 150, 62, "射击", RED)
+        # v2.12.0：瞄准摇杆（只转向）与射击键分开
+        self.aim_button = AimButton(600, BASE_HEIGHT - 250, 68)
+        self.touch_buttons["shoot"] = TouchButton(500, BASE_HEIGHT - 150, 52, "射击", RED)
         self.touch_buttons["pause"] = TouchButton(60, 55, 38, "II", GRAY)
         self.touch_buttons["sprint"] = TouchButton(220, BASE_HEIGHT - 135, 40, "疾跑", AMBER)
         self.skill_selector = SkillSelector(490, BASE_HEIGHT - 340, 42)
@@ -221,8 +222,8 @@ class MultiplayerMixin:
         # P2 控件（右半屏 640-1280 逻辑坐标）
         self.p2_controls = {
             "joystick": VirtualJoystick(640 + 130, BASE_HEIGHT - 120, 70),
-            "aim": AimButton(640 + 500, BASE_HEIGHT - 150, 62),
-            "shoot": TouchButton(640 + 500, BASE_HEIGHT - 150, 62, "射击", RED),
+            "aim": AimButton(640 + 600, BASE_HEIGHT - 250, 68),
+            "shoot": TouchButton(640 + 500, BASE_HEIGHT - 150, 52, "射击", RED),
             "pause": TouchButton(640 + 60, 55, 38, "II", GRAY),
             "sprint": TouchButton(640 + 220, BASE_HEIGHT - 135, 40, "疾跑", AMBER),
             "skill_selector": SkillSelector(640 + 490, BASE_HEIGHT - 340, 42),
@@ -263,6 +264,15 @@ class MultiplayerMixin:
             _set2(c2["joystick"], "joystick")
             _set2(c2["aim"], "aim")
             _set2(c2["shoot"], "shoot")
+            # v2.12.0：P2 旧存档里 aim/shoot 同坐标，检测重叠后把瞄准摇杆
+            # 挪到射击键左上方
+            try:
+                if (abs(c2["aim"].base_x - c2["shoot"].base_x) < 80
+                        and abs(c2["aim"].base_y - c2["shoot"].base_y) < 80):
+                    c2["aim"].base_x = min(BASE_WIDTH - 40, c2["shoot"].base_x + 100)
+                    c2["aim"].base_y = BASE_HEIGHT - 250
+            except Exception:
+                pass
             _set2(c2["pause"], "pause")
             _set2(c2["sprint"], "sprint")
             _set2(c2["skill_selector"], "skill_selector")
@@ -357,7 +367,9 @@ class MultiplayerMixin:
                 if dx or dy:
                     mx, my = dx, dy
             aim2 = self.p2_controls["aim"]
-            if aim2.is_shooting:
+            # v2.12.0：开火只由射击按钮决定；瞄准摇杆只负责朝向。
+            _sb2 = self.p2_controls.get("shoot")
+            if _sb2 and _sb2.pressed:
                 shoot = True
             if aim2.is_aiming:
                 pass
@@ -414,10 +426,15 @@ class MultiplayerMixin:
         angle = p2.facing_angle
         if self.config.control_mode == ControlMode.TOUCH and self.p2_controls:
             a2 = self.p2_controls["aim"]
+            # v2.12.0：只有瞄准摇杆能改朝向；不拖摇杆时保持原朝向，
+            # 不再自动扭头对准最近僵尸（那会让"朝向"脱离玩家操作）。
+            p2.facing_locked = True
             if a2.active and (a2.knob_offset_x or a2.knob_offset_y):
                 angle = math.degrees(math.atan2(a2.knob_offset_y, a2.knob_offset_x))
-            else:
-                angle = self._p2_auto_aim_angle(p2)
+            try:
+                p2.update_aim_state(a2.active, dt)
+            except Exception:
+                pass
         else:
             angle = self._p2_auto_aim_angle(p2)
         # ===== 移动 =====
@@ -484,7 +501,8 @@ class MultiplayerMixin:
             _p2_w_charge = p2.get_current_weapon() if (_veh2 is None or not _veh2.alive) else None
         except Exception:
             _p2_w_charge = None
-        if _p2_w_charge is not None and getattr(_p2_w_charge, "hold_charge", False):
+        if (_p2_w_charge is not None and getattr(_p2_w_charge, "hold_charge", False)
+                and self.config.control_mode != ControlMode.TOUCH):
             if shoot:
                 p2._awm_saved = math.radians(angle)   # 蓄力中：记录（实时更新）预瞄角
                 _p2_charge_blocked = True

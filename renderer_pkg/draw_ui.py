@@ -3332,8 +3332,8 @@ class UiMixin:
                 from ui import (VirtualJoystick, BlockStick, AimButton,
                                 TouchButton, SkillSelector, SkillCaster)
                 g.joystick = VirtualJoystick(120, BASE_HEIGHT - 120, 70)
-                g.aim_button = AimButton(780, BASE_HEIGHT - 145, 62)
-                g.touch_buttons["shoot"] = TouchButton(780, BASE_HEIGHT - 145, 62, "射击", RED)
+                g.aim_button = AimButton(BASE_WIDTH - 620, BASE_HEIGHT - 250, 68)
+                g.touch_buttons["shoot"] = TouchButton(BASE_WIDTH - 500, BASE_HEIGHT - 145, 52, "射击", RED)
                 g.touch_buttons["pause"] = TouchButton(60, 55, 38, "II", GRAY)
                 g.touch_buttons["sprint"] = TouchButton(210, BASE_HEIGHT - 130, 40, "疾跑", AMBER)
                 g.skill_selector = SkillSelector(1060, BASE_HEIGHT - 320, 42)

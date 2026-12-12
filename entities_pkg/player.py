@@ -130,6 +130,11 @@ class Player:
         # v2.11.0 弑星者专属技能·超新星倾泻（快速连发，不送无限弹）
         self.plasma_overload_timer = 0.0
         self.plasma_overload_level = 1
+        # v2.12.0 触控瞄准状态：只有瞄准摇杆能改朝向；预瞄扇形随时间收束
+        self.aiming = False
+        self.aim_hold_time = 0.0
+        self.aim_settle = 0.0
+        self.aim_fan_half = 0.06
 
         # 钢铁意志特效
         self.steel_will_active = False
@@ -138,6 +143,8 @@ class Player:
         self.invincible_timer = 0
         self.dash_timer = 0
         self.facing_angle = 0
+        # v2.12.0：触控模式下朝向只由瞄准摇杆写，Player.update 不再覆盖
+        self.facing_locked = False
         # v2.5.6：升级选卡保护倒计时（仅选卡刚开始的一小段时间免伤+脱锁，
         # 防止"卡在升级界面无限无敌"）
         self.upgrade_paused = False
@@ -302,6 +309,40 @@ class Player:
             self.riot_gear_cooldown = self.riot_gear_equip_cooldown
             return True
         return False
+
+    def update_aim_state(self, aiming, dt):
+        """v2.12.0：瞄准摇杆驱动的瞄准状态。
+
+        aiming=True 表示手指按在瞄准摇杆上（不要求拖出死区）。
+        按住时间越长，预瞄扇形越小；松开后快速回落，
+        下次按下重新从"大扇形"开始，保证手感一致。
+        """
+        self.aiming = bool(aiming)
+        if self.aiming:
+            self.aim_hold_time = min(4.0, self.aim_hold_time + dt)
+        else:
+            self.aim_hold_time = max(0.0, self.aim_hold_time - dt * 5.0)
+        try:
+            w = self.get_current_weapon()
+        except Exception:
+            w = None
+        base = 0.06
+        settle_time = 1.1
+        if w is not None:
+            try:
+                base = max(0.0, float(getattr(w, "spread", 0.0) or 0.0))
+                settle_time = float(getattr(w, "aim_settle_seconds", lambda: 1.1)())
+            except Exception:
+                pass
+        settle = 0.0
+        if settle_time > 0:
+            settle = max(0.0, min(1.0, self.aim_hold_time / settle_time))
+        self.aim_settle = settle
+        # 视觉扇形略比实际弹道宽一点，让"收拢"看得见；
+        # spread=0 的精确武器也给一个最小可视扇形（只影响预览，不影响弹道）。
+        _v0 = max(0.20, base * 3.0)       # 刚按下：大扇形
+        _v1 = max(0.018, base * 1.15)     # 稳定后：窄扇形
+        self.aim_fan_half = _v0 + (_v1 - _v0) * settle
 
     def update(self, dt, move_x, move_y, mouse_angle, world=None, sprinting=False):
         # v2.9.20 冰冻 debuff 化：status.freeze 是权威，frozen_timer 只是旧链路镜像。
@@ -475,7 +516,7 @@ class Player:
             else:
                 self.facing_angle += _max_step if _diff > 0 else -_max_step
             self.facing_angle = (self.facing_angle + 360) % 360
-        else:
+        elif not getattr(self, 'facing_locked', False):
             self.facing_angle = math.degrees(mouse_angle)
 
         for w in self.weapons:

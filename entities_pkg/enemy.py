@@ -721,13 +721,26 @@ class Enemy:
             self.x += move_dx
             self.y += move_dy
             return
-        _obs = list(getattr(world, 'obstacles', []) or [])
+        # v2.12.0 性能：旧版每个僵尸每帧 list(world.obstacles) 再逐个 colliderect，
+        # 尸潮 400 只 × 上千掩体 = 每帧几十万次矩形检测，地狱模式直接卡成幻灯片。
+        # 改用世界已有的空间网格，只取本次移动包围盒覆盖的格子。
         enemy_rect = pygame.Rect(self.x - self.size, self.y - self.size,
                                   self.size * 2, self.size * 2)
         new_rect = enemy_rect.copy()
         new_rect.x += move_dx
         new_rect.y += move_dy
-        _hit = any(new_rect.colliderect(o['rect']) for o in _obs)
+        try:
+            _obs = world.obstacle_candidates(enemy_rect.x, enemy_rect.y,
+                                             new_rect.right, new_rect.bottom)
+        except Exception:
+            _obs = list(getattr(world, 'obstacles', []) or [])
+        _hit = False
+        for _o in _obs:
+            if _o.get('dead'):
+                continue
+            if new_rect.colliderect(_o['rect']):
+                _hit = True
+                break
         if _hit:
             _slow = float(ZOMBIE_OBSTACLE_SLOW)
             move_dx *= _slow
