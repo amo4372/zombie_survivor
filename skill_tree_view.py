@@ -357,7 +357,7 @@ class SkillTreeRenderer:
         btn_color = (80, 80, 100) if is_hover else (50, 50, 70)
         pygame.draw.rect(screen, btn_color, self.back_button_rect, border_radius=6)
         pygame.draw.rect(screen, (150, 150, 180), self.back_button_rect, 2, border_radius=6)
-        back_text = font.render("← 返回", True, WHITE)
+        back_text = font.render("< 返回", True, WHITE)
         screen.blit(back_text, (btn_x + (btn_w - back_text.get_width()) // 2,
                                 btn_y + (btn_h - back_text.get_height()) // 2))
         
@@ -466,7 +466,7 @@ class SkillTreeRenderer:
                 screen.blit(glow_surf, (sx - 4, sy - 4))
                 pygame.draw.rect(screen, (0, 255, 100), (sx, sy, w, h), 3, border_radius=6)
                 # 可升级标记
-                up_text = font.render("↑可升级", True, (0, 255, 100))
+                up_text = font.render("^ 可升级", True, (0, 255, 100))
                 screen.blit(up_text, (sx + w - up_text.get_width() - 5, sy + 2))
             else:
                 pygame.draw.rect(screen, border_color, (sx, sy, w, h), 2, border_radius=6)

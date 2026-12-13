@@ -428,6 +428,16 @@ class SkillTree:
                                       3: "猎隼·穿云：巡航 12 秒，爆炸 800，雷达范围提升",
                                       4: "猎隼·猎杀：巡航 13 秒，爆炸 940，转向更灵敏",
                                       5: "猎隼·天罚：巡航 14 秒，爆炸 1080，末段自动校准"}),
+            # v2.15.1：机动支援（3 级，AI 友军）
+            Skill(SkillType.MILITARY_SUPPORT, "机动支援",
+                  "呼叫本国军队前出支援：1 级运兵车与持械士兵，2 级直升机投送特殊士兵，3 级特种精英与AI坦克",
+                  3, icon_color=(120, 210, 150), requires=[(SkillType.ARTILLERY, 1)],
+                  is_active=True, weight=1.4,
+                  base_damage=45, damage_per_level=25, base_radius=0, radius_per_level=0,
+                  max_level_bonus="联合突击：三级支援同时到场，AI 优先集火敌方玩家",
+                  level_descriptions={1: "运兵班：1 辆运兵车 + 3 名持械士兵",
+                                      2: "空中投送：直升机机降 4 名特殊士兵，AI 更聪明",
+                                      3: "联合突击：4 名特种精英 + 1 辆AI主战坦克"}),
             # v2.7.0：盾牌肘击技能已从技能池移除（肘击改为防爆套装自带机制，Q/射击键触发）
             Skill(SkillType.GRAPPLE_PULL, "钩爪牵引", "发射钩爪抓取敌人/道具/地形，独立技能无需防爆套装", 5, icon_color=GREEN,
                   requires=[], is_active=True, weight=2.0,
@@ -660,7 +670,7 @@ class SkillTree:
         "火力": {"DAMAGE_UP", "CRIT_CHANCE", "CRIT_DAMAGE", "FIRE_RATE_UP", "RELOAD_SPEED",
                  "OVERLOAD", "BERSERK", "GRENADE", "AIRSTRIKE", "CHAIN_LIGHTNING",
                  "PHANTOM_STRIKE", "ICE_NOVA", "BLACK_HOLE", "ARTILLERY",
-                 "SUICIDE_DRONE", "GUIDED_ROCKET", "FLAME_ENCHANT",
+                 "SUICIDE_DRONE", "GUIDED_ROCKET", "MILITARY_SUPPORT", "FLAME_ENCHANT",
                  "FROST_ENCHANT", "POISON_ENCHANT", "MELEE_DAMAGE", "MELEE_SPEED",
                  "BERSERKER", "COMBO_MASTER", "WAR_CRY"},
         "机动": {"SPEED_UP", "DASH", "DODGE_CHANCE", "BLINK", "GRAPPLE_PULL",
@@ -857,6 +867,7 @@ SKILL_LORE = {
     "ARTILLERY": "炮兵团在通讯中断后仍然守着最后一条射击诸元。只要前沿还有人报坐标，远方的炮口就会替他们说话。",
     "SUICIDE_DRONE": "游隼不是鸟，是岚川无人机连给一次性攻击机起的绰号。它们出巢时总是成群，回来时从来不满编。",
     "GUIDED_ROCKET": "猎隼的操作员要做的只有两件事：把十字线压在目标上，然后在最后一秒相信自己。",
+    "MILITARY_SUPPORT": "岚川的条令里写着：步兵不抛弃步兵。于是当无线电里响起那句坐标时，总会有人从地平线那边赶来。",
 }
 
 # 兜底：没有专门 lore 的技能也至少有一句来历，避免详情页空白

@@ -242,8 +242,7 @@ check(math.hypot(p2.x - _x1, p2.y - _y1) > 1 or SkillType.BLINK in p2.active_ski
       "P2 闪烁生效")
 p2.active_skills.pop(SkillType.BLINK, None)
 g._use_skill_p2(SkillType.SCAN)
-check(bool(getattr(p2, "scan_timer", 0)) or SkillType.SCAN in p2.active_skills,
-      "P2 战术扫描生效")
+check(g.scan_state is not None, "P2 战术扫描生效（v2.15.1 改为扫描结束才结算CD）")
 
 print("[8] 神话狙击「弑星者」：传说 / 极远射程 / 近光速 / 弹容 20")
 _w = Weapon(WeaponType.PLASMA_SNIPER)

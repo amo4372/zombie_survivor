@@ -1007,7 +1007,7 @@ class NetMixin:
                 else:
                     ok = bool(self._execute_skill(skill_type))
             if ok:
-                if skill_type != SkillType.RIOT_GEAR:
+                if skill_type not in (SkillType.RIOT_GEAR, SkillType.SCAN):
                     pl.active_skills[skill_type] = cd
                 # 让队友屏幕上也看得到这次施法（否则"技能同步"永远只在主机可见）
                 self.net_fx.append({

@@ -330,7 +330,7 @@ class NetUiMixin:
         ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
         ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
         ["a", "s", "d", "f", "g", "h", "j", "k", "l", "-"],
-        ["⇧", "z", "x", "c", "v", "b", "n", "m", ".", "@"],
+        ["Shift", "z", "x", "c", "v", "b", "n", "m", ".", "@"],
         ["空格", ":", "⌫", "完成"],
     ]
 
@@ -370,7 +370,7 @@ class NetUiMixin:
                     elif k == "完成":
                         self._net_submit_field(g.net_field)
                         g.net_kb_open = False
-                    elif k == "⇧":
+                    elif k == "Shift":
                         g.net_kb_shift = not getattr(g, "net_kb_shift", False)
                     elif k == "空格":
                         self._net_append(g.net_field, " ",
@@ -565,10 +565,10 @@ class NetUiMixin:
             self._ntext("队伍 %d · %s" % (_tid + 1, _tag), 0, 160 + i * 58, _tc,
                         right_x=548)
             if not p.get("host") and (g.net_role == "host" or int(p.get("id", -1)) == int(g.net_you)):
-                if self._nbtn(556, 150 + i * 58, 34, 42, "◀", "lb_tm_%d" % int(p.get("id", 0)),
+                if self._nbtn(556, 150 + i * 58, 34, 42, "<", "lb_tm_%d" % int(p.get("id", 0)),
                               color=(36, 44, 58), big=False):
                     self._net_change_team(int(p.get("id", 0)), -1)
-                if self._nbtn(592, 150 + i * 58, 34, 42, "▶", "lb_tp_%d" % int(p.get("id", 0)),
+                if self._nbtn(592, 150 + i * 58, 34, 42, ">", "lb_tp_%d" % int(p.get("id", 0)),
                               color=(36, 44, 58), big=False):
                     self._net_change_team(int(p.get("id", 0)), +1)
         if g.net_role == "host":

@@ -553,6 +553,7 @@ class SkillType(Enum):
     # v2.15.0 制导体系
     SUICIDE_DRONE = auto()     # 游隼蜂群 - 矩形航线自爆无人机，优先追敌方玩家
     GUIDED_ROCKET = auto()     # 猎隼巡航弹 - 进入导弹视角，手动操舵与主动引爆
+    MILITARY_SUPPORT = auto()  # v2.15.1 机动支援 - 呼叫运兵车/直升机/坦克与AI士兵
 
 
 # ==================== v2.5.7 技能冷却表（P1/P2 唯一真源） ====================
@@ -593,6 +594,7 @@ SKILL_COOLDOWNS = {
     SkillType.ARTILLERY: 42.0,        # v2.14.0 火炮支援
     SkillType.SUICIDE_DRONE: 34.0,    # v2.15.0 游隼蜂群
     SkillType.GUIDED_ROCKET: 40.0,    # v2.15.0 猎隼巡航弹
+    SkillType.MILITARY_SUPPORT: 55.0, # v2.15.1 机动支援
 }
 DEFAULT_SKILL_COOLDOWN = 10.0
 

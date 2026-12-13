@@ -211,7 +211,7 @@ class StoryMixin:
             self.state = GameState.PLAYING
             logger.info("开场对话结束，恢复游戏")
         self.dialogue.start_dialogue(dialogues, on_complete)
-        self.state = GameState.DIALOGUE
+        self.state = GameState.PLAYING
         logger.info("开场对话开始")
 
     # ========== 故事模式相关方法 ==========
@@ -320,7 +320,7 @@ class StoryMixin:
         def on_close():
             self.state = GameState.PLAYING
         self.dialogue.start_dialogue(dialogues, on_close)
-        self.state = GameState.DIALOGUE
+        self.state = GameState.PLAYING
         logger.info(f"收集剧情片段: {item['id']}")
 
     def _trigger_special_event(self, event_name):
@@ -396,7 +396,7 @@ class StoryMixin:
             {"speaker": npc.get("name", "幸存者"), "text": "（点头）活下去，比什么都强。保重。"},
         ]
         self.dialogue.start_dialogue(dialogues, None)
-        self.state = GameState.DIALOGUE
+        self.state = GameState.PLAYING
         self.assets.play_sound("pickup")
         logger.info("幸存者选项对话开始")
 
@@ -474,7 +474,7 @@ class StoryMixin:
             self.state = GameState.PLAYING
             self._start_intro_dialogue()
         self.dialogue.start_dialogue(dialogues, on_complete)
-        self.state = GameState.DIALOGUE
+        self.state = GameState.PLAYING
 
     def _story_victory(self):
         """故事模式通关 → 结局抉择（疫苗救王某/向某/龙某）→ 结局结算页
@@ -494,7 +494,7 @@ class StoryMixin:
             except Exception:
                 self.state = GameState.ENDING
         self.dialogue.start_dialogue(dialogues, on_complete)
-        self.state = GameState.DIALOGUE
+        self.state = GameState.PLAYING
 
     def _boss_dialogue(self, boss_type):
         """BOSS 登场台词
@@ -680,7 +680,7 @@ class StoryMixin:
             self.state = GameState.ENDING
 
         self.dialogue.start_dialogue(dialogues, on_complete)
-        self.state = GameState.DIALOGUE
+        self.state = GameState.PLAYING
 
     def _record_ending(self, ending_type):
         """v2.5.6 记录结局（session 已被结算时也能正确写入 records/结局成就）"""

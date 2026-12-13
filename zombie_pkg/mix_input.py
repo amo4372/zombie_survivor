@@ -510,7 +510,9 @@ class InputMixin:
                     return mouse_pos, mouse_pressed
             return mouse_pos, mouse_pressed
 
-        if self.state == GameState.DIALOGUE and self.dialogue.active:
+        if (self.state == GameState.DIALOGUE or (
+                self.state == GameState.PLAYING and self.dialogue.choices
+                and len(self.dialogue.displayed_text) >= len(self.dialogue.text))) and self.dialogue.active:
             for event in all_events:
                 if event.type == pygame.QUIT:
                     logger.info("收到退出事件")

@@ -811,6 +811,12 @@ class PlayingMixin:
         self.frost_zones = _zs
 
     def _update_playing(self, dt):
+        # v2.15.1：剧情字幕非阻塞推进，世界照常运行
+        try:
+            if self.dialogue is not None and getattr(self.dialogue, "active", False):
+                self.dialogue.update(dt)
+        except Exception:
+            pass
         # v2.9.17：玩家 AI 每帧决策（人类数决定渲染，不影响 AI 更新）
         try:
             self.update_bots(dt)
@@ -1363,6 +1369,10 @@ class PlayingMixin:
                 _zone_mult = apply_player_zones(self.world, self.player, dt)
             except Exception:
                 pass
+        # v2.15.1：导弹视角期间玩家本体不再移动，摇杆只用于操舵
+        _mv0 = getattr(self, "missile_view", None)
+        if isinstance(_mv0, dict) and _mv0.get("owner") is self.player:
+            move_x, move_y = 0.0, 0.0
         # v2.1.3：同屏双人 P1 升级选卡时暂停 P1 移动/受击（怪物脱锁由目标选择处处理）
         _p1_paused = bool(getattr(self.player, 'upgrade_paused', False))
         if not _p1_paused:
@@ -2275,7 +2285,7 @@ class PlayingMixin:
                         break
                 if _tgt is not None:
                     self.boss_lock_marks.append([enemy, _tgt, 0.9])
-                    self.floating_texts.append(FloatingText(_tgt.x, _tgt.y - 50, "⚠ 已被锁定!", color=(255, 50, 50), lifetime=0.9))
+                    self.floating_texts.append(FloatingText(_tgt.x, _tgt.y - 50, "已被锁定!", color=(255, 50, 50), lifetime=0.9))
                     if hasattr(self, "assets"):
                         self.assets.play_sound("curse_cast")
 
@@ -3256,6 +3266,20 @@ class PlayingMixin:
             if not proj.alive:
                 self.enemy_projectiles.remove(proj)
                 continue
+            # v2.15.1：敌方投射物先判定命中巡航弹，命中即扣弹体耐久
+            try:
+                _gr0 = getattr(self, "guided_rocket", None)
+                if isinstance(_gr0, dict) and _gr0.get("alive", True):
+                    _r = pygame.Rect(int(_gr0["x"]) - 16, int(_gr0["y"]) - 16, 32, 32)
+                    if proj.swept_hit_rect(_r):
+                        _gr0["hp"] = float(_gr0.get("hp", 1.0)) - float(getattr(proj, "damage", 10) or 10)
+                        proj.alive = False
+                        self.enemy_projectiles.remove(proj)
+                        if _gr0["hp"] <= 0:
+                            self._rocket_detonate("shot_down")
+                        continue
+            except Exception:
+                pass
             hit_any = False
             for _p in self._alive_players():
                 # v2.5.6：扫掠碰撞（敌人投射物高速时同样可能穿过玩家）
@@ -3418,13 +3442,15 @@ class PlayingMixin:
         _gr_cam = getattr(self, "guided_rocket", None)
         _mv = getattr(self, "missile_view", None)
         _mv_owner = _mv.get("owner") if isinstance(_mv, dict) else None
-        if _gr_cam and _mv_owner is not None and _mv_owner is getattr(self, "player2", None) and self.camera2:
-            self.camera2.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
+        if _gr_cam and _mv_owner is self.player:
+            # P1 巡航弹：主摄像机跟随导弹，而不是继续盯玩家
+            self.camera.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
         else:
             self.camera.follow(self.player.x, self.player.y, dt, bounds=_wbo)
-        if self.player2:
-            if self.camera2 and not (_gr_cam and _mv_owner is getattr(self, "player2", None)):
-                self.camera2.follow(self.player2.x, self.player2.y, dt, bounds=_wbo)
+        if _gr_cam and _mv_owner is not None and _mv_owner is getattr(self, "player2", None) and self.camera2:
+            self.camera2.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
+        elif self.player2 and self.camera2:
+            self.camera2.follow(self.player2.x, self.player2.y, dt, bounds=_wbo)
             # v2.1.3：P2 升级选卡时暂停 P2 游戏进程（怪物已脱锁，选卡完成后恢复）
             if not (self.player2 is not None and getattr(self.player2, 'upgrade_paused', False)):
                 self._update_player2(dt)

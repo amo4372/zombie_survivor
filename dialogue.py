@@ -19,6 +19,8 @@ class DialogueSystem:
         self.choices = []
         self.selected_choice = 0
         self.dialog_rect = None
+        self._hold = 0.0
+        self.auto_hold = 2.4
 
     def start_dialogue(self, dialogues, on_complete=None):
         self.active = True
@@ -36,6 +38,7 @@ class DialogueSystem:
             self.selected_choice = 0
             self.displayed_text = ""
             self.text_timer = 0
+            self._hold = 0.0
         else:
             self.active = False
             if self.on_complete:
@@ -49,6 +52,12 @@ class DialogueSystem:
             while self.text_timer >= self.text_speed and len(self.displayed_text) < len(self.text):
                 self.text_timer -= self.text_speed
                 self.displayed_text += self.text[len(self.displayed_text)]
+            self._hold = 0.0
+        elif not self.choices:
+            # v2.15.1：非阻塞字幕——读完自动进入下一条，不再卡住世界等点击
+            self._hold += dt
+            if self._hold >= self.auto_hold:
+                self.advance()
 
     def advance(self):
         """推进对话。"""
@@ -119,47 +128,36 @@ class DialogueSystem:
     def draw(self, screen, font, large_font, screen_width, screen_height):
         if not self.active:
             return
-
-        dialog_height = min(220, screen_height // 3)
-        dialog_rect = pygame.Rect(20, screen_height - dialog_height - 10, 
+        # v2.15.1：紧凑字幕，统一「说话人: 内容」；不再占满屏幕下部
+        _has_choices = bool(self.choices and len(self.displayed_text) >= len(self.text))
+        dialog_height = min(210 if _has_choices else 92, screen_height // 3)
+        dialog_rect = pygame.Rect(20, screen_height - dialog_height - 10,
                                   screen_width - 40, dialog_height)
         self.dialog_rect = dialog_rect
-
         overlay = pygame.Surface((dialog_rect.width, dialog_rect.height), pygame.SRCALPHA)
-        overlay.fill((*CHARCOAL[:3], 240))
+        overlay.fill((10, 14, 18, 210))
         screen.blit(overlay, (dialog_rect.x, dialog_rect.y))
-        pygame.draw.rect(screen, WHITE, dialog_rect, 3)
-        pygame.draw.rect(screen, YELLOW, dialog_rect, 1)
+        pygame.draw.rect(screen, (180, 200, 220), dialog_rect, 2)
+        pygame.draw.rect(screen, (255, 220, 120), dialog_rect, 1)
 
-        if self.speaker:
-            speaker_text = large_font.render(self.speaker, True, YELLOW)
-            screen.blit(speaker_text, (dialog_rect.x + 15, dialog_rect.y + 8))
-            pygame.draw.line(screen, YELLOW, 
-                           (dialog_rect.x + 15, dialog_rect.y + 8 + speaker_text.get_height() + 2),
-                           (dialog_rect.x + 15 + speaker_text.get_width(), dialog_rect.y + 8 + speaker_text.get_height() + 2), 2)
-
-        text_y = dialog_rect.y + 50
-        words = self.displayed_text
-        lines = []
-        current_line = ""
-        for char in words:
-            test_line = current_line + char
-            if font.size(test_line)[0] > dialog_rect.width - 30:
-                lines.append(current_line)
-                current_line = char
+        _prefix = f"{self.speaker}: " if self.speaker else ""
+        _full = _prefix + self.displayed_text
+        _max_w = dialog_rect.width - 30
+        lines, cur = [], ""
+        for ch in _full:
+            if font.size(cur + ch)[0] > _max_w:
+                lines.append(cur)
+                cur = ch
             else:
-                current_line += char
-        lines.append(current_line)
+                cur += ch
+        lines.append(cur)
+        for i, line in enumerate(lines[:3 if not _has_choices else 5]):
+            _surf = font.render(line, True, (245, 245, 240))
+            screen.blit(_surf, (dialog_rect.x + 15, dialog_rect.y + 12 + i * 22))
 
-        for i, line in enumerate(lines[:6]):
-            text_surf = font.render(line, True, WHITE)
-            screen.blit(text_surf, (dialog_rect.x + 15, text_y + i * 24))
-
-        if self.choices and len(self.displayed_text) >= len(self.text):
-            # v2.5.6：选项自动换行（与点击判定共用 get_choice_layout）
+        if _has_choices:
             _layout = self.get_choice_layout(font, screen_width, screen_height)
             if _layout:
-                _rows = max(1, len(_layout) // max(1, len(self.choices)))
                 _bg_top = min(r.y for _, r, _ in _layout) - 6
                 choice_bg = pygame.Rect(dialog_rect.x + 10, _bg_top,
                                         dialog_rect.width - 20,
@@ -169,13 +167,3 @@ class DialogueSystem:
                 color = YELLOW if i == self.selected_choice else WHITE
                 choice_text = font.render(_txt, True, color)
                 screen.blit(choice_text, (_rect.x + 8, _rect.y + 2))
-        elif len(self.displayed_text) >= len(self.text) and not self.choices:
-            hint_text = "【点击屏幕或按空格键继续】"
-            hint = font.render(hint_text, True, CYAN)
-            hint_x = dialog_rect.centerx - hint.get_width() // 2
-            hint_y = dialog_rect.bottom - 35
-            hint_bg = pygame.Rect(hint_x - 10, hint_y - 5, hint.get_width() + 20, hint.get_height() + 10)
-            pygame.draw.rect(screen, (0, 0, 0, 180), hint_bg, border_radius=5)
-            screen.blit(hint, (hint_x, hint_y))
-            if pygame.time.get_ticks() % 1000 < 500:
-                pygame.draw.rect(screen, CYAN, hint_bg, 2, border_radius=5)

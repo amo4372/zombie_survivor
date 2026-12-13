@@ -821,7 +821,7 @@ class PlayMixin:
                     pygame.draw.rect(_bvs, (255, 40, 40, _a), (0, 0, _vw, _vh), max(2, int(5 * scale)))
                     self.screen.blit(_bvs, (0, 0))
                     if _ed < _pd * 0.6:
-                        _bt = self.game.font_small.render("⚠ 地图边界", True, (255, 90, 90))
+                        _bt = self.game.font_small.render("地图边界", True, (255, 90, 90))
                         self.screen.blit(_bt, _bt.get_rect(midtop=(_vw // 2, int(30 * scale))))
         except Exception:
             pass
@@ -1839,7 +1839,7 @@ class PlayMixin:
                     elif _lvl >= 2:
                         _txt = f"Lv{getattr(_e, 'level', '?')}"
                     else:
-                        _txt = "●"
+                        _txt = "敌"
                     _t = self.game.font_small.render(_txt, True, (120, 230, 255))
                     self.screen.blit(_t, _t.get_rect(center=(_sx, _sy)))
             except Exception:
@@ -3081,7 +3081,7 @@ class PlayMixin:
                         pygame.draw.polygon(self.screen, (110, 220, 255), _pts, max(1, int(2 * scale)))
             except Exception:
                 continue
-        # ---- 游隼蜂群 ----
+        # ---- 游隼蜂群（v2.15.1：机身/机翼/旋翼/尾焰/阴影）----
         for _dr in list(getattr(self.game, "drone_swarm", []) or []):
             try:
                 if not _dr.get("alive", True):
@@ -3089,14 +3089,108 @@ class PlayMixin:
                 _dx = int((float(_dr["x"]) - cam_x) * scale)
                 _dy = int((float(_dr["y"]) - cam_y) * scale)
                 _aa = float(_dr.get("angle", 0.0))
-                _sz = max(4.0, 8.0 * scale)
-                _pts = [
-                    (_dx + math.cos(_aa) * _sz * 1.5, _dy + math.sin(_aa) * _sz * 1.5),
-                    (_dx + math.cos(_aa + 2.5) * _sz, _dy + math.sin(_aa + 2.5) * _sz),
-                    (_dx + math.cos(_aa - 2.5) * _sz, _dy + math.sin(_aa - 2.5) * _sz),
-                ]
-                pygame.draw.polygon(self.screen, (255, 176, 80), [(int(a), int(b)) for a, b in _pts])
-                pygame.draw.circle(self.screen, (255, 230, 160), (_dx, _dy), max(1, int(2 * scale)))
+                _sz = max(6.0, 10.0 * scale)
+                _ca, _sa = math.cos(_aa), math.sin(_aa)
+                # 地面阴影
+                pygame.draw.ellipse(self.screen, (20, 22, 24),
+                                    (_dx - int(_sz * 1.4), _dy + int(_sz * 0.7),
+                                     int(_sz * 2.6), int(_sz * 0.8)))
+                # 后掠机翼
+                _wing = [(0.35, 0.0), (-0.5, 1.25), (-0.72, 0.15),
+                         (-0.2, 0.0), (-0.72, -0.15), (-0.5, -1.25)]
+                _wp = []
+                for _fx, _fy in _wing:
+                    _wx = _dx + _ca * _fx * _sz - _sa * _fy * _sz
+                    _wy = _dy + _sa * _fx * _sz + _ca * _fy * _sz
+                    _wp.append((int(_wx), int(_wy)))
+                pygame.draw.polygon(self.screen, (208, 214, 220), _wp)
+                pygame.draw.polygon(self.screen, (88, 96, 104), _wp, max(1, int(1.4 * scale)))
+                # 机身
+                _nose = (_dx + _ca * _sz * 1.35, _dy + _sa * _sz * 1.35)
+                _tail = (_dx - _ca * _sz * 0.95, _dy - _sa * _sz * 0.95)
+                pygame.draw.line(self.screen, (245, 196, 90), (int(_tail[0]), int(_tail[1])),
+                                 (int(_nose[0]), int(_nose[1])), max(3, int(4.5 * scale)))
+                pygame.draw.circle(self.screen, (255, 230, 150), (int(_nose[0]), int(_nose[1])),
+                                   max(2, int(3 * scale)))
+                # 旋翼光斑
+                _rot = pygame.time.get_ticks() * 0.02
+                for _k in (-1, 1):
+                    _rx = _dx + _ca * (-0.15 * _sz) - _sa * (_k * 0.9 * _sz)
+                    _ry = _dy + _sa * (-0.15 * _sz) + _ca * (_k * 0.9 * _sz)
+                    pygame.draw.circle(self.screen, (120, 200, 255),
+                                       (int(_rx), int(_ry)), max(1, int(2 * scale)))
+                    pygame.draw.circle(self.screen, (80, 150, 210),
+                                       (int(_rx), int(_ry)), max(2, int((3 + math.sin(_rot + _k) * 1.2) * scale)), 1)
+                # 尾焰
+                _ex = _dx - _ca * _sz * 1.25
+                _ey = _dy - _sa * _sz * 1.25
+                pygame.draw.circle(self.screen, (255, 150, 60), (int(_ex), int(_ey)), max(2, int(3 * scale)))
+                # 耐久
+                _hp = float(_dr.get("hp", 1)); _mhp = max(1.0, float(_dr.get("max_hp", 1)))
+                if _hp < _mhp:
+                    _bw = int(_sz * 2.2); _bh = max(2, int(3 * scale))
+                    pygame.draw.rect(self.screen, (50, 20, 20), (_dx - _bw // 2, _dy - int(_sz * 1.6), _bw, _bh))
+                    pygame.draw.rect(self.screen, (255, 180, 80), (_dx - _bw // 2, _dy - int(_sz * 1.6), int(_bw * _hp / _mhp), _bh))
+            except Exception:
+                continue
+        # ---- 机动支援：士兵 / 运兵车 / 坦克 / 直升机 ----
+        for _u in list(getattr(self.game, "support_units", []) or []):
+            try:
+                if not _u.get("alive", True):
+                    continue
+                _ux = int((float(_u["x"]) - cam_x) * scale)
+                _uy = int((float(_u["y"]) - cam_y) * scale)
+                _aa = float(_u.get("angle", 0.0))
+                _kind = _u.get("kind", "rifle")
+                _col = _u.get("color", (150, 200, 150))
+                if _kind in ("apc", "tank"):
+                    _w = int((44 if _kind == "apc" else 54) * scale)
+                    _h = int((24 if _kind == "apc" else 30) * scale)
+                    _rect = pygame.Rect(_ux - _w // 2, _uy - _h // 2, _w, _h)
+                    pygame.draw.rect(self.screen, (25, 28, 24), _rect.move(0, 5), border_radius=4)
+                    pygame.draw.rect(self.screen, _col, _rect, border_radius=4)
+                    pygame.draw.rect(self.screen, (60, 65, 55), _rect, max(1, int(2 * scale)), border_radius=4)
+                    for _wx in (-0.32, 0.0, 0.32):
+                        pygame.draw.circle(self.screen, (35, 38, 34),
+                                           (int(_ux + _wx * _w), int(_uy + _h // 2)), max(2, int(4 * scale)))
+                    # 炮塔/炮管
+                    _tx = _ux + int(math.cos(_aa) * _w * 0.12)
+                    _ty = _uy + int(math.sin(_aa) * _h * 0.12)
+                    pygame.draw.circle(self.screen, (80, 88, 70), (_tx, _ty), max(4, int(7 * scale)))
+                    _bl = 34 if _kind == "tank" else 20
+                    pygame.draw.line(self.screen, (55, 60, 50), (_tx, _ty),
+                                     (int(_tx + math.cos(_aa) * _bl * scale),
+                                      int(_ty + math.sin(_aa) * _bl * scale)), max(2, int(3 * scale)))
+                else:
+                    _r = max(4, int((7 if _kind == "elite" else 6) * scale))
+                    pygame.draw.ellipse(self.screen, (20, 22, 24),
+                                        (_ux - _r, _uy + _r // 2, _r * 2, max(2, _r // 2)))
+                    pygame.draw.circle(self.screen, _col, (_ux, _uy), _r)
+                    pygame.draw.circle(self.screen, (40, 55, 40), (_ux, _uy), _r, max(1, int(1.5 * scale)))
+                    pygame.draw.line(self.screen, (35, 40, 38), (_ux, _uy),
+                                     (int(_ux + math.cos(_aa) * _r * 2.2),
+                                      int(_uy + math.sin(_aa) * _r * 2.2)), max(1, int(2 * scale)))
+                    pygame.draw.circle(self.screen, (210, 220, 190), (_ux, _uy - int(_r * 0.4)), max(1, int(_r * 0.6)))
+                _hp = float(_u.get("hp", 1)); _mhp = max(1.0, float(_u.get("max_hp", 1)))
+                if _hp < _mhp:
+                    _bw = int((46 if _kind in ("apc", "tank") else 24) * scale)
+                    pygame.draw.rect(self.screen, (45, 25, 25), (_ux - _bw // 2, _uy - int(25 * scale), _bw, max(2, int(3 * scale))))
+                    pygame.draw.rect(self.screen, (120, 220, 140), (_ux - _bw // 2, _uy - int(25 * scale), int(_bw * _hp / _mhp), max(2, int(3 * scale))))
+            except Exception:
+                continue
+        for _fx in list(getattr(self.game, "support_fx", []) or []):
+            try:
+                _fxp = max(0.0, 1.0 - float(_fx.get("t", 0)) / max(0.1, float(_fx.get("dur", 3))))
+                _hx = int((float(_fx["x"]) - cam_x) * scale)
+                _hy = int((float(_fx["y"]) - cam_y) * scale)
+                if _fx.get("kind") == "heli":
+                    pygame.draw.ellipse(self.screen, (70, 85, 70),
+                                        (_hx - int(30 * scale), _hy - int(30 * scale),
+                                         int(60 * scale), int(26 * scale)))
+                    pygame.draw.line(self.screen, (180, 200, 210), (_hx - int(40 * scale), _hy - int(32 * scale)),
+                                     (_hx + int(40 * scale), _hy - int(32 * scale)), max(1, int(2 * scale)))
+                    pygame.draw.line(self.screen, (140, 160, 170), (_hx, _hy - int(32 * scale)), (_hx, _hy - int(38 * scale)), 2)
+                    pygame.draw.circle(self.screen, (255, 200, 80), (_hx, _hy - int(38 * scale)), max(1, int(2 * scale)))
             except Exception:
                 continue
         # ---- 猎隼巡航弹 ----
@@ -3442,6 +3536,32 @@ class PlayMixin:
 # ======================================================================
 # v2.8.8 蓄力武器的散布扇形 + 弹道破空特效
 # ======================================================================
+
+    def _draw_barks(self):
+        """v2.15.1：非阻塞台词条（说话人: 内容），叠在战斗画面顶部。"""
+        _items = list(getattr(self.game, "barks", []) or [])
+        if not _items:
+            return
+        try:
+            _f = self.game.font_small
+        except Exception:
+            return
+        for _i, _b in enumerate(_items[-3:]):
+            _txt = f"{_b.get('speaker', '')}: {_b.get('text', '')}"
+            _surf = _f.render(_txt, True, (235, 238, 230))
+            _scr_w = self.screen.get_width()
+            _w = min(_surf.get_width() + 24, _scr_w - 40)
+            _h = _surf.get_height() + 10
+            _x = (_scr_w - _w) // 2
+            _y = 54 + _i * (_h + 6)
+            _panel = pygame.Surface((_w, _h), pygame.SRCALPHA)
+            _panel.fill((8, 12, 14, 168))
+            self.screen.blit(_panel, (_x, _y))
+            pygame.draw.rect(self.screen, (90, 150, 120), (_x, _y, _w, _h), 1)
+            _clip = _surf
+            if _surf.get_width() > _w - 16:
+                _clip = _surf.subsurface(pygame.Rect(0, 0, _w - 16, _surf.get_height())).copy()
+            self.screen.blit(_clip, (_x + 8, _y + 5))
 
 def compute_zoom_cam(camera, player, zoom, shake_x=0.0, shake_y=0.0):
     """v2.9.20：返回拉远后视口左上角的世界坐标，使**玩家恰好位于视口中心**。

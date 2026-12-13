@@ -480,6 +480,9 @@ class MultiplayerMixin:
                         mx, my = 0.0, 0.0
                 except Exception:
                     pass
+                _mv2 = getattr(self, "missile_view", None)
+                if isinstance(_mv2, dict) and _mv2.get("owner") is p2:
+                    mx, my = 0.0, 0.0
                 p2.update(dt, mx, my, angle, self.world, sprinting=sprint)
         else:
             p2.update(dt, 0, 0, angle, self.world, sprinting=sprint)
@@ -852,7 +855,7 @@ class MultiplayerMixin:
                 return
         if ok:
             # 防爆套装的冷却由装备自身在卸下时计时，不写技能表（否则会立刻锁 30s）
-            if skill_type != SkillType.RIOT_GEAR:
+            if skill_type not in (SkillType.RIOT_GEAR, SkillType.SCAN):
                 p2.active_skills[skill_type] = cd
             self.floating_texts.append(FloatingText(p2.x, p2.y - 45, "技能释放!", color=GOLD, lifetime=1.5))
 

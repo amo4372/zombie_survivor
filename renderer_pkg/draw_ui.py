@@ -469,7 +469,7 @@ class UiMixin:
             self.screen.blit(_clip, _clip_r.topleft)
             # 滑动提示
             if _max_scr > 0:
-                _ht = g.font_small.render("← 拖动查看全部 →", True, (150, 150, 175))
+                _ht = g.font_small.render("< 拖动查看全部 >", True, (150, 150, 175))
                 self.screen.blit(_ht, (sw // 2 - _ht.get_width() // 2,
                                        _ry + int(122 * sc)))
             _ry += int(128 * sc)
@@ -4859,7 +4859,7 @@ class UiMixin:
                                        (225, 235, 250) if _enabled else (110, 118, 130))
             self.screen.blit(_lab, (P(CX + 20), P(_cy + 12)))
             if _btn('on_%d' % _slot, CX + 20, _cy + 58, 160, 52,
-                    "● 已启用" if _enabled else "○ 未启用",
+                    "已启用" if _enabled else "未启用",
                     (40, 110, 70) if _enabled else (58, 62, 74)):
                 _prof.enabled = not _prof.enabled
             _st = g.font_small.render(

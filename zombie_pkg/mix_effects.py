@@ -395,6 +395,20 @@ class EffectsMixin:
                     self.missiles.remove(_m)
             except Exception:
                 pass
+            _dr = _ic.get("drone")
+            if _dr is not None and _dr.get("alive", True):
+                try:
+                    self._drone_explode(_dr)
+                except Exception:
+                    pass
+            _sh = _ic.get("shell")
+            if _sh is not None:
+                try:
+                    if _sh in getattr(self, "artillery_shells", []):
+                        self.artillery_shells.remove(_sh)
+                    _sh["done"] = True
+                except Exception:
+                    pass
             _mx, _my = float(_ic.get("x1", 0)), float(_ic.get("y1", 0))
             try:
                 self.ads_tracers.append({
@@ -495,6 +509,41 @@ class EffectsMixin:
                             pass
                         if _hit >= 4:
                             break
+                    # v2.15.1：防空反导同样拦截游隼蜂群与远火炮弹
+                    for _dr in list(getattr(self, "drone_swarm", []) or []):
+                        if _hit >= 4 or not _dr.get("alive", True):
+                            break
+                        if int(_dr.get("team", 0) or 0) == _own_team:
+                            continue
+                        _dd = math.hypot(float(_dr.get("x", 0)) - turret["x"],
+                                         float(_dr.get("y", 0)) - turret["y"])
+                        if _dd > _ads_r * 2.6:
+                            continue
+                        self.ads_interceptors.append({
+                            "x0": turret["x"], "y0": turret["y"] - 18,
+                            "x1": float(_dr.get("x", turret["x"])),
+                            "y1": float(_dr.get("y", turret["y"])),
+                            "t": 0.0, "dur": 0.13, "drone": _dr,
+                        })
+                        _hit += 1
+                    for _sh in list(getattr(self, "artillery_shells", []) or []):
+                        if _hit >= 4 or _sh.get("done"):
+                            break
+                        if int(_sh.get("team", 0) or 0) == _own_team:
+                            continue
+                        _sd = math.hypot(float(_sh.get("x", 0)) - turret["x"],
+                                         float(_sh.get("y", 0)) - turret["y"])
+                        if _sd > _ads_r * 2.6:
+                            continue
+                        self.ads_interceptors.append({
+                            "x0": turret["x"], "y0": turret["y"] - 18,
+                            "x1": float(_sh.get("x", turret["x"])),
+                            "y1": float(_sh.get("y", turret["y"])),
+                            "t": 0.0, "dur": 0.13, "shell": _sh,
+                        })
+                        _hit += 1
+                    if len(self.ads_interceptors) > 24:
+                        del self.ads_interceptors[:-24]
                 except Exception:
                     pass
 
@@ -871,7 +920,7 @@ class EffectsMixin:
                                           "r0": 40, "r1": explosion_radius * _k, "kind": "ring"})
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 8.0,
                                       "r0": 90, "r1": explosion_radius * 0.22, "kind": "mushroom"})
-                self.floating_texts.append(FloatingText(x, y - 60, "☢ 核爆！", color=(255, 140, 60), lifetime=4.0))
+                self.floating_texts.append(FloatingText(x, y - 60, "核爆！", color=(255, 140, 60), lifetime=4.0))
             else:
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 2.4,
                                       "r0": 30, "r1": explosion_radius * 0.5, "kind": "fireball"})

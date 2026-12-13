@@ -1600,6 +1600,8 @@ class GameCore:
             return self._skill_suicide_drone()
         elif skill_type == SkillType.GUIDED_ROCKET:
             return self._skill_guided_rocket()
+        elif skill_type == SkillType.MILITARY_SUPPORT:
+            return self._skill_military_support()
         # v2.10.9：闪烁 / 战术扫描此前只存在于"预瞄释放"分支里。
         # 短按（以及 P2 走 acting_as 复用 _execute_skill 的路径）落到这里直接
         # return False → 表现为"按了没反应/技能释放失败"。
@@ -2511,6 +2513,8 @@ class GameCore:
         self._update_missiles(dt)
         self._update_drones(dt)
         self._update_guided_rocket(dt)
+        self._update_support_units(dt)
+        self._update_barks(dt)
         self._update_scan(dt)
         self._update_blast_fx(dt)
         self._update_melee_attack(dt)

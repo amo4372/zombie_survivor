@@ -138,6 +138,13 @@ class RenderCore:
                 self._draw_net_toast()
             except Exception:
                 pass
+            # v2.15.1：非阻塞剧情字幕覆盖在战斗画面之上
+            try:
+                if getattr(self.game.dialogue, "active", False):
+                    self._draw_dialogue()
+                self._draw_barks()
+            except Exception:
+                pass
             # v2.5.8：开发者面板每玩家独立——任一玩家面板打开就绘制（各自锁在自己视口内）
             if getattr(self.game, 'dev_mode', False):
                 try:

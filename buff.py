@@ -334,7 +334,7 @@ class BuffManager:
             "radiation": "radiation",
             "freeze": "freeze",
         }
-        for btype, buff in self.buffs.items():
+        for btype, buff in list(self.buffs.items()):
             if buff.duration is not None:
                 buff.remaining -= dt
             # 处理tick效果
