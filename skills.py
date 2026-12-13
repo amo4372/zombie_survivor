@@ -430,12 +430,12 @@ class SkillTree:
                                       5: "猎隼·天罚：巡航 14 秒，爆炸 1080，末段自动校准"}),
             # v2.15.1：机动支援（3 级，AI 友军）
             Skill(SkillType.MILITARY_SUPPORT, "机动支援",
-                  "呼叫本国军队前出支援：1 级运兵车与持械士兵，2 级直升机投送特殊士兵，3 级特种精英与AI坦克",
+                  "呼叫本国军队前出支援：1 级运兵车输送持械士兵，2 级直升机投送特殊士兵，3 级特种精英与AI坦克；运兵车只负责运输",
                   3, icon_color=(120, 210, 150), requires=[(SkillType.ARTILLERY, 1)],
                   is_active=True, weight=1.4,
                   base_damage=45, damage_per_level=25, base_radius=0, radius_per_level=0,
                   max_level_bonus="联合突击：三级支援同时到场，AI 优先集火敌方玩家",
-                  level_descriptions={1: "运兵班：1 辆运兵车 + 3 名持械士兵",
+                  level_descriptions={1: "运兵班：运兵车输送 3 名持械士兵（车辆不参战）",
                                       2: "空中投送：直升机机降 4 名特殊士兵，AI 更聪明",
                                       3: "联合突击：4 名特种精英 + 1 辆AI主战坦克"}),
             # v2.7.0：盾牌肘击技能已从技能池移除（肘击改为防爆套装自带机制，Q/射击键触发）

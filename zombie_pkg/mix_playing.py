@@ -23,6 +23,7 @@ from codex import MONSTER_CODEX, WEAPON_CODEX, MONSTER_CATEGORIES, WEAPON_CATEGO
 from skill_tree_view import SkillTreeRenderer, skill_tree_unlock_manager
 from mod_loader import (load_all_mods, trigger_hook, HOOK_GAME_START, HOOK_GAME_TICK, HOOK_ENEMY_SPAWN, HOOK_ENEMY_DEATH, HOOK_PLAYER_DAMAGE, HOOK_KEYDOWN, HOOK_RENDER_HUD, HOOK_GAME_OVER, HOOK_WAVE_COMPLETE, HOOK_TOUCH_EVENT, HOOK_PLAYER_MOVE, HOOK_PLAYER_FIRE, HOOK_SKILL_USE, HOOK_ENEMY_UPDATE, HOOK_DAMAGE_DEALT)
 from logger import GameLogger
+from ai_pkg.zombie_ai import SupportTarget as _SupportTarget
 import updater
 
 
@@ -2083,6 +2084,19 @@ class PlayingMixin:
                 if _score < _best_d:
                     _best_d = _score
                     target_x, target_y, target_obj = _pp.x, _pp.y, _pp
+            # v2.15.2：僵尸 AI 也会把机动支援的步兵/坦克当成目标
+            for _su in list(getattr(self, "support_units", []) or []):
+                try:
+                    if not _su.get("combat", True) or not _su.get("alive", True):
+                        continue
+                    _sd = (enemy.x - _su["x"]) ** 2 + (enemy.y - _su["y"]) ** 2
+                    _shr = max(0.0, min(1.0, float(_su.get("hp", 1)) / max(1.0, float(_su.get("max_hp", 1)))))
+                    _sscore = _sd * (0.55 + 0.75 * _shr) * 0.92
+                    if _sscore < _best_d:
+                        _best_d = _sscore
+                        target_x, target_y, target_obj = _su["x"], _su["y"], _SupportTarget(_su)
+                except Exception:
+                    continue
             if target_obj is None:
                 # 全员都在烟雾里：僵尸原地失去目标，不再追击/攻击
                 continue
@@ -2834,6 +2848,20 @@ class PlayingMixin:
                                                    is_railgun=self._proj_is_energy(proj))
                             _shown = float(_ret) if isinstance(_ret, (int, float)) else _pvp_d
                             self.damage_numbers.append(DamageNumber(_pp.x, _pp.y, _shown, color=RED))
+                    for _su in list(getattr(self, "support_units", []) or []):
+                        try:
+                            if not _su.get("combat", True) or not _su.get("alive", True):
+                                continue
+                            if getattr(proj.owner, "team_id", 0) == _su.get("team", 0):
+                                continue
+                            _d = math.hypot(_su["x"] - proj.x, _su["y"] - proj.y)
+                            if _d < proj.explosion_radius + float(_su.get("size", 16)):
+                                _ed = proj.damage * (1 - _d / proj.explosion_radius)
+                                _su["hp"] = float(_su.get("hp", 1)) - _ed
+                                if _su["hp"] <= 0:
+                                    self._kill_support_unit(_su)
+                        except Exception:
+                            continue
 
             if not proj.alive:
                 self.projectiles.remove(proj)
@@ -2884,6 +2912,30 @@ class PlayingMixin:
                         except Exception:
                             pass
                         self._on_player_hit_by_projectile(_pp, proj)
+                # v2.15.2：敌方玩家子弹同样能打机动支援单位
+                for _su in list(getattr(self, "support_units", []) or []):
+                    try:
+                        if not _su.get("combat", True) or not _su.get("alive", True):
+                            continue
+                        if _su in getattr(proj, "hits", []):
+                            continue
+                        if int(_su.get("team", 0) or 0) == int(getattr(proj.owner, "team_id", 0) or 0):
+                            continue
+                        _sz = float(_su.get("size", 16))
+                        _rect = pygame.Rect(int(_su["x"] - _sz), int(_su["y"] - _sz),
+                                            int(_sz * 2), int(_sz * 2))
+                        if not proj.swept_hit_rect(_rect):
+                            continue
+                        proj.hits.append(_su)
+                        if len(proj.hits) >= proj.pierce:
+                            proj.alive = False
+                        _dmg = float(getattr(proj, "damage", 10) or 10)
+                        _su["hp"] = float(_su.get("hp", 1)) - _dmg
+                        self.damage_numbers.append(DamageNumber(_su["x"], _su["y"], _dmg, color=RED))
+                        if _su["hp"] <= 0:
+                            self._kill_support_unit(_su)
+                    except Exception:
+                        continue
 
             # v2.9.14 持续光束帧伤（轨道炮）：僵尸 / Boss / 玩家走**完全相同**的
             # 「按 dt 累计（beam_dps=80/s）、单目标上限 beam_total=240」链路。

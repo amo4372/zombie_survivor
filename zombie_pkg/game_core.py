@@ -1233,6 +1233,11 @@ class GameCore:
 
             # v2.4.0 全模式有限大地图（12000² 正方形）：删除无限地图
             self.world = GameWorld(map_type=self.current_map, limited=True)
+            # v2.15.2：让僵尸 AI 能从世界反查 game，读取机动支援单位
+            try:
+                self.world.game = self
+            except Exception:
+                pass
             # v2.4.0 新局重置阵营胜负状态
             self.victory_team = None
             self._pvp_pending_winner = None

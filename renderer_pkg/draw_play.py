@@ -3144,25 +3144,39 @@ class PlayMixin:
                 _kind = _u.get("kind", "rifle")
                 _col = _u.get("color", (150, 200, 150))
                 if _kind in ("apc", "tank"):
-                    _w = int((44 if _kind == "apc" else 54) * scale)
-                    _h = int((24 if _kind == "apc" else 30) * scale)
+                    _w = int((62 if _kind == "apc" else 88) * scale)
+                    _h = int((28 if _kind == "apc" else 48) * scale)
                     _rect = pygame.Rect(_ux - _w // 2, _uy - _h // 2, _w, _h)
-                    pygame.draw.rect(self.screen, (25, 28, 24), _rect.move(0, 5), border_radius=4)
-                    pygame.draw.rect(self.screen, _col, _rect, border_radius=4)
-                    pygame.draw.rect(self.screen, (60, 65, 55), _rect, max(1, int(2 * scale)), border_radius=4)
-                    for _wx in (-0.32, 0.0, 0.32):
-                        pygame.draw.circle(self.screen, (35, 38, 34),
-                                           (int(_ux + _wx * _w), int(_uy + _h // 2)), max(2, int(4 * scale)))
-                    # 炮塔/炮管
-                    _tx = _ux + int(math.cos(_aa) * _w * 0.12)
-                    _ty = _uy + int(math.sin(_aa) * _h * 0.12)
-                    pygame.draw.circle(self.screen, (80, 88, 70), (_tx, _ty), max(4, int(7 * scale)))
-                    _bl = 34 if _kind == "tank" else 20
-                    pygame.draw.line(self.screen, (55, 60, 50), (_tx, _ty),
-                                     (int(_tx + math.cos(_aa) * _bl * scale),
-                                      int(_ty + math.sin(_aa) * _bl * scale)), max(2, int(3 * scale)))
+                    pygame.draw.rect(self.screen, (18, 20, 18), _rect.move(0, 6), border_radius=5)
+                    pygame.draw.rect(self.screen, _col, _rect, border_radius=5)
+                    # 车体上装甲条与观察窗
+                    pygame.draw.rect(self.screen, tuple(min(255, c + 24) for c in _col),
+                                     (_ux - _w // 3, _uy - _h // 3, (_w * 2) // 3, max(3, _h // 4)),
+                                     border_radius=2)
+                    pygame.draw.rect(self.screen, (60, 65, 55), _rect, max(1, int(2 * scale)), border_radius=5)
+                    for _wx in (-0.34, 0.0, 0.34):
+                        pygame.draw.circle(self.screen, (30, 33, 30),
+                                           (int(_ux + _wx * _w), int(_uy + _h // 2)), max(3, int(5 * scale)))
+                    if _kind == "tank":
+                        # 炮塔 + 长炮管 + 炮口
+                        _tx = _ux + int(math.cos(_aa) * _w * 0.10)
+                        _ty = _uy + int(math.sin(_aa) * _h * 0.10)
+                        pygame.draw.circle(self.screen, (72, 80, 64), (_tx, _ty), max(7, int(13 * scale)))
+                        pygame.draw.circle(self.screen, (100, 108, 84), (_tx, _ty), max(4, int(8 * scale)))
+                        _bl = 52
+                        _ex = int(_tx + math.cos(_aa) * _bl * scale)
+                        _ey = int(_ty + math.sin(_aa) * _bl * scale)
+                        pygame.draw.line(self.screen, (48, 52, 44), (_tx, _ty), (_ex, _ey), max(3, int(5 * scale)))
+                        pygame.draw.circle(self.screen, (35, 38, 32), (_ex, _ey), max(3, int(4 * scale)))
+                    else:
+                        # 运兵车：车厢门与顶部天线，明确“只运人不开火”
+                        _bx = _ux - int(math.cos(_aa) * _w * 0.36)
+                        _by = _uy - int(math.sin(_aa) * _w * 0.36)
+                        pygame.draw.line(self.screen, (90, 100, 78), (_bx, _by),
+                                         (_bx, _by - int(18 * scale)), max(1, int(2 * scale)))
                 else:
-                    _r = max(4, int((7 if _kind == "elite" else 6) * scale))
+                    _usize = float(_u.get("size", 16))
+                    _r = max(9, int(_usize * scale * 0.95))
                     pygame.draw.ellipse(self.screen, (20, 22, 24),
                                         (_ux - _r, _uy + _r // 2, _r * 2, max(2, _r // 2)))
                     pygame.draw.circle(self.screen, _col, (_ux, _uy), _r)
@@ -3173,9 +3187,10 @@ class PlayMixin:
                     pygame.draw.circle(self.screen, (210, 220, 190), (_ux, _uy - int(_r * 0.4)), max(1, int(_r * 0.6)))
                 _hp = float(_u.get("hp", 1)); _mhp = max(1.0, float(_u.get("max_hp", 1)))
                 if _hp < _mhp:
-                    _bw = int((46 if _kind in ("apc", "tank") else 24) * scale)
-                    pygame.draw.rect(self.screen, (45, 25, 25), (_ux - _bw // 2, _uy - int(25 * scale), _bw, max(2, int(3 * scale))))
-                    pygame.draw.rect(self.screen, (120, 220, 140), (_ux - _bw // 2, _uy - int(25 * scale), int(_bw * _hp / _mhp), max(2, int(3 * scale))))
+                    _bw = int((82 if _kind == "tank" else (58 if _kind == "apc" else 34)) * scale)
+                    _by = _uy - int((_h // 2 + 14) if _kind in ("apc", "tank") else (22 * scale))
+                    pygame.draw.rect(self.screen, (45, 25, 25), (_ux - _bw // 2, _by, _bw, max(3, int(4 * scale))))
+                    pygame.draw.rect(self.screen, (120, 220, 140), (_ux - _bw // 2, _by, int(_bw * _hp / _mhp), max(3, int(4 * scale))))
             except Exception:
                 continue
         for _fx in list(getattr(self.game, "support_fx", []) or []):
@@ -3200,14 +3215,52 @@ class PlayMixin:
                 _gx = int((float(_gr["x"]) - cam_x) * scale)
                 _gy = int((float(_gr["y"]) - cam_y) * scale)
                 _aa = float(_gr.get("angle", 0.0))
-                _sz = max(9.0, 14.0 * scale)
-                _pts = [
-                    (_gx + math.cos(_aa) * _sz * 1.8, _gy + math.sin(_aa) * _sz * 1.8),
-                    (_gx + math.cos(_aa + 2.5) * _sz, _gy + math.sin(_aa + 2.5) * _sz),
-                    (_gx + math.cos(_aa - 2.5) * _sz, _gy + math.sin(_aa - 2.5) * _sz),
+                _ca, _sa = math.cos(_aa), math.sin(_aa)
+                _sz = max(11.0, 17.0 * scale)
+                # 地面阴影
+                pygame.draw.ellipse(self.screen, (16, 18, 18),
+                                    (_gx - int(_sz * 1.5), _gy + int(_sz * 0.65),
+                                     int(_sz * 3.0), int(_sz * 0.9)))
+                # 尾焰（抖动）
+                _fl = 0.72 + 0.28 * math.sin(pygame.time.get_ticks() * 0.045)
+                _tail_x = _gx - _ca * _sz * 1.30
+                _tail_y = _gy - _sa * _sz * 1.30
+                _flame = [
+                    (_tail_x - _sa * _sz * 0.46, _tail_y + _ca * _sz * 0.46),
+                    (_tail_x - _ca * _sz * 1.55 * _fl, _tail_y - _sa * _sz * 1.55 * _fl),
+                    (_tail_x + _sa * _sz * 0.46, _tail_y - _ca * _sz * 0.46),
                 ]
-                pygame.draw.polygon(self.screen, (255, 220, 100), [(int(a), int(b)) for a, b in _pts])
-                pygame.draw.circle(self.screen, (255, 255, 220), (_gx, _gy), max(2, int(4 * scale)))
+                pygame.draw.polygon(self.screen, (255, 120, 40), [(int(a), int(b)) for a, b in _flame])
+                pygame.draw.polygon(self.screen, (255, 230, 140), [
+                    (int(_tail_x - _sa * _sz * 0.20), int(_tail_y + _ca * _sz * 0.20)),
+                    (int(_tail_x - _ca * _sz * 0.85 * _fl), int(_tail_y - _sa * _sz * 0.85 * _fl)),
+                    (int(_tail_x + _sa * _sz * 0.20), int(_tail_y - _ca * _sz * 0.20)),
+                ])
+                # 尾翼
+                for _sign in (-1, 1):
+                    _fx = _gx - _ca * _sz * 0.82 - _sa * _sign * _sz * 0.18
+                    _fy = _gy - _sa * _sz * 0.82 + _ca * _sign * _sz * 0.18
+                    pygame.draw.polygon(self.screen, (150, 158, 150), [
+                        (int(_fx), int(_fy)),
+                        (int(_fx - _ca * _sz * 0.55 - _sa * _sign * _sz * 0.62),
+                         int(_fy - _sa * _sz * 0.55 + _ca * _sign * _sz * 0.62)),
+                        (int(_fx - _ca * _sz * 0.72), int(_fy - _sa * _sz * 0.72)),
+                    ])
+                # 弹体：暗色外轮廓 + 亮色内芯
+                _bx0, _by0 = _gx - _ca * _sz * 0.95, _gy - _sa * _sz * 0.95
+                _bx1, _by1 = _gx + _ca * _sz * 1.18, _gy + _sa * _sz * 1.18
+                pygame.draw.line(self.screen, (58, 62, 58), (int(_bx0), int(_by0)),
+                                 (int(_bx1), int(_by1)), max(6, int(9 * scale)))
+                pygame.draw.line(self.screen, (210, 216, 204), (int(_bx0), int(_by0)),
+                                 (int(_bx1 - _ca * _sz * 0.24), int(_by1 - _sa * _sz * 0.24)),
+                                 max(3, int(5 * scale)))
+                # 导引头玻璃
+                _nx, _ny = _gx + _ca * _sz * 1.22, _gy + _sa * _sz * 1.22
+                pygame.draw.circle(self.screen, (110, 230, 255), (int(_nx), int(_ny)), max(3, int(5 * scale)))
+                pygame.draw.circle(self.screen, (235, 255, 255), (int(_nx), int(_ny)), max(1, int(2 * scale)))
+                # 弹体识别灯
+                _lx, _ly = _gx + _ca * _sz * 0.10, _gy + _sa * _sz * 0.10
+                pygame.draw.circle(self.screen, (255, 90, 70), (int(_lx), int(_ly)), max(2, int(3 * scale)))
                 # 导弹视角雷达：屏幕边缘箭头 + 距离
                 if getattr(self.game, "missile_view", None):
                     _cx, _cy = _sw / 2.0, _sh / 2.0

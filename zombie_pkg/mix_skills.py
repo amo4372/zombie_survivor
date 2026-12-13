@@ -1912,9 +1912,15 @@ class SkillsMixin:
         base_ang = math.radians(float(getattr(pl, "facing_angle", 0.0) or 0.0))
         ux, uy = math.cos(base_ang), math.sin(base_ang)
         px, py = -uy, ux
-        _units = []
+        _seq = [0]
 
-        def _add(kind, name, ox, oy, hp, speed, rng, dmg, interval, size, color, splash=0.0):
+        def _add(kind, name, ox, oy, hp, speed, rng, dmg, interval, size, color,
+                 splash=0.0, combat=True, role="infantry", follow_ox=0.0, follow_oy=0.0):
+            _i = _seq[0]
+            _seq[0] += 1
+            # 队形：跟在召唤者身侧/身后，避免全部挤在准星方向
+            _fx = follow_ox if follow_ox else -34.0 - (_i % 3) * 34.0
+            _fy = follow_oy if follow_oy else ((_i % 4) - 1.5) * 42.0
             _u = {
                 "kind": kind, "name": name,
                 "x": float(pl.x) + ux * ox + px * oy,
@@ -1922,34 +1928,51 @@ class SkillsMixin:
                 "hp": float(hp), "max_hp": float(hp),
                 "speed": float(speed), "range": float(rng),
                 "damage": float(dmg), "fire_interval": float(interval),
-                "fire_timer": random.uniform(0.1, 0.5),
+                "fire_timer": random.uniform(0.2, 0.7),
                 "size": float(size), "color": color,
-                "angle": base_ang, "owner": owner, "team": team,
-                "alive": True, "life": 42.0 + 5.0 * lv,
+                "angle": base_ang, "owner": owner, "team": team, "team_id": team,
+                "alive": True, "downed": False, "life": 46.0 + 5.0 * lv,
                 "splash": float(splash), "hurt_fx": 0.0,
                 "target": None, "acquire": 0.0,
+                "combat": bool(combat), "role": role,
+                "follow_ox": float(_fx), "follow_oy": float(_fy),
+                "drop_x": float(pl.x) + ux * 42.0 + px * _fy,
+                "drop_y": float(pl.y) + uy * 42.0 + py * _fy,
+                "delivered": False, "leave_t": 0.0,
             }
-            _units.append(_u)
             self.support_units.append(_u)
+            return _u
 
         if lv == 1:
-            _add("apc", "运兵车", 90, 0, 900, 96, 640, 30, 0.30, 27, (150, 170, 120))
+            # 运兵车只负责把班组建制送到前线，本身不参战
+            _add("apc", "运兵车", -360, 0, 1200, 175, 0, 0, 0, 30,
+                 (150, 170, 120), combat=False, role="carrier", follow_oy=0.0)
             for _i in range(3):
-                _add("rifle", "持械士兵", 40, (_i - 1) * 54, 260, 132, 720, 45, 0.55, 14, (150, 190, 150))
+                _add("rifle", "持械士兵", -300, (_i - 1) * 40, 190, 142, 700, 26, 0.58,
+                     16, (150, 190, 150), follow_ox=-28.0,
+                     follow_oy=(_i - 1) * 40.0)
         elif lv == 2:
-            _add("apc", "运兵车", 80, 0, 900, 96, 640, 30, 0.30, 27, (150, 170, 120))
+            _add("apc", "运兵车", -380, 0, 1200, 175, 0, 0, 0, 30,
+                 (150, 170, 120), combat=False, role="carrier", follow_oy=0.0)
             for _i in range(4):
-                _add("ranger", "机降突击兵", 20, (_i - 1.5) * 50, 360, 148, 840, 66, 0.42, 15, (120, 205, 190))
-            self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 140,
-                                    "y": float(pl.y) + uy * 140, "t": 0.0, "dur": 3.2})
+                _add("ranger", "机降突击兵", -320, (_i - 1.5) * 38, 250, 152, 820, 38, 0.46,
+                     16, (120, 205, 190), follow_ox=-30.0,
+                     follow_oy=(_i - 1.5) * 38.0)
+            self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 150,
+                                    "y": float(pl.y) + uy * 150, "t": 0.0, "dur": 3.2})
         else:
             for _i in range(4):
-                _add("elite", "特种精英", 0, (_i - 1.5) * 54, 540, 168, 980, 96, 0.30, 15, (110, 210, 255))
-            _add("tank", "AI主战坦克", 105, 0, 2300, 74, 920, 300, 2.35, 35, (120, 135, 110), splash=130.0)
+                _add("elite", "特种精英", -20, (_i - 1.5) * 46, 340, 170, 940, 52, 0.36,
+                     16, (110, 210, 255), follow_ox=-30.0,
+                     follow_oy=(_i - 1.5) * 40.0)
+            # 主战坦克从后方驶入，体积与火力都明显高于步兵
+            _add("tank", "AI主战坦克", -330, 0, 2200, 82, 900, 210, 2.55,
+                 54, (120, 135, 110), splash=135.0, role="armor",
+                 follow_ox=-96.0, follow_oy=0.0)
             self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 170,
                                     "y": float(pl.y) + uy * 170, "t": 0.0, "dur": 3.6})
-            self.support_fx.append({"kind": "drop", "x": float(pl.x) - ux * 120,
-                                    "y": float(pl.y) - uy * 120, "t": 0.0, "dur": 2.4})
+            self.support_fx.append({"kind": "drop", "x": float(pl.x) - ux * 260,
+                                    "y": float(pl.y) - uy * 260, "t": 0.0, "dur": 2.4})
         try:
             self.assets.play_sound_random(["ui_click", "cannon_fire"])
         except Exception:
@@ -1962,7 +1985,7 @@ class SkillsMixin:
     def _support_pick_target(self, u):
         _owner = u.get("owner")
         _team = int(u.get("team", 0) or 0)
-        _best, _bd = None, float(u.get("range", 800)) * 1.45
+        _best, _bd = None, float(u.get("range", 800)) * 1.35
         try:
             for _p in self._alive_players():
                 if _p is _owner or _p is None:
@@ -1988,18 +2011,18 @@ class SkillsMixin:
         return _best
 
     def _support_fire(self, u, tgt):
-        _dmg = float(u.get("damage", 40))
+        _dmg = float(u.get("damage", 26))
         if u.get("kind") == "tank":
             try:
-                self.apply_area_damage(tgt.x, tgt.y, float(u.get("splash", 120)),
+                self.apply_area_damage(tgt.x, tgt.y, float(u.get("splash", 135)),
                                        _dmg, dtype="explosion", owner=u.get("owner"),
                                        include_owner=False, scale_by_dist=True,
                                        status_kind="burn", status_duration=2.0)
             except Exception:
                 pass
             try:
-                self.particles.spawn_explosion(float(tgt.x), float(tgt.y), (255, 170, 80), 18)
-                self.camera.shake(5, 0.18)
+                self.particles.spawn_explosion(float(tgt.x), float(tgt.y), (255, 170, 80), 16)
+                self.camera.shake(4, 0.16)
             except Exception:
                 pass
         else:
@@ -2025,6 +2048,21 @@ class SkillsMixin:
         except Exception:
             pass
 
+    def _kill_support_unit(self, u):
+        if not u.get("alive", True):
+            return
+        u["alive"] = False
+        try:
+            self.particles.spawn_explosion(u["x"], u["y"], (220, 200, 160), 16)
+        except Exception:
+            pass
+        try:
+            self.floating_texts.append(FloatingText(
+                u["x"], u["y"] - 24, f"{u.get('name', '援军')}阵亡",
+                color=(230, 140, 120), lifetime=1.2))
+        except Exception:
+            pass
+
     def _update_support_units(self, dt):
         _us = getattr(self, "support_units", None)
         if isinstance(_us, list):
@@ -2039,37 +2077,84 @@ class SkillsMixin:
                 if u["life"] <= 0:
                     u["alive"] = False
                     continue
+                # ---- 运兵车：驶入 → 放下步兵 → 驶离，不参战 ----
+                if u.get("role") == "carrier":
+                    if not u.get("delivered"):
+                        _dx = float(u.get("drop_x", u["x"])) - u["x"]
+                        _dy = float(u.get("drop_y", u["y"])) - u["y"]
+                        _dd = math.hypot(_dx, _dy)
+                        if _dd <= 34.0:
+                            u["delivered"] = True
+                            u["leave_t"] = 0.0
+                        else:
+                            _want = math.atan2(_dy, _dx)
+                            u["angle"] = _want
+                            _sp = float(u.get("speed", 175)) * float(dt)
+                            u["x"] += math.cos(_want) * _sp
+                            u["y"] += math.sin(_want) * _sp
+                    else:
+                        u["leave_t"] = float(u.get("leave_t", 0.0)) + float(dt)
+                        _want = float(u.get("angle", 0.0))
+                        _sp = float(u.get("speed", 175)) * float(dt) * 1.15
+                        u["x"] += math.cos(_want) * _sp
+                        u["y"] += math.sin(_want) * _sp
+                        if u["leave_t"] >= 1.8:
+                            u["alive"] = False
+                    continue
+                if not u.get("combat", True):
+                    continue
                 u["fire_timer"] = float(u.get("fire_timer", 0.0)) - float(dt)
                 u["acquire"] = float(u.get("acquire", 0.0)) - float(dt)
                 if u.get("target") is None or not getattr(u.get("target"), "alive", False) or u["acquire"] <= 0:
                     u["target"] = self._support_pick_target(u)
                     u["acquire"] = 0.35
                 tgt = u.get("target")
+                _owner = u.get("owner")
+                _moved = False
                 if tgt is not None:
                     _dx, _dy = tgt.x - u["x"], tgt.y - u["y"]
                     _dist = math.hypot(_dx, _dy) or 1.0
                     _want = math.atan2(_dy, _dx)
                     u["angle"] = _want
-                    # 保持射程：太远靠前，太近后撤；坦克更靠后
-                    _keep = float(u.get("range", 700)) * (0.72 if u.get("kind") == "tank" else 0.52)
+                    _keep = float(u.get("range", 700)) * (0.74 if u.get("kind") == "tank" else 0.54)
                     _move = 0.0
-                    if _dist > _keep * 1.18:
+                    if _dist > _keep * 1.2:
                         _move = 1.0
-                    elif _dist < _keep * 0.55:
+                    elif _dist < _keep * 0.52:
                         _move = -1.0
+                    # 不允许追出召唤者太远，超出就回队
+                    if _owner is not None and math.hypot(u["x"] - _owner.x, u["y"] - _owner.y) > 620:
+                        _move = -0.6
                     if _move:
                         _sp = float(u.get("speed", 120)) * float(dt) * _move
                         u["x"] += math.cos(_want) * _sp
                         u["y"] += math.sin(_want) * _sp
+                        _moved = True
                     if _dist <= float(u.get("range", 700)) and u["fire_timer"] <= 0:
                         u["fire_timer"] = float(u.get("fire_interval", 0.5))
                         self._support_fire(u, tgt)
+                # 无目标/目标太远：回到召唤者身边的队形位
+                if _owner is not None and (tgt is None or
+                                           math.hypot(u["x"] - _owner.x, u["y"] - _owner.y) > 320):
+                    _oang = math.radians(float(getattr(_owner, "facing_angle", 0.0) or 0.0))
+                    _ox = math.cos(_oang) * float(u.get("follow_ox", -40.0)) - math.sin(_oang) * float(u.get("follow_oy", 0.0))
+                    _oy = math.sin(_oang) * float(u.get("follow_ox", -40.0)) + math.cos(_oang) * float(u.get("follow_oy", 0.0))
+                    _fx, _fy = float(_owner.x) + _ox, float(_owner.y) + _oy
+                    _ddx, _ddy = _fx - u["x"], _fy - u["y"]
+                    _dd = math.hypot(_ddx, _ddy)
+                    if _dd > 24:
+                        _want = math.atan2(_ddy, _ddx)
+                        u["angle"] = _want
+                        _sp = min(float(u.get("speed", 120)) * float(dt), _dd)
+                        u["x"] += math.cos(_want) * _sp
+                        u["y"] += math.sin(_want) * _sp
+                        _moved = True
                 # 敌方投射物命中
                 for _pr in list(getattr(self, "enemy_projectiles", []) or []):
                     try:
                         if not getattr(_pr, "alive", True):
                             continue
-                        if math.hypot(_pr.x - u["x"], _pr.y - u["y"]) > float(u.get("size", 14)) + 7:
+                        if math.hypot(_pr.x - u["x"], _pr.y - u["y"]) > float(u.get("size", 16)) + 6:
                             continue
                         u["hp"] = float(u.get("hp", 1.0)) - float(getattr(_pr, "damage", 10) or 10)
                         _pr.alive = False
@@ -2079,23 +2164,19 @@ class SkillsMixin:
                             pass
                         u["hurt_fx"] = 0.2
                         if u["hp"] <= 0:
-                            u["alive"] = False
-                            try:
-                                self.particles.spawn_explosion(u["x"], u["y"], (220, 200, 160), 14)
-                            except Exception:
-                                pass
+                            self._kill_support_unit(u)
                             break
                     except Exception:
                         continue
-                # 僵尸近身撕咬
+                # 僵尸近身撕咬（僵尸 AI 也会主动把士兵当目标）
                 if u.get("alive", True):
-                    for _e in list(getattr(self, "enemies", []) or [])[:40]:
+                    for _e in list(getattr(self, "enemies", []) or [])[:48]:
                         if not getattr(_e, "alive", False):
                             continue
-                        if math.hypot(_e.x - u["x"], _e.y - u["y"]) < float(u.get("size", 14)) + 18:
-                            u["hp"] -= float(getattr(_e, "damage", 10) or 10) * float(dt) * 0.8
+                        if math.hypot(_e.x - u["x"], _e.y - u["y"]) < float(u.get("size", 16)) + 16:
+                            u["hp"] -= float(getattr(_e, "damage", 10) or 10) * float(dt) * 0.9
                             if u["hp"] <= 0:
-                                u["alive"] = False
+                                self._kill_support_unit(u)
                                 break
         # 支援到场特效
         for _fx in list(getattr(self, "support_fx", []) or []):

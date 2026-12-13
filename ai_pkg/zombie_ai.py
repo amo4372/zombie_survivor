@@ -23,6 +23,42 @@ def _now():
     return time.perf_counter()
 
 
+class SupportTarget:
+    """把机动支援的字典单位包成僵尸 AI 能读的目标对象。"""
+    __slots__ = ("_u",)
+
+    def __init__(self, unit):
+        self._u = unit
+
+    @property
+    def x(self):
+        return float(self._u.get("x", 0.0))
+
+    @property
+    def y(self):
+        return float(self._u.get("y", 0.0))
+
+    @property
+    def hp(self):
+        return float(self._u.get("hp", 0.0))
+
+    @property
+    def max_hp(self):
+        return float(self._u.get("max_hp", 1.0))
+
+    @property
+    def alive(self):
+        return bool(self._u.get("alive", True)) and bool(self._u.get("combat", True))
+
+    @property
+    def downed(self):
+        return False
+
+    @property
+    def size(self):
+        return float(self._u.get("size", 16.0))
+
+
 class ZombieTreeAI:
     def __init__(self, **kwargs):
         self.stats = {"decisions": 0, "skill_hist": {}, "tree_hits": {}}
@@ -83,6 +119,7 @@ class ZombieTreeAI:
             try:
                 from ai_pkg.tactics import apply_tactics
                 players = getattr(world, "all_players", None)
+                _g = None
                 if not players:
                     _g = getattr(world, "game", None)
                     if _g is not None and hasattr(_g, "_all_players"):
@@ -90,6 +127,18 @@ class ZombieTreeAI:
                             players = _g._all_players()
                         except Exception:
                             players = None
+                # v2.15.2：机动支援单位也进入目标池，僵尸会主动攻击士兵/坦克
+                try:
+                    if players:
+                        _sup = getattr(_g, "support_units", None) if _g is not None else None
+                        if not _sup and world is not None:
+                            _sup = getattr(world, "support_units", None)
+                        if _sup:
+                            players = list(players) + [SupportTarget(u) for u in _sup
+                                                       if u.get("alive", True)
+                                                       and u.get("combat", True)]
+                except Exception:
+                    pass
                 ctx["players"] = players
                 apply_tactics(ctx)
                 _tt = ctx.get("tactical_target")
