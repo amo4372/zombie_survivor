@@ -930,6 +930,9 @@ class InputMixin:
                         st = self._dev_state(2)
                         st.panel_open = not st.panel_open
                         self._rebuild_dev_buttons(2)
+            # v2.15.3：P2 键控点按锁存（get_pressed 在极短点按/掉帧时采不到）
+            if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_j, pygame.K_k):
+                self._p2_key_shoot_latch = 0.12
             # v2.2.0 争分夺秒：K 键主动结算关卡
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_k:
                 _ms = getattr(self, '_settle_race_manual', None)

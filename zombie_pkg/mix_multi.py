@@ -326,6 +326,10 @@ class MultiplayerMixin:
             for name in ("shoot", "sprint", "skill_selector", "skill_caster", "throwable_switch", "throwable_caster"):
                 self.p2_controls[name].handle_touch(self.touch_events, self.scale)
         mx, my, shoot, skill, throw, sprint = self._get_p2_local_input()
+        # v2.15.3：P2 键控点按锁存（KEYDOWN 极短或掉帧时 get_pressed 采不到）
+        if float(getattr(self, '_p2_key_shoot_latch', 0.0)) > 0:
+            shoot = True
+            self._p2_key_shoot_latch = max(0.0, float(self._p2_key_shoot_latch) - float(dt))
         # P2 键控技能 U 长按：预瞄瞄准（照 G 键模板）
         # v2.5.6：key_u_* 用 getattr 兜底（P2 控件未初始化时不应崩溃）
         if (self.config.control_mode != ControlMode.TOUCH
@@ -368,7 +372,12 @@ class MultiplayerMixin:
             aim2 = self.p2_controls["aim"]
             # v2.12.0：开火只由射击按钮决定；瞄准摇杆只负责朝向。
             _sb2 = self.p2_controls.get("shoot")
-            if _sb2 and _sb2.pressed:
+            if _sb2 and (getattr(_sb2, 'pressed', False) or getattr(_sb2, 'just_pressed', False)):
+                self._p2_shoot_latch = 0.12
+            else:
+                self._p2_shoot_latch = max(0.0, float(getattr(self, '_p2_shoot_latch', 0.0)) - float(dt))
+            if _sb2 and (getattr(_sb2, 'pressed', False)
+                         or float(getattr(self, '_p2_shoot_latch', 0.0)) > 0):
                 shoot = True
             if aim2.is_aiming:
                 pass
@@ -742,6 +751,9 @@ class MultiplayerMixin:
         if skill_type in p2.active_skills:
             self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "冷却中...", color=GRAY, lifetime=1.0))
             return
+        # v2.15.3：持续施法中禁止再次释放（战术扫描/无畏冲锋等）
+        if self._channel_blocked(p2):
+            return
         # v2.5.7：P2 冷却同样走统一表（与 P1 一致）
         cd = get_skill_cooldown(skill_type, p2.cooldown_mult)
         # v2.7.0 无畏冲锋：冷却按等级递减；冲锋中禁止再次施放
@@ -855,7 +867,10 @@ class MultiplayerMixin:
                 return
         if ok:
             # 防爆套装的冷却由装备自身在卸下时计时，不写技能表（否则会立刻锁 30s）
-            if skill_type not in (SkillType.RIOT_GEAR, SkillType.SCAN):
+            # v2.15.3：持续型技能施法期间不进CD，效果结束后结算（含 P2）
+            if skill_type in self.SUSTAINED_SKILLS:
+                self._begin_channel(p2, skill_type, cd)
+            elif skill_type != SkillType.RIOT_GEAR:
                 p2.active_skills[skill_type] = cd
             self.floating_texts.append(FloatingText(p2.x, p2.y - 45, "技能释放!", color=GOLD, lifetime=1.5))
 
@@ -871,6 +886,9 @@ class MultiplayerMixin:
         if skill_type in p2.active_skills:
             self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "冷却中...", color=GRAY, lifetime=1.0))
             return False
+        # v2.15.3：持续施法中禁止再次释放
+        if self._channel_blocked(p2):
+            return False
         cd = get_skill_cooldown(skill_type, p2.cooldown_mult)
         ok = False
         if skill_type == SkillType.GRENADE:
@@ -883,6 +901,17 @@ class MultiplayerMixin:
             try:
                 with self.acting_as(p2):
                     ok = bool(self._skill_bulwark(angle=float(angle)))
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.MEDIC_POD:
+            # v2.15.3：P2 缺这个分支 → 落进 `_use_skill_p2(skill_type)`，
+            # 而那条路径里也没有医疗舱实现，表现为"战地医疗舱 P2 按了没反应"。
+            actual_dist = self._get_skill_max_distance(SkillType.MEDIC_POD) * max(0.15, distance_ratio)
+            tx = p2.x + math.cos(angle) * actual_dist
+            ty = p2.y + math.sin(angle) * actual_dist
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_medic_pod(tx, ty))
             except Exception:
                 ok = False
         elif skill_type == SkillType.ARTILLERY:
@@ -982,7 +1011,9 @@ class MultiplayerMixin:
         if ok:
             # 防爆套装/载具的冷却由自身计时，写进技能表会把「刚穿上」锁死 30 秒，
             # 长按卸甲就会完全没反应（用户报的 P2 长按无法卸除）。
-            if skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
+            if skill_type in self.SUSTAINED_SKILLS:
+                self._begin_channel(p2, skill_type, cd)
+            elif skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
                 p2.active_skills[skill_type] = cd
             self.floating_texts.append(FloatingText(p2.x, p2.y - 45, "技能释放!", color=GOLD, lifetime=1.5))
         return ok

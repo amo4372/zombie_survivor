@@ -125,6 +125,9 @@ class Player:
         # v2.7.0 无畏冲锋限时状态（减伤/加速/禁技能，由防爆套装冲撞系统驱动）
         self.fearless_charge_active = False
         self.fearless_charge_level = 0
+        # v2.15.3：持续施法状态（施法中不开始CD、不可重复释放，效果结束才进CD）
+        self.channeling_skill = None
+        self.channeling_cd = 0.0
 
         # 加特林专属技能·过热倾泻 buff（射速暴增+弹药无限）
         self.overdrive_timer = 0

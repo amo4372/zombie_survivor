@@ -235,6 +235,131 @@ class MirrorMixin:
         except Exception:
             return None
 
+    def _mirror_intercept_projectile(self, proj):
+        """v2.15.3：镜面护盾改为**实体盾面**拦截。
+
+        用户的验收标准：不是"子弹（能量系）命中玩家之后才算反弹"，
+        而是"只要碰到能量盾就立刻反弹"，观感才对。
+
+        处理流程：
+          1. 命中判定用「盾面圆 + 弹丸半径」，并且只处理正在接近的弹；
+          2. 沿盾面法线做镜面反射 v' = v - 2(v·n)n，把弹推到盾外；
+          3. 扣镜盾自身耐久；耐久归零 → 盾碎；
+          4. 反射弹改归属为持盾者（伤害按镜面返还比例），从敌方弹列表
+             搬到玩家弹列表，于是能正常打回去。
+
+        返回 True = 这发弹已被镜盾处理（调用方不要再让它走原逻辑）。
+        """
+        try:
+            if proj is None or not getattr(proj, "alive", True):
+                return False
+            _owner = getattr(proj, "owner", None)
+            _vx = float(getattr(proj, "vx", 0.0) or 0.0)
+            _vy = float(getattr(proj, "vy", 0.0) or 0.0)
+            if abs(_vx) < 1e-6 and abs(_vy) < 1e-6:
+                return False
+            for pl in self._all_players():
+                if pl is None or not getattr(pl, "mirror_active", False):
+                    continue
+                if float(getattr(pl, "mirror_hp", 0.0) or 0.0) <= 0:
+                    continue
+                if _owner is pl:
+                    continue
+                if _owner is not None and \
+                        int(getattr(_owner, "team_id", 0) or 0) == int(getattr(pl, "team_id", 0) or 0):
+                    continue
+                try:
+                    _r = float(pl.mirror_radius()) + float(getattr(proj, "size", 4) or 4) * 0.5
+                except Exception:
+                    _r = 46.0
+                _dx = float(getattr(proj, "x", 0.0)) - float(pl.x)
+                _dy = float(getattr(proj, "y", 0.0)) - float(pl.y)
+                _d = math.hypot(_dx, _dy)
+                if _d > _r or _d < 1e-4:
+                    continue
+                # 只弹"正在进来"的弹（离开中的不处理，避免反射弹被自己再弹一次）
+                if _vx * (-_dx) + _vy * (-_dy) <= 0.0:
+                    continue
+                _nx, _ny = _dx / _d, _dy / _d
+                _vn = _vx * _nx + _vy * _ny
+                _rx = _vx - 2.0 * _vn * _nx
+                _ry = _vy - 2.0 * _vn * _ny
+                _dmg = float(getattr(proj, "damage", 0.0) or 0.0)
+                # 扣盾耐久（盾自己的生命值）
+                try:
+                    pl.mirror_hp = max(0.0, float(pl.mirror_hp) - _dmg)
+                except Exception:
+                    pass
+                # 反射：位置推到盾外，方向镜像，归属改为持盾者
+                _back = max(1.0, _dmg * float(getattr(pl, "mirror_reflect", 0.2) or 0.2))
+                proj.x = float(pl.x) + _nx * (_r + 3.0)
+                proj.y = float(pl.y) + _ny * (_r + 3.0)
+                try:
+                    proj.prev_x, proj.prev_y = proj.x, proj.y
+                except Exception:
+                    pass
+                proj.vx, proj.vy = _rx, _ry
+                proj.damage = _back
+                try:
+                    proj.damage_vs_player = _back
+                except Exception:
+                    pass
+                proj.owner = pl
+                proj.traveled = 0.0
+                try:
+                    proj.hits = []
+                except Exception:
+                    pass
+                try:
+                    proj.from_mirror = True
+                    proj.from_mirror_owner = pl
+                except Exception:
+                    pass
+                # 视觉：镜面折线 + 火花
+                try:
+                    _hx, _hy = float(proj.x), float(proj.y)
+                    self.mirror_rays.append({
+                        "x1": _hx - _rx * 24.0, "y1": _hy - _ry * 24.0,
+                        "x2": _hx, "y2": _hy,
+                        "hx": _hx, "hy": _hy,
+                        "dx": _rx / (math.hypot(_rx, _ry) or 1.0),
+                        "dy": _ry / (math.hypot(_rx, _ry) or 1.0),
+                        "ex": _hx + _rx * 22.0, "ey": _hy + _ry * 22.0,
+                        "t": 0.0, "dur": 0.28,
+                    })
+                    if len(self.mirror_rays) > 12:
+                        del self.mirror_rays[:-12]
+                except Exception:
+                    pass
+                try:
+                    self.particles.spawn_explosion(proj.x, proj.y, MIRROR_COLOR, 8)
+                except Exception:
+                    pass
+                try:
+                    self.floating_texts.append(FloatingText(
+                        pl.x, pl.y - 58, "镜面弹反!", color=MIRROR_COLOR, lifetime=0.8))
+                except Exception:
+                    pass
+                # 盾碎
+                try:
+                    if float(pl.mirror_hp) <= 0.0:
+                        pl.stop_mirror_shield(broken=True)
+                        self.floating_texts.append(FloatingText(
+                            pl.x, pl.y - 52, "镜面破碎！", color=(255, 160, 200), lifetime=1.0))
+                except Exception:
+                    pass
+                # 归属已变：从敌方弹列表搬到玩家弹列表
+                try:
+                    if proj in getattr(self, "enemy_projectiles", []):
+                        self.enemy_projectiles.remove(proj)
+                        self.projectiles.append(proj)
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            return False
+        return False
+
     def _mirror_dmg_number(self, x, y, amount):
         from ui_pkg.fx import DamageNumber
         try:

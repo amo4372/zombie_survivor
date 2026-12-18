@@ -341,6 +341,9 @@ class SkillsMixin:
             return self._blocked_by_charge("使用技能", self.player)
         if not self.player.can_act():
             return False
+        # v2.15.3：持续施法中不允许再次释放（扫描/冲锋等）
+        if self._channel_blocked(self.player):
+            return False
         # v2.7.0 无畏冲锋期间：无法使用任何技能（冲锋中只能转向）
         if getattr(self.player, 'fearless_charge_active', False):
             self.floating_texts.append(FloatingText(
@@ -378,7 +381,11 @@ class SkillsMixin:
             if skill_type == SkillType.GRAPPLE_PULL:
                 cd = self._grapple_cd_for(self.player)
             # v2.2.3 载具召唤不在释放时进入冷却：CD 从载具报废或主动退出后才开始
-            if skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON, SkillType.SCAN):
+            # v2.15.3：持续型技能（战术扫描/无畏冲锋）释放期间不进CD，
+            #           效果结束后由 _end_channel 写入，期间禁止重复释放。
+            if skill_type in self.SUSTAINED_SKILLS:
+                self._begin_channel(self.player, skill_type, cd)
+            elif skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
                 self.player.active_skills[skill_type] = cd
             skill_name = skill.name if skill else "未知技能"
             # 记录技能使用
@@ -400,6 +407,9 @@ class SkillsMixin:
         if not self.player:
             return False
         if not self.player.can_act():
+            return False
+        # v2.15.3：持续施法中不允许再次释放（扫描/冲锋等）
+        if self._channel_blocked(self.player):
             return False
         # v2.7.0 无畏冲锋期间：无法使用任何技能（冲锋中只能转向）
         if getattr(self.player, 'fearless_charge_active', False):
@@ -520,7 +530,11 @@ class SkillsMixin:
             if skill_type == SkillType.GRAPPLE_PULL:
                 cd = self._grapple_cd_for(self.player)
             # v2.2.3 载具召唤不在释放时进入冷却：CD 从载具报废或主动退出后才开始
-            if skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON, SkillType.SCAN):
+            # v2.15.3：持续型技能（战术扫描/无畏冲锋）释放期间不进CD，
+            #           效果结束后由 _end_channel 写入，期间禁止重复释放。
+            if skill_type in self.SUSTAINED_SKILLS:
+                self._begin_channel(self.player, skill_type, cd)
+            elif skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
                 self.player.active_skills[skill_type] = cd
             skill_name = skill.name if skill else "未知技能"
             self.floating_texts.append(FloatingText(
@@ -750,46 +764,114 @@ class SkillsMixin:
         }
         return True
 
+    # ==================== v2.15.3 持续施法（channel）统一机制 ====================
+    # 规则（用户明确）：长按/短按释放后技能进入「施法中」状态，
+    #   · 施法期间不开始冷却；
+    #   · 施法期间无法再次释放同一技能（也不能重复刷新延续时间）；
+    #   · 技能效果自然结束时，才把冷却写入 active_skills。
+    SUSTAINED_SKILLS = (SkillType.SCAN, SkillType.FEARLESS_CHARGE)
+
+    def _channel_of(self, player):
+        try:
+            return getattr(player, "channeling_skill", None)
+        except Exception:
+            return None
+
+    def _channel_blocked(self, player):
+        """施法中：禁止再次释放技能（返回 True 表示已拦住）"""
+        sk = self._channel_of(player)
+        if sk is None:
+            return False
+        try:
+            self.floating_texts.append(FloatingText(
+                getattr(player, 'x', 0), getattr(player, 'y', 0) - 48,
+                "技能施法中!", color=(120, 200, 255), lifetime=0.9))
+        except Exception:
+            pass
+        return True
+
+    def _begin_channel(self, player, skill_type, cd=0.0):
+        if player is None:
+            return
+        try:
+            player.channeling_skill = skill_type
+            player.channeling_cd = float(cd or 0.0)
+        except Exception:
+            pass
+
+    def _end_channel(self, player, skill_type=None):
+        """施法结束 → 此时才进入冷却"""
+        if player is None:
+            return
+        cur = self._channel_of(player)
+        if cur is None:
+            return
+        if skill_type is not None and cur != skill_type:
+            return
+        cd = float(getattr(player, "channeling_cd", 0.0) or 0.0)
+        try:
+            player.channeling_skill = None
+            player.channeling_cd = 0.0
+        except Exception:
+            pass
+        if cd > 0:
+            try:
+                player.active_skills[cur] = cd
+            except Exception:
+                pass
+
+    def _is_channeling_scan(self, player):
+        return self._channel_of(player) == SkillType.SCAN
+
     # v2.7.0：盾牌肘击技能已从技能池移除，改为防爆套装自带机制（Q / 射击键）
     def _skill_scan(self):
-        """v2.15.0 战术扫描：极远距离扇形声呐，只捕捉移动目标。
+        """v2.15.3 战术扫描：极远距离扇形声呐，只捕捉移动目标。
 
         25 秒内每 3 秒脉冲一次，每次显示 2 秒；第 9 次（末次）转为 360°
         全向强扫描。扫描结果会同步给被探测的敌方玩家（声呐告警），
         并与制导系技能共享目标标记，形成「声呐引导」。
+
+        v2.15.3：
+          · 扫描状态按「施法者」隔离存放（P1/P2 各一份），脉冲中心/朝向一律
+            取状态里的 owner，修掉「P2 释放却作用在 P1 身上」；
+          · 施法期间不再重置 t（旧版每次释放都把 t 归零 → 25 秒永远走不完）。
         """
-        if self.player is None:
+        owner = getattr(self, "player", None)
+        if owner is None:
             return False
-        skill = self.player.skill_tree.get_skill(SkillType.SCAN)
-        lv = max(1, int(skill.current_level)) if skill and skill.current_level > 0 else 1
+        skill = owner.skill_tree.get_skill(SkillType.SCAN)
+        states = self._scan_states()
+        if id(owner) in states:
+            # 已经在扫描中：不允许叠加/续时
+            self.floating_texts.append(FloatingText(
+                owner.x, owner.y - 48, "声呐阵列仍在工作", color=(120, 200, 255), lifetime=1.0))
+            return False
         # 用户明确：仅能升一级，范围极远，持续 25 秒
         range_m = 4500.0
-        self.scan_level = 1
-        self.scan_reveal_radius = float(range_m)
-        self.scan_reveal_timer = 25.0
-        self.scan_targets = []
-        self.scan_player_marks = []
-        self.scan_mini_marks = []
-        self._sonar_prev = {}
-        self._sonar_motion = {}
-        self._sonar_motion_acc = 0.0
         # 预置当前位置，保证 0.2 秒后的第一帧就有位移可比较
         try:
+            _prev = getattr(self, "_sonar_prev", None)
+            if not isinstance(_prev, dict):
+                _prev = {}
+                self._sonar_prev = _prev
             for _o in list(getattr(self, "enemies", []) or []) + self._alive_players():
-                self._sonar_prev[id(_o)] = (float(_o.x), float(_o.y))
+                _prev.setdefault(id(_o), (float(_o.x), float(_o.y)))
         except Exception:
             pass
-        self.scan_state = {
+        _cd = get_skill_cooldown(SkillType.SCAN, getattr(owner, "cooldown_mult", 1.0))
+        self._begin_channel(owner, SkillType.SCAN, _cd)
+        states[id(owner)] = {
             "t": 0.0, "duration": 25.0, "next_pulse": 0.2,
             "pulse_count": 0, "pulse_timer": 0.0, "pulse_serial": 0,
             "final_done": False, "range": range_m, "half": math.radians(55.0),
             "level": 1,
-            "owner": self.player,
-            "end_cd": get_skill_cooldown(SkillType.SCAN, getattr(self.player, "cooldown_mult", 1.0)),
+            "owner": owner,
+            "end_cd": _cd,
+            "targets": [], "player_marks": [], "mini_marks": [],
         }
-        self.scan_rings = []
+        self._scan_refresh_aggregate()
         self.floating_texts.append(FloatingText(
-            self.player.x, self.player.y - 52,
+            owner.x, owner.y - 52,
             "声呐阵列展开 · 25 秒", color=(90, 220, 255), lifetime=2.0))
         self._bark("指挥部", "声呐阵列上线，移动目标才会显形。")
         try:
@@ -843,10 +925,81 @@ class SkillsMixin:
             except Exception:
                 continue
 
-    def _sonar_pulse(self, final=False):
-        pl = getattr(self, "player", None)
-        st = getattr(self, "scan_state", None)
-        if pl is None or not st:
+    def _scan_states(self):
+        """扫描状态按施法者隔离（v2.15.3）：{id(player): state}"""
+        st = getattr(self, "scan_states", None)
+        if not isinstance(st, dict):
+            st = {}
+            self.scan_states = st
+        return st
+
+    @property
+    def scan_state(self):
+        """兼容旧接口：优先返回 P1 的扫描状态，否则任意一个。"""
+        states = self._scan_states()
+        p1 = getattr(self, "player", None)
+        if p1 is not None and id(p1) in states:
+            return states[id(p1)]
+        for _s in states.values():
+            return _s
+        return None
+
+    @scan_state.setter
+    def scan_state(self, value):
+        states = self._scan_states()
+        if not value:
+            states.clear()
+            return
+        _owner = value.get("owner") if isinstance(value, dict) else None
+        states[id(_owner) if _owner is not None else -1] = value
+
+    def _scan_refresh_aggregate(self):
+        """把各玩家的扫描结果合并成渲染层读取的全局字段。"""
+        states = self._scan_states()
+        targets = []
+        marks = []
+        mini = []
+        timer = 0.0
+        radius = 0.0
+        for _st in states.values():
+            if float(_st.get("pulse_timer", 0.0)) > 0:
+                targets.extend(_st.get("targets") or [])
+                marks.extend(_st.get("player_marks") or [])
+                mini.extend(_st.get("mini_marks") or [])
+            timer = max(timer, max(0.0, float(_st.get("duration", 0.0)) - float(_st.get("t", 0.0))))
+            radius = max(radius, float(_st.get("range", 0.0)))
+        self.scan_targets = targets
+        self.scan_player_marks = marks
+        self.scan_mini_marks = mini
+        self.scan_reveal_timer = timer
+        self.scan_reveal_radius = radius if states else 0.0
+        self.scan_level = 1 if states else 0
+
+    def _scan_end_state(self, owner, st):
+        """单个扫描结束：结算 CD、清施法状态。"""
+        try:
+            self._end_channel(owner, SkillType.SCAN)
+        except Exception:
+            pass
+        _cd = float((st or {}).get("end_cd", 30.0) or 30.0)
+        if owner is not None and _cd > 0:
+            try:
+                owner.active_skills[SkillType.SCAN] = _cd
+            except Exception:
+                pass
+        try:
+            self._scan_states().pop(id(owner), None)
+        except Exception:
+            pass
+
+    def _sonar_pulse(self, st=None, final=False):
+        """一次声呐脉冲：以 state.owner 为圆心/朝向（v2.15.3 修 P2 扫描作用到 P1）"""
+        if st is None:
+            st = getattr(self, "scan_state", None)
+        if not isinstance(st, dict):
+            return
+        pl = st.get("owner")
+        if pl is None:
             return
         _range = float(st.get("range", 4500.0))
         _half = math.pi if final else float(st.get("half", math.radians(55.0)))
@@ -904,9 +1057,9 @@ class SkillsMixin:
                 _p.sonar_warning_tag = getattr(pl, "label", "P1")
             except Exception:
                 continue
-        self.scan_targets = _found
-        self.scan_mini_marks = _mini
-        self.scan_player_marks = _player_marks
+        st["targets"] = _found
+        st["mini_marks"] = _mini
+        st["player_marks"] = _player_marks
         st["pulse_serial"] = int(st.get("pulse_serial", 0)) + 1
         st["pulse_timer"] = 2.0
         # 声呐锥形波（最终 pulse 为全向圆）
@@ -944,29 +1097,38 @@ class SkillsMixin:
                     _p.sonar_warning_timer = max(0.0, _wt - float(dt))
         except Exception:
             pass
-        st = getattr(self, "scan_state", None)
-        if not isinstance(st, dict):
+        states = self._scan_states()
+        if not states:
+            if getattr(self, "scan_targets", None):
+                self._scan_refresh_aggregate()
             return
-        st["t"] = float(st.get("t", 0.0)) + float(dt)
-        _dur = float(st.get("duration", 25.0))
-        self.scan_reveal_timer = max(0.0, _dur - st["t"])
         self._sonar_update_motion(dt)
-        # 每 3 秒一次，共 9 次；最后一次全向
-        while (float(st.get("t", 0.0)) >= float(st.get("next_pulse", 0.2))
-               and int(st.get("pulse_count", 0)) < 9):
-            _idx = int(st.get("pulse_count", 0))
-            _final = (_idx >= 8)
-            self._sonar_pulse(final=_final)
-            st["pulse_count"] = _idx + 1
-            st["next_pulse"] = float(st.get("next_pulse", 0.2)) + 3.0
-            if _final:
-                st["final_done"] = True
-        if float(st.get("pulse_timer", 0.0)) > 0:
-            st["pulse_timer"] = max(0.0, float(st["pulse_timer"]) - float(dt))
-            if st["pulse_timer"] <= 0:
-                self.scan_targets = []
-                self.scan_player_marks = []
-                self.scan_mini_marks = []
+        for _key, st in list(states.items()):
+            owner = st.get("owner")
+            if owner is None or not getattr(owner, "alive", True) or getattr(owner, "downed", False):
+                # 施法者离场/倒地：直接结束并结算 CD
+                self._scan_end_state(owner, st)
+                continue
+            st["t"] = float(st.get("t", 0.0)) + float(dt)
+            _dur = float(st.get("duration", 25.0))
+            # 每 3 秒一次，共 9 次；最后一次全向
+            while (float(st.get("t", 0.0)) >= float(st.get("next_pulse", 0.2))
+                   and int(st.get("pulse_count", 0)) < 9):
+                _idx = int(st.get("pulse_count", 0))
+                _final = (_idx >= 8)
+                self._sonar_pulse(st, final=_final)
+                st["pulse_count"] = _idx + 1
+                st["next_pulse"] = float(st.get("next_pulse", 0.2)) + 3.0
+                if _final:
+                    st["final_done"] = True
+            if float(st.get("pulse_timer", 0.0)) > 0:
+                st["pulse_timer"] = max(0.0, float(st["pulse_timer"]) - float(dt))
+                if st["pulse_timer"] <= 0:
+                    st["targets"] = []
+                    st["player_marks"] = []
+                    st["mini_marks"] = []
+            if st["t"] >= _dur:
+                self._scan_end_state(owner, st)
         # 声呐环推进
         for _r in list(getattr(self, "scan_rings", []) or []):
             _r["t"] = float(_r.get("t", 0.0)) + float(dt)
@@ -975,20 +1137,7 @@ class SkillsMixin:
                     self.scan_rings.remove(_r)
                 except Exception:
                     pass
-        if st["t"] >= _dur:
-            _owner = st.get("owner")
-            if _owner is not None:
-                try:
-                    _owner.active_skills[SkillType.SCAN] = float(st.get("end_cd", 30.0))
-                except Exception:
-                    pass
-            self.scan_state = None
-            self.scan_reveal_radius = 0.0
-            self.scan_reveal_timer = 0.0
-            self.scan_targets = []
-            self.scan_player_marks = []
-            self.scan_mini_marks = []
-            self.scan_rings = []
+        self._scan_refresh_aggregate()
 
     def _skill_fearless_charge(self, player=None):
         """v2.7.0 无畏冲锋：进入限时冲撞状态
@@ -1635,10 +1784,10 @@ class SkillsMixin:
                     self._drone_explode(_dr)
                     continue
             else:
-                _aim = math.atan2(_dr["ey"] - _dr["y"], _dr["ex"] - _dr["x"])
-                if math.hypot(_dr["ex"] - _dr["x"], _dr["ey"] - _dr["y"]) <= 30.0:
-                    self._drone_explode(_dr)
-                    continue
+                # v2.15.3：无目标时**沿释放方向一直直线飞行**（旧版朝矩形走廊终点
+                # 转向、抵达 30px 就自爆 —— 表现为"没敌人时蜂群飞一半就炸"）。
+                # 现在直线巡航，直到寿命耗尽或撞上目标才引爆。
+                _aim = float(_dr.get("angle", 0.0))
             _cur = float(_dr.get("angle", 0.0))
             _diff = (_aim - _cur + math.pi) % (math.pi * 2) - math.pi
             _max_turn = float(_dr.get("turn", 5.0)) * float(dt)
@@ -1726,12 +1875,34 @@ class SkillsMixin:
     def _rocket_detonate(self, reason="manual"):
         gr = getattr(self, "guided_rocket", None)
         if not isinstance(gr, dict):
+            # 状态不一致（有导弹视角却没弹）→ 兜底清掉，避免永久禁用射击/移动
+            self.guided_rocket = None
+            self.missile_view = None
             return
-        _x, _y = float(gr["x"]), float(gr["y"])
-        self.apply_area_damage(
-            _x, _y, float(gr["radius"]), float(gr["damage"]),
-            dtype="explosion", owner=gr.get("owner"), include_owner=False,
-            scale_by_dist=True, status_kind="burn", status_duration=2.5)
+        _x, _y = float(gr.get("x", 0.0)), float(gr.get("y", 0.0))
+        # v2.15.3：伤害结算**必须**包在 try/finally 里。
+        # 旧版只要 apply_area_damage 抛一次异常，guided_rocket / missile_view
+        # 就永远留在场上：射击键持续被判为"导弹视角"而无法开火，
+        # P2 的移动被清零 → 摇杆像死了一样。
+        try:
+            self.apply_area_damage(
+                _x, _y, float(gr.get("radius", 180.0)), float(gr.get("damage", 500.0)),
+                dtype="explosion", owner=gr.get("owner"), include_owner=False,
+                scale_by_dist=True, status_kind="burn", status_duration=2.5)
+        except Exception:
+            pass
+        finally:
+            self.guided_rocket = None
+            self.missile_view = None
+            self._prev_space = True   # 防止同一帧的射击键把下一发立刻引爆
+            # 导弹视角期间松手的手指事件不可靠，退出视角时把该玩家触控状态归零，
+            # 避免摇杆/射击按钮残留按下态（"摇杆卡死"的另一半根因）。
+            try:
+                _own = gr.get("owner")
+                _tag = "P2" if (_own is not None and _own is getattr(self, "player2", None)) else "P1"
+                self._reset_touch_state_for(_tag)
+            except Exception:
+                pass
         try:
             self.particles.spawn_explosion(_x, _y, (255, 180, 70), 52)
         except Exception:
@@ -1740,9 +1911,11 @@ class SkillsMixin:
             self.assets.play_sound("explosion")
         except Exception:
             pass
-        self.camera.shake(22, 0.35) if getattr(self, "camera", None) else None
-        self.guided_rocket = None
-        self.missile_view = None
+        try:
+            if getattr(self, "camera", None):
+                self.camera.shake(22, 0.35)
+        except Exception:
+            pass
 
     def _guided_input(self, gr):
         _mx, _my = 0.0, 0.0
@@ -2852,6 +3025,9 @@ class SkillsMixin:
         pl = player if player is not None else self.player
         rg = getattr(pl, 'riot_gear', None)
         if rg is None or not getattr(rg, 'charge_active', False):
+            # v2.15.3：冲锋已不在进行 → 持续施法状态收尾（结束时才开始算CD）
+            if pl is not None and self._channel_of(pl) == SkillType.FEARLESS_CHARGE:
+                self._end_channel(pl, SkillType.FEARLESS_CHARGE)
             return
         fearless = bool(getattr(rg, 'fearless_active', False))
         lv = max(1, int(getattr(rg, 'fearless_level', 0) or 1))
@@ -2970,6 +3146,11 @@ class SkillsMixin:
             rg.fearless_active = False
             pl.fearless_charge_active = False
             pl.fearless_charge_level = 0
+            # v2.15.3：冲锋结束 → 此时才开始结算冷却
+            try:
+                self._end_channel(pl, SkillType.FEARLESS_CHARGE)
+            except Exception:
+                pass
             # 结束冲击波
             self.particles.spawn_explosion(pl.x, pl.y, _trail, 20)
             self.camera.shake(6, 0.25)

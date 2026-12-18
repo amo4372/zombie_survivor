@@ -443,11 +443,48 @@ class StoryMixin:
         self.melee_attack_damage = 0
         self.melee_attack_weapon = None
         self.melee_hit_enemies = set()
+        # v2.15.3：清掉上一章的召唤物/技能实体（机炮/医疗舱/壁垒/蜂群/援军/
+        # 在飞巡航弹/导弹视角/声呐状态），否则会跨章带进新地图。
+        try:
+            self._reset_hazard_zones()
+            self._clear_summoned_objects()
+        except Exception:
+            pass
+        # 角色选择与武器选择的旧上下文（P2 需要独立槽位）
+        try:
+            if getattr(self, 'selected_char_p1', None):
+                self.selected_character = self.selected_char_p1
+            if getattr(self, 'selected_char_p2', None):
+                self.selected_character2 = self.selected_char_p2
+        except Exception:
+            pass
         # 重置尸潮管理器
         self.horde_manager = HordeManager(GameMode.STORY, self.config.difficulty)
         # 玩家位置重置
         # 故事模式进入新地图：重置全部局内状态（技能/符文/经验/生命），保留初始武器与角色
-        self.player = Player(0, 0, start_weapon=self.selected_weapon, start_weapon_level=self.selected_weapon_level)
+        # v2.15.3：同屏双人时 P1 必须用 selected_weapon_p1（旧版恒用 selected_weapon，
+        # 于是进下一章 P1 的武器被重置成小手枪）。
+        _p1_w = getattr(self, 'selected_weapon_p1', None) or self.selected_weapon
+        _p1_wl = self.selected_weapon_level
+        self.player = Player(0, 0, start_weapon=_p1_w, start_weapon_level=_p1_wl)
+        # v2.15.3：同屏双人 P2 也要**一起**重建 —— 旧版完全不动 P2，
+        # 于是 P2 带着上一章的技能树/等级/经验/血量进新章（技能升级不重置）。
+        if self.multiplayer_mode == "same_screen":
+            try:
+                _p2_w = getattr(self, 'selected_weapon_p2', None) or _p1_w
+                _p2_wl = getattr(self, 'selected_weapon_p2_level', 1)
+                self.player2 = Player(self.player.x + 140, self.player.y,
+                                      start_weapon=_p2_w, start_weapon_level=_p2_wl)
+                self.p2_selected_skill = None
+                if getattr(self, 'selected_char_p2', None):
+                    self.selected_character2 = self.selected_char_p2
+                    try:
+                        self._apply_character_bonuses2()
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.warning(f"章节切换重建玩家2失败: {e}")
+                self.player2 = None
         # v2.9.20：跨章节重建 P1 后，旧玩家（含 AI / 其它阵营）仍留着上一张
         # 地图的坐标，阵营之间会叠在同一点甚至卡在地图外。统一重排一次。
         try:

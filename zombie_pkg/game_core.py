@@ -1108,6 +1108,51 @@ class GameCore:
                     setattr(self, _attr, None)
             except Exception:
                 pass
+        # v2.15.3：一并清掉「召唤物 / 技能实体 / 扫描与制导状态」——
+        # 旧版只清地面域，超重型机炮、医疗舱、壁垒圆弧、游隼蜂群、援军、
+        # 在飞巡航弹与导弹视角都会带进下一局，表现为"上把的机炮又出现了"。
+        try:
+            self._clear_summoned_objects()
+        except Exception:
+            pass
+
+    def _clear_summoned_objects(self):
+        """v2.15.3：清空所有按「局」存在的召唤物与技能实体"""
+        for _attr in ("turrets", "medic_pods", "arc_barriers", "drone_swarm",
+                      "support_units", "support_targets", "mirror_rays",
+                      "scan_rings", "slash_arcs", "sweep_rings",
+                      "falsegod_minions", "hover_drones"):
+            try:
+                setattr(self, _attr, [])
+            except Exception:
+                pass
+        for _attr in ("guided_rocket", "missile_view", "airstrike_pending",
+                      "strike_warning"):
+            try:
+                if hasattr(self, _attr):
+                    setattr(self, _attr, None)
+            except Exception:
+                pass
+        # 扫描/声呐：按施法者隔离的字典整体清空
+        try:
+            self._scan_states().clear()
+            self.scan_targets = []
+            self.scan_player_marks = []
+            self.scan_mini_marks = []
+            self.scan_reveal_timer = 0.0
+            self.scan_reveal_radius = 0.0
+        except Exception:
+            pass
+        # 施法状态（持续施法）
+        try:
+            for _pl in self.registered_players():
+                try:
+                    _pl.channeling_skill = None
+                    _pl.channeling_cd = 0.0
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def start_game(self):
         logger.info("开始新游戏")
@@ -1607,6 +1652,13 @@ class GameCore:
             return self._skill_guided_rocket()
         elif skill_type == SkillType.MILITARY_SUPPORT:
             return self._skill_military_support()
+        elif skill_type == SkillType.MEDIC_POD:
+            # v2.15.3：短按（含 P2 走 acting_as 复用本函数）此前完全没有分支，
+            # 落到最后 return False —— "战地医疗舱按了没反应"。
+            _ang = math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0))
+            _d = self._get_skill_max_distance(SkillType.MEDIC_POD) * 0.6
+            return self._skill_medic_pod(self.player.x + math.cos(_ang) * _d,
+                                         self.player.y + math.sin(_ang) * _d)
         # v2.10.9：闪烁 / 战术扫描此前只存在于"预瞄释放"分支里。
         # 短按（以及 P2 走 acting_as 复用 _execute_skill 的路径）落到这里直接
         # return False → 表现为"按了没反应/技能释放失败"。

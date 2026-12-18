@@ -2291,14 +2291,10 @@ class UiMixin:
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
 
-        # 返回按钮
-        back_btn = self.game.mode_select_buttons[-1]
-        # sh/scale - 60 为逻辑坐标（Button 内部会再乘 scale），避免双重缩放
-        back_btn.base_y = int(sh / scale - 60)
-        back_btn.text = "返回"
-        if back_btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
-            self.game.state = GameState.MENU
-        back_btn.draw(self.screen, self.game.font_large, scale)
+        # v2.15.3：旧版在这里**又画了一个**返回按钮（直接复用 mode_select_buttons[-1]，
+        # 还把它的 base_y/文案改写），于是资料库底部出现两个"返回"，
+        # 而且模式选择页的返回按钮位置也被这段代码永久改掉。
+        # 现在只保留下方那个专用 story_back_btn。
 
         # 按地图分组显示剧情片段
         y_offset = 140 * scale - self.game.story_archive_scroll

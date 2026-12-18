@@ -162,8 +162,11 @@ class _NetGhost:
 class NetMixin:
     # v2.10.5：12Hz 的快照让子弹/人物抖动明显（玩家以为"卡住不动"），
     # 提到 20Hz 后客户端外插+插值基本顺滑；输入 30Hz 让开火/转向更跟手。
-    NET_TICK_HZ = 20.0
-    NET_INPUT_HZ = 30.0
+    # v2.15.3：联机刷新率大幅提高（用户要求"没那么卡"）
+    #   快照 20Hz → 40Hz（位置更连续，橡皮筋明显减少）
+    #   输入 30Hz → 60Hz（开火/移动手感接近本地）
+    NET_TICK_HZ = 40.0
+    NET_INPUT_HZ = 60.0
 
     # ==================================================================
     # 状态初始化
@@ -1163,7 +1166,6 @@ class NetMixin:
         """客户端每帧：采输入 → 本地只跑自己的动作 → 用主机快照覆盖世界。"""
         self._net_ensure()
         self.net_poll(dt)
-        self._net_client_capture_input(dt)
         # 本地 AI/子弹全部清空：客户端不跑第二套世界
         self.enemies = []
         self.projectiles = []
@@ -1171,6 +1173,9 @@ class NetMixin:
             self._update_playing(dt)
         except Exception:
             pass
+        # v2.15.3：**先解析输入再发包**（旧顺序是先发包，包里的 shoot/aim
+        # 永远是上一帧的值，开火手感延迟且掉帧时直接丢输入）。
+        self._net_client_capture_input(dt)
         self._net_apply_snapshot(dt)
 
     def _net_queue_skill(self, angle_rad, ratio=1.0):
@@ -1285,9 +1290,15 @@ class NetMixin:
             except Exception:
                 pass
             g.mirror_flash = max(0.0, float(getattr(g, "mirror_flash", 0.0)) - dt)
-            # 平滑
-            g.x += (g.tx - g.x) * 0.35
-            g.y += (g.ty - g.y) * 0.35
+            # v2.15.3：插值改为**时间基准**（旧版固定 0.35/帧，帧率不同两端
+            # 收敛速度不同 → 房主和房客看到的队友位置永远差一截）。
+            _dxg, _dyg = g.tx - g.x, g.ty - g.y
+            if math.hypot(_dxg, _dyg) > 420.0:
+                g.x, g.y = g.tx, g.ty           # 误差过大（传送/复活/瞬移）直接吸附
+            else:
+                _k = 1.0 - math.exp(-float(dt) * 14.0)
+                g.x += _dxg * _k
+                g.y += _dyg * _k
         # 队友技能提示（每个事件只显示一次）
         try:
             from ui import FloatingText
@@ -1307,8 +1318,14 @@ class NetMixin:
             pass
         if _me is not None:
             _tx, _ty = float(_me.get("x", self.player.x)), float(_me.get("y", self.player.y))
-            self.player.x += (_tx - self.player.x) * 0.55
-            self.player.y += (_ty - self.player.y) * 0.55
+            _dxm, _dym = _tx - self.player.x, _ty - self.player.y
+            if math.hypot(_dxm, _dym) > 260.0:
+                # 与主机偏差过大（被击退/复活/传送）：直接吸附，别慢慢飘
+                self.player.x, self.player.y = _tx, _ty
+            else:
+                _km = 1.0 - math.exp(-float(dt) * 22.0)
+                self.player.x += _dxm * _km
+                self.player.y += _dym * _km
             # v2.10.5：hp 不再强制下限 1 —— 旧写法让客户端永远"满血不死"，
             # 主机已经判定阵亡了客户端还在跑，倒地/救援状态也永远看不到。
             self.player.hp = max(0, int(_me.get("hp", self.player.hp) or 0))
@@ -1370,8 +1387,13 @@ class NetMixin:
                                 int(e.get("w", 1) or 1))
                     obj.alive = True
                 obj.tx, obj.ty = float(e.get("x", 0)), float(e.get("y", 0))
-                obj.x += (obj.tx - obj.x) * 0.45
-                obj.y += (obj.ty - obj.y) * 0.45
+                _dxe, _dye = obj.tx - obj.x, obj.ty - obj.y
+                if math.hypot(_dxe, _dye) > 260.0:
+                    obj.x, obj.y = obj.tx, obj.ty
+                else:
+                    _ke = 1.0 - math.exp(-float(dt) * 16.0)
+                    obj.x += _dxe * _ke
+                    obj.y += _dye * _ke
                 obj.hp = int(e.get("hp", 0) or 0)
                 obj.max_hp = int(e.get("mhp", 100) or 100)
                 obj.alive = True

@@ -1372,6 +1372,13 @@ class PlayingMixin:
                 pass
         # v2.15.1：导弹视角期间玩家本体不再移动，摇杆只用于操舵
         _mv0 = getattr(self, "missile_view", None)
+        # v2.15.3 看门狗：只要出现"有导弹视角却没有导弹"的不一致状态，
+        # 立即清理。否则 auto_shoot 被永久置 False（触控/键控都开不了火），
+        # P2 的移动也会被永久清零（摇杆像卡死）。
+        if isinstance(_mv0, dict) and not isinstance(getattr(self, "guided_rocket", None), dict):
+            self.missile_view = None
+            self._mv0 = None
+            _mv0 = None
         if isinstance(_mv0, dict) and _mv0.get("owner") is self.player:
             move_x, move_y = 0.0, 0.0
         # v2.1.3：同屏双人 P1 升级选卡时暂停 P1 移动/受击（怪物脱锁由目标选择处处理）
@@ -1635,7 +1642,16 @@ class PlayingMixin:
                 # v2.12.0：开火只由射击按钮决定（点按单发 / 长按连发）；
                 # 保留 aim_button.is_shooting 作为旧测试的兼容入口。
                 _sb_now = self.touch_buttons.get("shoot")
+                # v2.15.3：单帧点按（按下+松开落在同一帧）时 pressed 会被立即清回
+                # False → 旧逻辑这一枪根本没开。这里补 just_pressed，并加 0.12s
+                # 锁存，保证"点一下必出一发"，长按照常连发。
+                if _sb_now is not None and (getattr(_sb_now, 'pressed', False)
+                                            or getattr(_sb_now, 'just_pressed', False)):
+                    self._p1_shoot_latch = 0.12
+                else:
+                    self._p1_shoot_latch = max(0.0, float(getattr(self, '_p1_shoot_latch', 0.0)) - float(dt))
                 auto_shoot = bool((_sb_now and _sb_now.pressed)
+                                  or float(getattr(self, '_p1_shoot_latch', 0.0)) > 0
                                   or getattr(self.aim_button, 'is_shooting', False))
 
         # v2.15.0：导弹视角下射击键改为「主动引爆」，不再触发射手武器
@@ -2772,6 +2788,14 @@ class PlayingMixin:
         # 更新投射物
         for proj in self.projectiles[:]:
             result = proj.update(dt)
+            # v2.15.3：同屏 PvP 下敌方玩家的子弹同样在镜面盾面上反弹
+            if getattr(proj, 'alive', True):
+                try:
+                    if self._mirror_intercept_projectile(proj):
+                        # 归属可能已被改成持盾者，仍在 self.projectiles 里，无需搬表
+                        continue
+                except Exception:
+                    pass
             # v2.14.0 磐石壁垒：敌方（非同队）子弹/投掷物被弧面吸收；
             # 自己与友方的子弹直接穿过。
             if getattr(proj, 'alive', True) and self._bulwark_absorb_projectile(proj):
@@ -3311,9 +3335,23 @@ class PlayingMixin:
 
         for proj in self.enemy_projectiles[:]:
             proj.update(dt)
+            # v2.15.3：镜面护盾是**实体盾面**——碰到就反弹（不等命中玩家本体）
+            if getattr(proj, 'alive', True):
+                try:
+                    if self._mirror_intercept_projectile(proj):
+                        try:
+                            self.enemy_projectiles.remove(proj)
+                        except ValueError:
+                            pass
+                        continue
+                except Exception:
+                    pass
             # v2.14.0：敌方投射物先在弧障上结算，不再穿过壁垒打玩家
             if getattr(proj, 'alive', True) and self._bulwark_absorb_projectile(proj):
-                self.enemy_projectiles.remove(proj)
+                try:
+                    self.enemy_projectiles.remove(proj)
+                except ValueError:
+                    pass
                 continue
             if not proj.alive:
                 self.enemy_projectiles.remove(proj)
@@ -3499,8 +3537,17 @@ class PlayingMixin:
             self.camera.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
         else:
             self.camera.follow(self.player.x, self.player.y, dt, bounds=_wbo)
+        # v2.15.3：P2 操控巡航弹时，**不能**跳过 _update_player2 ——
+        # 旧版把 _update_player2 写在"镜头跟随 P2 本体"的 elif 分支里，
+        # 一旦 P2 接管导弹，P2 的触控/键控在这一整段时间完全不处理：
+        #   · 导弹只能等超时或被击落引爆（射击键 just_pressed 永远采不到）；
+        #   · 期间松开的摇杆/射击手指事件被丢掉，控制权回来时摇杆 touch_id
+        #     指向一根已经不存在的手指 → 摇杆卡死（用户报的"猎隼后摇杆卡死"）。
+        # 现在输入永远处理，只把"位移"在 _update_player2 内部清零。
         if _gr_cam and _mv_owner is not None and _mv_owner is getattr(self, "player2", None) and self.camera2:
             self.camera2.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
+            if not getattr(self.player2, 'upgrade_paused', False):
+                self._update_player2(dt)
         elif self.player2 and self.camera2:
             self.camera2.follow(self.player2.x, self.player2.y, dt, bounds=_wbo)
             # v2.1.3：P2 升级选卡时暂停 P2 游戏进程（怪物已脱锁，选卡完成后恢复）
