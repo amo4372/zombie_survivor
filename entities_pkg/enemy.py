@@ -1903,79 +1903,23 @@ class Enemy:
 
 
     def _draw_soldier_gear(self, screen, px, py, s, scale):
-        """v2.16.0 士兵外观：躯干（战术背心）+ 钢盔 + 步枪 + 枪口焰。
-        刻意做成"人形"轮廓，一眼就能和圆滚滚的感染者区分开。"""
-        import math as _m
+        """v2.16.1 士兵外观：沿用全员"一颗圆"的画法（圆 + 盔沿弧 + 步枪线 + 枪口焰）。
+        以前画成椭圆躯干加方盔，和感染者/玩家明显不是一套画风，显得像贴图。"""
         try:
-            _base = tuple(int(v) for v in tuple(self.color)[:3])
+            from zombie_pkg.unit_art import draw_infantry
         except Exception:
-            _base = (86, 104, 92)
-        _dark = tuple(max(0, int(c * 0.55)) for c in _base)
-        _light = tuple(min(255, int(c * 1.35) + 22) for c in _base)
-        _ang = _m.radians(float(getattr(self, "facing_angle", 0.0) or 0.0))
-        _ux, _uy = _m.cos(_ang), _m.sin(_ang)
-
-        # 躯干：略窄于僵尸的圆，改成竖椭圆 + 战术背心横带
-        _bw = max(3, int(s * 1.28))
-        _bh = max(4, int(s * 1.62))
-        _body = pygame.Surface((_bw * 2, _bh * 2), pygame.SRCALPHA)
-        pygame.draw.ellipse(_body, _dark, (0, 0, _bw * 2, _bh * 2))
-        pygame.draw.ellipse(_body, _base, (int(_bw * 0.12), int(_bh * 0.10),
-                                           int(_bw * 1.76), int(_bh * 1.80)))
-        # 战术背心（三条横带）
-        for _i in range(3):
-            _yy = int(_bh * (0.75 + _i * 0.42))
-            pygame.draw.line(_body, _dark, (int(_bw * 0.25), _yy),
-                             (int(_bw * 1.75), _yy), max(1, int(2 * scale)))
-        screen.blit(_body, (px - _bw, py - _bh))
-
-        # 钢盔（覆在头顶，略朝面朝方向倾斜）
-        _hr = max(3, int(s * 0.66))
-        _hx = px + int(_ux * s * 0.10)
-        _hy = py - int(_bh * 0.82)
-        pygame.draw.circle(screen, _light, (_hx, _hy), _hr)
-        pygame.draw.circle(screen, (24, 26, 30), (_hx, _hy), _hr, max(1, int(1.4 * scale)))
-        # 盔沿
-        pygame.draw.line(screen, (24, 26, 30), (_hx - _hr, _hy + int(_hr * 0.35)),
-                         (_hx + _hr, _hy + int(_hr * 0.35)), max(1, int(1.2 * scale)))
-        # 军官：帽徽 + 金色肩章
-        if getattr(self, "is_officer", False):
-            pygame.draw.circle(screen, (255, 214, 96), (_hx, _hy), max(2, int(2.4 * scale)))
-            pygame.draw.line(screen, (255, 214, 96), (px - _bw, py - int(_bh * 0.3)),
-                             (px - int(_bw * 0.4), py - int(_bh * 0.3)), max(2, int(3 * scale)))
-            pygame.draw.line(screen, (255, 214, 96), (px + int(_bw * 0.4), py - int(_bh * 0.3)),
-                             (px + _bw, py - int(_bh * 0.3)), max(2, int(3 * scale)))
-        # 特种兵：青色目镜条
-        if getattr(self, "is_special", False):
-            pygame.draw.line(screen, (140, 240, 220), (_hx - int(_hr * 0.7), _hy + int(_hr * 0.05)),
-                             (_hx + int(_hr * 0.7), _hy + int(_hr * 0.05)), max(1, int(2 * scale)))
-
-        # 步枪：从躯干朝面朝方向伸出（重机枪更粗更长）
-        _heavy = bool(getattr(self, "is_heavy", False))
-        _gl = int((s + (10 if _heavy else 16)) * scale)
-        _gx = px + int(_ux * _gl)
-        _gy = py + int(_uy * _gl) - int(s * 0.1)
-        _w = max(2, int((5 if _heavy else 3) * scale))
-        pygame.draw.line(screen, (38, 40, 46), (px, py), (_gx, _gy), _w)
-        pygame.draw.line(screen, (128, 134, 146), (px, py), (_gx, _gy), max(1, int(1 * scale)))
-        if _heavy:
-            # 弹链箱
-            _bx = px - int(_ux * s * 0.6) - int(4 * scale)
-            _by = py - int(_uy * s * 0.6)
-            pygame.draw.rect(screen, (56, 50, 42),
-                             pygame.Rect(_bx, _by, max(4, int(7 * scale)), max(4, int(6 * scale))))
-        # 狙击手：瞄准时的红色细光点
-        if getattr(self, "is_sniper", False) and float(getattr(self, "aim_timer", 0.0) or 0.0) > 0:
-            _blink = int(200 + 55 * _m.sin(pygame.time.get_ticks() / 90.0))
-            pygame.draw.circle(screen, (_blink, 40, 40), (_gx, _gy), max(2, int(3 * scale)))
-        # 枪口焰：开火后 0.08s 内显示（由 mix_soldiers 写入 _muzzle_flash）
-        _flash = float(getattr(self, "_muzzle_flash", 0.0) or 0.0)
-        if _flash > 0:
-            _fs = max(3, int((8 if _heavy else 6) * scale))
-            _fl = pygame.Surface((_fs * 2, _fs * 2), pygame.SRCALPHA)
-            pygame.draw.circle(_fl, (255, 226, 140, 210), (_fs, _fs), _fs)
-            pygame.draw.circle(_fl, (255, 150, 60, 150), (_fs, _fs), max(2, _fs // 2))
-            screen.blit(_fl, (_gx - _fs, _gy - _fs))
+            return
+        draw_infantry(
+            screen, px, py, int(s * scale),
+            tuple(self.color)[:3], math.radians(float(getattr(self, "facing_angle", 0.0) or 0.0)),
+            scale=scale,
+            officer=bool(getattr(self, "is_officer", False)),
+            heavy=bool(getattr(self, "is_heavy", False)),
+            special=bool(getattr(self, "is_special", False)),
+            sniper_aim=(bool(getattr(self, "is_sniper", False))
+                        and float(getattr(self, "aim_timer", 0.0) or 0.0) > 0),
+            flash=float(getattr(self, "_muzzle_flash", 0.0) or 0.0),
+        )
 
     def _draw_wang_weapon(self, screen, px, py, s, scale, player_x=None, player_y=None):
         """王某手持武器渲染：血量>50% 枪械形态；<=50% 死神镰刀形态（均朝玩家方向）"""

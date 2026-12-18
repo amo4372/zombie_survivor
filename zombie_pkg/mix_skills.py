@@ -2398,6 +2398,7 @@ class SkillsMixin:
                 if not u.get("combat", True):
                     continue
                 u["fire_timer"] = float(u.get("fire_timer", 0.0)) - float(dt)
+                u["muzzle"] = max(0.0, float(u.get("muzzle", 0.0) or 0.0) - float(dt))
                 u["acquire"] = float(u.get("acquire", 0.0)) - float(dt)
                 if u.get("target") is None or not getattr(u.get("target"), "alive", False) or u["acquire"] <= 0:
                     u["target"] = self._support_pick_target(u)
@@ -2429,6 +2430,7 @@ class SkillsMixin:
                         _moved = True
                     if _dist <= float(u.get("range", 700)) and u["fire_timer"] <= 0:
                         u["fire_timer"] = float(u.get("fire_interval", 0.5))
+                        u["muzzle"] = 0.08
                         self._support_fire(u, tgt)
                 # ===== v2.15.4：护卫阵位（前压站位 / 合围时环形护住玩家）=====
                 if _owner is not None:

@@ -3287,16 +3287,23 @@ class PlayMixin:
                         pygame.draw.line(self.screen, (90, 100, 78), (_bx, _by),
                                          (_bx, _by - int(18 * scale)), max(1, int(2 * scale)))
                 else:
+                    # v2.16.1：和感染者/新兵种用同一套"圆 + 盔沿弧 + 步枪线"，不再是一颗白圆点脑袋
                     _usize = float(_u.get("size", 16))
                     _r = max(9, int(_usize * scale * 0.95))
                     pygame.draw.ellipse(self.screen, (20, 22, 24),
                                         (_ux - _r, _uy + _r // 2, _r * 2, max(2, _r // 2)))
-                    pygame.draw.circle(self.screen, _col, (_ux, _uy), _r)
-                    pygame.draw.circle(self.screen, (40, 55, 40), (_ux, _uy), _r, max(1, int(1.5 * scale)))
-                    pygame.draw.line(self.screen, (35, 40, 38), (_ux, _uy),
-                                     (int(_ux + math.cos(_aa) * _r * 2.2),
-                                      int(_uy + math.sin(_aa) * _r * 2.2)), max(1, int(2 * scale)))
-                    pygame.draw.circle(self.screen, (210, 220, 190), (_ux, _uy - int(_r * 0.4)), max(1, int(_r * 0.6)))
+                    try:
+                        from zombie_pkg.unit_art import draw_infantry
+                        draw_infantry(self.screen, _ux, _uy, _r, _col, _aa, scale=scale,
+                                      officer=bool(_u.get("officer", False)),
+                                      heavy=bool(_u.get("heavy", False)),
+                                      special=(str(_u.get("kind", "")) == "elite"),
+                                      flash=float(_u.get("muzzle", 0.0) or 0.0))
+                    except Exception:
+                        pygame.draw.circle(self.screen, _col, (_ux, _uy), _r)
+                        pygame.draw.line(self.screen, (35, 40, 38), (_ux, _uy),
+                                         (int(_ux + math.cos(_aa) * _r * 2.2),
+                                          int(_uy + math.sin(_aa) * _r * 2.2)), max(1, int(2 * scale)))
                 _hp = float(_u.get("hp", 1)); _mhp = max(1.0, float(_u.get("max_hp", 1)))
                 if _hp < _mhp:
                     _bw = int((82 if _kind == "tank" else (58 if _kind == "apc" else 34)) * scale)
