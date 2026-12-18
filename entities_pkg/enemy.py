@@ -235,6 +235,11 @@ class Enemy:
                 "has_gunfire": True, "has_scythe": True,
                 "scythe_damage_mult": 3.6,
             },
+            EnemyType.BOSS_A150: {
+                "hp": 8800, "speed": 1.75, "damage": 46, "size": 34,
+                "color": (86, 96, 104), "exp": 1400, "score": 3000,
+                "is_boss": True, "name": "A-150 猎钩",
+            },
             # === 精英怪 ===
             EnemyType.ELITE_BRUTE: {
                 "hp": 300, "speed": 1.4, "damage": 35, "size": 24,
@@ -1020,6 +1025,14 @@ class Enemy:
         hp_ratio = self.hp / self.max_hp
         # 血量低于30%，可以释放处决大招，有冷却
         can_execution = (hp_ratio <= 0.30) and (self.boss_execution_cd <= 0)
+
+        # ========= A-150：钩爪牵引 + 连招（人形特种变异体，v2.16.2）=========
+        if self.enemy_type == EnemyType.BOSS_A150:
+            try:
+                from entities_pkg.a150 import a150_behavior
+                return a150_behavior(self, dt, player_x, player_y, dist, player, hp_ratio, can_execution)
+            except Exception:
+                return None
 
         # ========= 王某：枪械+死神镰刀双形态（极强Boss）=========
         if self.enemy_type == EnemyType.BOSS_WANG:
@@ -1890,6 +1903,9 @@ class Enemy:
         # ===== v2.16.0 铁砧公约士兵：头盔 + 制式步枪 + 枪口焰 =====
         if getattr(self, "is_soldier", False):
             self._draw_soldier_gear(screen, px, py, s, scale)
+        # ===== A-150：人形特种变异体的制式外骨骼（v2.16.2，仍沿用"一颗圆"画风）=====
+        if getattr(self, "enemy_type", None) == EnemyType.BOSS_A150:
+            self._draw_a150_gear(screen, px, py, s, scale, player_x, player_y, None)
         # ===== 王某：手持武器（枪械形态 / 死神镰刀形态，双形态可见）=====
         if getattr(self, "enemy_type", None) == EnemyType.BOSS_WANG and self.max_hp > 0:
             self._draw_wang_weapon(screen, px, py, s, scale, player_x, player_y)
@@ -1901,6 +1917,63 @@ class Enemy:
             b = int(30*flash)
             pygame.draw.circle(screen,(r,g,b),(px,py),int((s+25)*scale),max(3,int(4*scale)))
 
+
+
+    def _draw_a150_gear(self, screen, px, py, s, scale, player_x, player_y, color):
+        """A-150：圆身体 + 面甲灯条 + 肩部伺服 + 钩爪臂 + 战术步枪。
+
+        与其他 Boss 一样是"圆 + 配件"的画法，靠外骨骼和钩臂区分身份，
+        不另起一套方块/椭圆身体，避免和感染者画风割裂。
+        """
+        try:
+            _ang = math.atan2(player_y - py, player_x - px)
+            _ca, _sa = math.cos(_ang), math.sin(_ang)
+            _phase2 = bool(getattr(self, "a150_phase2", False))
+            _accent = (255, 92, 84) if _phase2 else (110, 226, 240)
+            _r = max(6, int(s * scale))
+            # 肩部伺服块（左右两个短矩形，暗示外骨骼）
+            for _side in (-1, 1):
+                _nx, _ny = -_sa * _side, _ca * _side
+                _bx = px + int(_nx * _r * 0.95)
+                _by = py + int(_ny * _r * 0.95)
+                pygame.draw.rect(screen, (48, 54, 60),
+                                 (_bx - int(4 * scale), _by - int(4 * scale),
+                                  int(8 * scale), int(8 * scale)))
+                pygame.draw.rect(screen, _accent,
+                                 (_bx - int(4 * scale), _by - int(4 * scale),
+                                  int(8 * scale), int(8 * scale)), max(1, int(1 * scale)))
+            # 面甲灯条（朝向玩家的一侧）
+            _fx = px + int(_ca * _r * 0.42)
+            _fy = py + int(_sa * _r * 0.42)
+            pygame.draw.line(screen, _accent,
+                             (_fx - int(_sa * _r * 0.44), _fy + int(_ca * _r * 0.44)),
+                             (_fx + int(_sa * _r * 0.44), _fy - int(_ca * _r * 0.44)),
+                             max(2, int(3 * scale)))
+            # 钩爪臂（枪械臂在另一侧）
+            _hx = px + int(-_sa * _r * 1.25 + _ca * _r * 0.5)
+            _hy = py + int(_ca * _r * 1.25 + _sa * _r * 0.5)
+            pygame.draw.line(screen, (58, 64, 70), (px, py), (_hx, _hy), max(2, int(4 * scale)))
+            pygame.draw.circle(screen, (208, 214, 222), (_hx, _hy), max(2, int(4 * scale)))
+            # 钩爪的三爪
+            for _o in (-0.6, 0.0, 0.6):
+                pygame.draw.line(screen, (188, 196, 206), (_hx, _hy),
+                                 (_hx + int(math.cos(_ang + _o) * 8 * scale),
+                                  _hy + int(math.sin(_ang + _o) * 8 * scale)),
+                                 max(1, int(2 * scale)))
+            # 战术步枪
+            _gx = px + int(_ca * _r * 0.9 - _sa * _r * 0.55)
+            _gy = py + int(_sa * _r * 0.9 + _ca * _r * 0.55)
+            pygame.draw.line(screen, (40, 44, 48), (_gx, _gy),
+                             (_gx + int(_ca * _r * 1.5), _gy + int(_sa * _r * 1.5)),
+                             max(2, int(3 * scale)))
+            # 前摇提示：举钩蓄力时钩臂发亮
+            _wind = float(getattr(self, "skill_windup", 0.0) or 0.0)
+            if _wind > 0:
+                pygame.draw.circle(screen, _accent, (_hx, _hy),
+                                   max(3, int((6 + 10 * _wind) * scale)), max(1, int(2 * scale)))
+            _ = color
+        except Exception:
+            pass
 
     def _draw_soldier_gear(self, screen, px, py, s, scale):
         """v2.16.1 士兵外观：沿用全员"一颗圆"的画法（圆 + 盔沿弧 + 步枪线 + 枪口焰）。

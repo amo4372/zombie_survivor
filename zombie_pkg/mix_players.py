@@ -509,8 +509,21 @@ class PlayerRegistryMixin:
                                 getattr(self, "player2", None)) if x is not None]
 
     def registered_players(self):
-        """已登记玩家列表（按槽位顺序）"""
-        return [p for _, p in self.iter_player_slots()]
+        """已登记玩家列表（按槽位顺序）
+
+        v2.16.2 性能：一帧内结果不变（槽位只在开局/联机断线时变动），
+        缓存到帧号上，避免 AI 上下文/索敌里每帧上百次重复枚举。
+        """
+        _fid = getattr(self, "_frame_id", None)
+        if _fid is not None and getattr(self, "_players_cache_fid", None) == _fid:
+            _c = getattr(self, "_players_cache", None)
+            if _c is not None:
+                return list(_c)
+        _lst = [p for _, p in self.iter_player_slots()]
+        if _fid is not None:
+            self._players_cache = _lst
+            self._players_cache_fid = _fid
+        return list(_lst)
 
     def ensure_player(self, tag, x=None, y=None):
         """确保指定槽位存在玩家；不存在则创建一个完整配置的玩家实例。

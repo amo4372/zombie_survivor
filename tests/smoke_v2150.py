@@ -59,8 +59,9 @@ check(SkillType.SUICIDE_DRONE in _sk, "游隼蜂群进入技能树")
 check(SkillType.GUIDED_ROCKET in _sk, "猎隼巡航弹进入技能树")
 check(_sk[SkillType.SCAN].max_level == 1, "战术扫描仅能升一级")
 check(_sk[SkillType.SCAN].base_radius >= 4000, "声呐射程极远")
-check(_sk[SkillType.SUICIDE_DRONE].requires == [(SkillType.ARTILLERY, 1)],
-      "蜂群前置远火 1")
+# v2.16.2：前置放宽到「空袭 1」（原为远火 1，四级连点太难摸到游隼）
+check(_sk[SkillType.SUICIDE_DRONE].requires == [(SkillType.DAMAGE_UP, 1)],
+      "蜂群前置伤害强化 1")
 check(_sk[SkillType.GUIDED_ROCKET].requires == [(SkillType.SUICIDE_DRONE, 1)],
       "巡航弹前置蜂群 1")
 check(config.get_skill_cooldown(SkillType.SUICIDE_DRONE, 1.0) >= 30, "蜂群冷却 30s+")

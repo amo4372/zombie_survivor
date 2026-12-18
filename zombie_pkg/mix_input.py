@@ -1219,7 +1219,7 @@ class InputMixin:
         elif action == "spawn_boss":
             from config import EnemyType as _ET
             bs = [_ET.BOSS_LONG, _ET.BOSS_XIANG, _ET.BOSS_MUTANT, _ET.BOSS_QUEEN,
-                  _ET.BOSS_TITAN, _ET.BOSS_WANG, _ET.BOSS_FALSEGOD]
+                  _ET.BOSS_TITAN, _ET.BOSS_WANG, _ET.BOSS_A150, _ET.BOSS_FALSEGOD]
             import random as _r
             et = _r.choice(bs)
             _px = player.x if player is not None else self.player.x

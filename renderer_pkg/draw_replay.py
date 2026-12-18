@@ -172,18 +172,29 @@ class ReplayRenderMixin:
     # ==================================================================
     def _draw_damage_feedback(self):
         g = self.game
+        if not isinstance(getattr(self, '_vignette_cache', None), dict):
+            self._vignette_cache = {}
         _flash = getattr(g, 'damage_flash', 0.0)
         if _flash <= 0.01:
             return
         sw, sh = g.scaled_width, g.scaled_height
         _a = int(min(140, _flash * 140))
-        _ov = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        _ov.fill((190, 20, 20, int(_a * 0.30)))
+        # v2.16.2 性能：暗角底图按尺寸缓存（原先每帧新建整屏 SRCALPHA + fill + 7 个矩形，
+        # 手机上一受伤就掉帧），现在只改 set_alpha。
+        _ov = self._vignette_cache.get((sw, sh, 'hurt'))
+        if _ov is None:
+            _ov = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            _ov.fill((190, 20, 20, 42))
+            try:
+                for _i in range(7):
+                    _inset = int(min(sw, sh) * 0.055 * _i)
+                    pygame.draw.rect(_ov, (190, 20, 20, 21),
+                                     (_inset, _inset, sw - _inset * 2, sh - _inset * 2), 0)
+            except Exception:
+                pass
+            self._vignette_cache[(sw, sh, 'hurt')] = _ov
         try:
-            for _i in range(7):
-                _inset = int(min(sw, sh) * 0.055 * _i)
-                pygame.draw.rect(_ov, (190, 20, 20, max(0, int(_a * 0.15))),
-                                 (_inset, _inset, sw - _inset * 2, sh - _inset * 2), 0)
+            _ov.set_alpha(max(0, min(255, int(255 * min(1.0, _a / 140.0)))))
         except Exception:
             pass
         self.screen.blit(_ov, (0, 0))
@@ -210,20 +221,28 @@ class ReplayRenderMixin:
     # ==================================================================
     def _draw_dying(self):
         g = self.game
+        if not isinstance(getattr(self, '_vignette_cache', None), dict):
+            self._vignette_cache = {}
         sw, sh, _s = g.scaled_width, g.scaled_height, g.scale
         _k = 1.0 - max(0.0, min(1.0, getattr(g, 'death_timer', 0.0) / 2.6))
-        _ov = pygame.Surface((sw, sh), pygame.SRCALPHA)
-        _ov.fill((40, 0, 0, int(150 * _k)))
-        self.screen.blit(_ov, (0, 0))
+        # v2.16.2 性能：死亡暗红遮罩 + 黑边暗角同样按尺寸缓存
+        _ov = self._vignette_cache.get((sw, sh, 'death'))
+        if _ov is None:
+            _ov = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            _ov.fill((40, 0, 0, 150))
+            try:
+                for _i in range(8):
+                    _inset = int(min(sw, sh) * 0.05 * _i)
+                    pygame.draw.rect(_ov, (0, 0, 0, 16),
+                                     (_inset, _inset, sw - _inset * 2, sh - _inset * 2), 0)
+            except Exception:
+                pass
+            self._vignette_cache[(sw, sh, 'death')] = _ov
         try:
-            _vg = pygame.Surface((sw, sh), pygame.SRCALPHA)
-            for _i in range(8):
-                _inset = int(min(sw, sh) * 0.05 * _i)
-                pygame.draw.rect(_vg, (0, 0, 0, int(16 * _k)),
-                                 (_inset, _inset, sw - _inset * 2, sh - _inset * 2), 0)
-            self.screen.blit(_vg, (0, 0))
+            _ov.set_alpha(max(0, min(255, int(255 * _k))))
         except Exception:
             pass
+        self.screen.blit(_ov, (0, 0))
         # v2.10.9：同屏双人要写清楚是"谁"倒了（旧版永远只显示"你被击倒了"，
         # P2 阵亡时 P1 视角看起来像没播死亡过渡）。
         try:

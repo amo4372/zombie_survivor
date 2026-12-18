@@ -519,7 +519,16 @@ class PlayingMixin:
         伤害/救援/结算/经验拾取 —— 这是"AI 不吃经验、不救援"的根因之一。
         """
         try:
-            return [p for p in self.registered_players() if p is not None]
+            _fid = getattr(self, "_frame_id", None)
+            if _fid is not None and getattr(self, "_allp_cache_fid", None) == _fid:
+                _c = getattr(self, "_allp_cache", None)
+                if _c is not None:
+                    return list(_c)
+            _lst = [p for p in self.registered_players() if p is not None]
+            if _fid is not None:
+                self._allp_cache = _lst
+                self._allp_cache_fid = _fid
+            return list(_lst)
         except Exception:
             return [p for p in (self.player, getattr(self, 'player2', None),
                                 getattr(self, 'player3', None), getattr(self, 'player4', None))
@@ -814,6 +823,8 @@ class PlayingMixin:
     def _update_playing(self, dt):
         # v2.16.0：本局计时（供士兵投放概率、战场事件、台词节奏使用）
         self.play_time = float(getattr(self, "play_time", 0.0)) + float(dt)
+        # v2.16.2：帧号（玩家列表等「一帧内恒定」的缓存以它为键）
+        self._frame_id = int(getattr(self, "_frame_id", 0)) + 1
         # v2.15.1：剧情字幕非阻塞推进，世界照常运行
         try:
             if self.dialogue is not None and getattr(self.dialogue, "active", False):
@@ -857,6 +868,11 @@ class PlayingMixin:
             self._update_boss_hazards(dt)
         except Exception as _bh:
             logger.log_exception(_bh)
+        # v2.16.2：A-150 的钩索/连招/处决预警推进
+        try:
+            self._update_a150(dt)
+        except Exception as _a1:
+            logger.log_exception(_a1)
         # v2.2.3 争分夺秒加时反馈计时（HUD "+N 秒"淡出）
         if getattr(self, 'race_gain_timer', 0) > 0:
             self.race_gain_timer = max(0.0, self.race_gain_timer - dt)
@@ -1982,7 +1998,7 @@ class PlayingMixin:
             _bt = spawn_type[0] if isinstance(spawn_type, tuple) else spawn_type
             if _bt in (EnemyType.BOSS_LONG, EnemyType.BOSS_XIANG, EnemyType.BOSS_MUTANT,
                        EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
-                       EnemyType.BOSS_FALSEGOD):
+                       EnemyType.BOSS_A150, EnemyType.BOSS_FALSEGOD):
                 try:
                     self.horde_manager.boss_queue.insert(0, _bt)
                     self.horde_manager.boss_spawned_this_horde = False
@@ -2002,7 +2018,7 @@ class PlayingMixin:
             # 地图权重只作为**额外加权候选**，不再替换类型。
             boss_types = (EnemyType.BOSS_LONG, EnemyType.BOSS_XIANG, EnemyType.BOSS_MUTANT,
                          EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
-                         EnemyType.BOSS_FALSEGOD)
+                         EnemyType.BOSS_A150, EnemyType.BOSS_FALSEGOD)
             if spawn_type not in boss_types:
                 _weights = self.map_config.get("enemy_weights", {})
                 if _weights and random.random() < 0.35:
@@ -2213,6 +2229,12 @@ class PlayingMixin:
                 self.particles.quality = self.config.graphics_quality
 
             # 爆炸僵尸自爆
+            if isinstance(result, str) and result.startswith("a150_"):
+                try:
+                    if self._handle_a150_action(result, enemy):
+                        continue
+                except Exception:
+                    pass
             if result == "explode":
                 self.particles.spawn_explosion(enemy.x, enemy.y, RUST, 40)
                 self.camera.shake(10, 0.5)
@@ -2448,14 +2470,14 @@ class PlayingMixin:
 
             # ===== 王某技能（枪械+死神镰刀双形态）=====
             elif result == "wang_gunfire":
-                # 枪械形态：4连发子弹朝玩家 + 曳光弹道
+                # 枪械形态：6连发实体子弹朝玩家 + 曳光弹道（v2.16.2 加密加可见）
                 base_ang = math.atan2(self.player.y - enemy.y, self.player.x - enemy.x)
-                for _ in range(4):
-                    ang = base_ang + random.uniform(-0.12, 0.12)
+                for _ in range(6):
+                    ang = base_ang + random.uniform(-0.11, 0.11)
                     proj = Projectile(
                         enemy.x, enemy.y,
-                        math.cos(ang) * 7, math.sin(ang) * 7,
-                        int(enemy.damage * 0.8), 440, FIRE_ORANGE, 4
+                        math.cos(ang) * 8.6, math.sin(ang) * 8.6,
+                        int(enemy.damage * 0.72), 520, FIRE_ORANGE, 5
                     )
                     self.enemy_projectiles.append(proj)
                     # 曳光弹道（火橙直线）

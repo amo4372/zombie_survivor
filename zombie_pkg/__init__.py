@@ -25,6 +25,7 @@ from .mix_mirror import MirrorMixin
 from .mix_soldiers import SoldierMixin
 from .mix_worldevents import WorldEventMixin
 from .mix_bosskit import BossKitMixin
+from .mix_a150 import A150Mixin
 # v2.9.3：双子 Boss 暂时移除（表现异常且卡顿），代码保留待重构
 # from .mix_twinboss import TwinBossMixin
 
@@ -33,7 +34,7 @@ class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin,
            InputMixin, SkillsMixin, CombatMixin, EffectsMixin, PlayingMixin,
            MultiplayerMixin, RecordsMixin, ShopMixin, StoryMixin,
            BlockMixin, TargetMixin, BotMixin, NetMixin, MirrorMixin,
-           SoldierMixin, WorldEventMixin, BossKitMixin,
+           SoldierMixin, WorldEventMixin, BossKitMixin, A150Mixin,
            ):
     """完整游戏类（聚合拆分后的全部功能 Mixin，逻辑与拆分前等价）
 

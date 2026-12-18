@@ -1254,9 +1254,27 @@ class HordeManager:
         # 第1个尸潮(初始)无Boss，第2~N+1个尸潮每轮刷一个Boss，共 len(boss)+1 个带Boss流程
         self.boss_queue = [
             EnemyType.BOSS_LONG, EnemyType.BOSS_XIANG, EnemyType.BOSS_MUTANT,
-            EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG,
+            EnemyType.BOSS_QUEEN, EnemyType.BOSS_TITAN, EnemyType.BOSS_WANG, EnemyType.BOSS_A150,
         ]
         random.shuffle(self.boss_queue)
+        # v2.16.2：强度顺序固定 —— A-150（弱于王某）中段出场，王某更靠后压阵。
+        # 直接指定槽位而不是交换，避免随机洗牌后两人位置互串。
+        try:
+            _has_a = EnemyType.BOSS_A150 in self.boss_queue
+            _has_w = EnemyType.BOSS_WANG in self.boss_queue
+            if _has_a:
+                self.boss_queue.remove(EnemyType.BOSS_A150)
+            if _has_w:
+                self.boss_queue.remove(EnemyType.BOSS_WANG)
+            if _has_a:
+                self.boss_queue.insert(min(2, len(self.boss_queue)), EnemyType.BOSS_A150)
+            if _has_w:
+                _wi = min(4, len(self.boss_queue))
+                if _has_a:
+                    _wi = max(_wi, self.boss_queue.index(EnemyType.BOSS_A150) + 1)
+                self.boss_queue.insert(_wi, EnemyType.BOSS_WANG)
+        except Exception:
+            pass
         # v2.9.43：伪神是**最后一个出场**的 Boss（不是随机插队）。
         # 它登场之后场上不再刷怪、尸潮/死亡倒计时全部冻结 —— 那是终局，
         # 不是又一场遭遇战。所以它必须排在其他 Boss 之后。

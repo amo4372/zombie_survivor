@@ -35,18 +35,18 @@ def diff_level(cfg):
 
 # 兵种档案：交战距离、点射数量、射击间隔、命中散布（弧度）、移速倍率
 SOLDIER_PROFILES = {
-    "ENEMY_SOLDIER": dict(label="公约列兵", ideal=330.0, band=110.0, burst=3,
-                          interval=1.55, spread=0.075, speed_mult=1.0, tracer=(255, 205, 120)),
+    "ENEMY_SOLDIER": dict(label="公约列兵", ideal=330.0, band=110.0, burst=4,
+                          interval=1.15, spread=0.075, speed_mult=1.0, tracer=(255, 205, 120)),
     "ENEMY_SNIPER": dict(label="公约狙击手", ideal=620.0, band=140.0, burst=1,
-                         interval=3.6, spread=0.012, speed_mult=0.75, tracer=(255, 120, 120)),
-    "ENEMY_HEAVY": dict(label="公约重机枪手", ideal=300.0, band=90.0, burst=7,
-                        interval=2.9, spread=0.15, speed_mult=0.62, tracer=(255, 170, 90)),
+                         interval=3.2, spread=0.012, speed_mult=0.75, tracer=(255, 120, 120)),
+    "ENEMY_HEAVY": dict(label="公约重机枪手", ideal=300.0, band=90.0, burst=8,
+                        interval=2.4, spread=0.15, speed_mult=0.62, tracer=(255, 170, 90)),
     "ENEMY_SAPPER": dict(label="公约工兵", ideal=250.0, band=90.0, burst=0,
                          interval=3.2, spread=0.0, speed_mult=0.95, tracer=(200, 200, 180)),
-    "ENEMY_SPECIAL": dict(label="公约特种兵", ideal=240.0, band=110.0, burst=2,
-                          interval=0.95, spread=0.055, speed_mult=1.45, tracer=(140, 240, 220)),
+    "ENEMY_SPECIAL": dict(label="公约特种兵", ideal=240.0, band=110.0, burst=3,
+                          interval=0.8, spread=0.055, speed_mult=1.45, tracer=(140, 240, 220)),
     "ENEMY_OFFICER": dict(label="公约军官", ideal=380.0, band=120.0, burst=2,
-                          interval=1.8, spread=0.09, speed_mult=1.0, tracer=(255, 230, 140)),
+                          interval=1.5, spread=0.09, speed_mult=1.0, tracer=(255, 230, 140)),
 }
 
 
@@ -152,10 +152,16 @@ class SoldierMixin:
         # ---- 军官光环：给周围士兵加伤害/射速 ----
         enemy.aura_damage_mult = 1.0
         enemy.aura_rate_mult = 1.0
-        for _off in list(getattr(self, "enemies", []) or []):
-            if _off is enemy or not getattr(_off, "is_officer", False) or not getattr(_off, "alive", False):
-                continue
-            if math.hypot(_off.x - enemy.x, _off.y - enemy.y) <= 330.0:
+        # v2.16.2 性能：军官列表每帧缓存一次，不再每名士兵都扫全场（原 O(n²)）
+        _es = getattr(self, "enemies", []) or []
+        _key = (getattr(self, "_frame_id", -1), len(_es),
+                id(_es[0]) if _es else 0, id(_es[-1]) if _es else 0)
+        if getattr(self, "_officer_cache_key", None) != _key:
+            self._officer_cache = [(o.x, o.y) for o in _es
+                                   if getattr(o, "is_officer", False) and getattr(o, "alive", False)]
+            self._officer_cache_key = _key
+        for _ox, _oy in self._officer_cache:
+            if math.hypot(_ox - enemy.x, _oy - enemy.y) <= 330.0:
                 enemy.aura_damage_mult = 1.22
                 enemy.aura_rate_mult = 1.25
                 break
@@ -244,7 +250,7 @@ class SoldierMixin:
                     pass
                 if enemy.aim_timer <= 0.0001:
                     self._soldier_shoot(enemy, _ux, _uy, count=1, spread=0.006,
-                                        damage_mult=1.75, color=(255, 120, 120), speed=900)
+                                        damage_mult=1.75, color=(255, 120, 120), speed=20.0)
                     enemy.fire_timer = float(_prof["interval"]) * random.uniform(0.9, 1.2)
                 return True
             if enemy.fire_timer <= 0 and _dist <= _ideal + _band + 140:
@@ -261,12 +267,12 @@ class SoldierMixin:
             _spread = float(_prof["spread"]) * (1.0 if diff_level(getattr(self, "config", None)) >= 2 else 0.8)
             self._soldier_shoot(enemy, _ux, _uy, count=_burst, spread=_spread,
                                 damage_mult=_dmg_mult, color=_prof["tracer"],
-                                speed=760 if _burst <= 3 else 700)
+                                speed=12.5 if _burst <= 4 else 11.5)
             enemy.fire_timer = float(_prof["interval"]) / max(0.4, float(getattr(enemy, "aura_rate_mult", 1.0)))
         return True
 
     def _soldier_shoot(self, enemy, ux, uy, count=3, spread=0.07, damage_mult=1.0,
-                       color=(255, 200, 120), speed=760):
+                       color=(255, 200, 120), speed=12.5):
         """士兵开火：一组点射（子弹走敌方投射物链路）"""
         _base = math.atan2(uy, ux)
         enemy._muzzle_flash = 0.08
@@ -282,14 +288,14 @@ class SoldierMixin:
             _p = Projectile(enemy.x + math.cos(_base) * (enemy.size + 4),
                             enemy.y + math.sin(_base) * (enemy.size + 4),
                             math.cos(_ang) * speed, math.sin(_ang) * speed,
-                            _dmg, 900, color, 3)
+                            _dmg, 900, color, 5)
             _p.is_enemy_bullet = True
             _p.owner = None
             self.enemy_projectiles.append(_p)
             try:
                 from ui import SlashArc
                 self.slash_arcs.append(SlashArc(
-                    enemy.x, enemy.y, _ang, 220, color, lifetime=0.06, kind="tracer"))
+                    enemy.x, enemy.y, _ang, 118, color, lifetime=0.07, kind="tracer"))
             except Exception:
                 pass
         try:

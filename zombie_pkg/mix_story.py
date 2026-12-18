@@ -659,6 +659,17 @@ class StoryMixin:
                  ]},
                 {"speaker": "铁砧壁垒", "text": "拆吧。记得把编号一起拆掉。"},
             ],
+            EnemyType.BOSS_A150: [
+                {"speaker": "A-150", "text": "编号 A-150。你不需要记。"},
+                {"speaker": "你", "text": "你还是人吗？"},
+                {"speaker": "A-150", "text": "编制上，是。档案里写着自愿。"},
+                {"speaker": "指挥部", "text": "别跟他讲道理，他会用钩子回答你。"},
+                {"speaker": "A-150", "text": "别跑。",
+                 "choices": [
+                     {"text": "那你追得上再说", "effect": None},
+                     {"text": "把编号留下", "effect": None},
+                 ]},
+            ],
             EnemyType.BOSS_WANG: [
                 {"speaker": "王某", "text": "你比我预计的早到七分钟。"},
                 {"speaker": "你", "text": "我的晋升令、空降坐标、S-7，都是你安排的。"},

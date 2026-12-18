@@ -36,7 +36,7 @@ class WorldEventMixin:
     # ==================== 初始化 / 主循环 ====================
     def _init_world_events(self):
         self.world_event = None          # 当前事件 dict
-        self.world_event_cd = 55.0       # 距下一次事件的冷却
+        self.world_event_cd = 88.0       # 距下一次事件的冷却（v2.16.2：降低刷新频率）
         self.world_event_history = []
         # 事件对全局的临时修正（结束时还原）
         self.ev_vision_mult = 1.0
@@ -68,7 +68,7 @@ class WorldEventMixin:
                 self.world_event_history.append(ev.get("key"))
                 if len(self.world_event_history) > 12:
                     del self.world_event_history[:len(self.world_event_history) - 12]
-                self.world_event_cd = random.uniform(55.0, 95.0)
+                self.world_event_cd = random.uniform(85.0, 140.0)
             return
 
         self.world_event_cd -= float(dt)
@@ -80,7 +80,7 @@ class WorldEventMixin:
             _t = 0.0
         self._world_event_start(self._pick_world_event(_t))
         if not self.world_event:
-            self.world_event_cd = 12.0
+            self.world_event_cd = 26.0
 
     def _pick_world_event(self, game_time):
         pool = []
@@ -180,7 +180,7 @@ class WorldEventMixin:
         if key == "barrage":
             ev["data"]["next"] = float(ev["data"].get("next", 0.6)) - float(dt)
             if ev["data"]["next"] <= 0:
-                ev["data"]["next"] = random.uniform(0.55, 1.15)
+                ev["data"]["next"] = random.uniform(0.85, 1.7)
                 self._world_event_barrage_shell()
         elif key == "supply":
             ev["data"]["next"] = float(ev["data"].get("next", 4.0)) - float(dt)
@@ -234,12 +234,12 @@ class WorldEventMixin:
         dist = random.uniform(60, 460)
         px = float(getattr(self.player, "x", 0.0)) + math.cos(ang) * dist
         py = float(getattr(self.player, "y", 0.0)) + math.sin(ang) * dist
-        dmg = 22 + 7 * diff_level(getattr(self, "config", None))
+        dmg = 12 + 4 * diff_level(getattr(self, "config", None))   # v2.16.2：敌炮击削弱
         try:
             self.artillery_shells.append({
                 "x": px, "y": py, "sx": px - 420, "sy": py - 260,
                 "t": 0.0, "delay": 1.15, "heavy": False,
-                "radius": 120.0, "damage": dmg,
+                "radius": 104.0, "damage": dmg,
             })
         except Exception:
             pass

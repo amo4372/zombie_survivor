@@ -2161,25 +2161,25 @@ class SkillsMixin:
             _add("apc", "运兵车", -360, 0, 1200, 175, 0, 0, 0, 30,
                  (150, 170, 120), combat=False, role="carrier", follow_oy=0.0)
             for _i in range(3):
-                _add("rifle", "持械士兵", -300, (_i - 1) * 40, 240, 142, 700, 14, 0.58,
+                _add("rifle", "持械士兵", -300, (_i - 1) * 40, 168, 142, 700, 14, 0.58,
                      16, (150, 190, 150), follow_ox=-28.0,
                      follow_oy=(_i - 1) * 40.0)
         elif lv == 2:
             _add("apc", "运兵车", -380, 0, 1200, 175, 0, 0, 0, 30,
                  (150, 170, 120), combat=False, role="carrier", follow_oy=0.0)
             for _i in range(4):
-                _add("ranger", "机降突击兵", -320, (_i - 1.5) * 38, 310, 152, 820, 20, 0.46,
+                _add("ranger", "机降突击兵", -320, (_i - 1.5) * 38, 215, 152, 820, 20, 0.46,
                      16, (120, 205, 190), follow_ox=-30.0,
                      follow_oy=(_i - 1.5) * 38.0)
             self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 150,
                                     "y": float(pl.y) + uy * 150, "t": 0.0, "dur": 3.2})
         else:
             for _i in range(4):
-                _add("elite", "特种精英", -20, (_i - 1.5) * 46, 430, 170, 940, 26, 0.36,
+                _add("elite", "特种精英", -20, (_i - 1.5) * 46, 300, 170, 940, 26, 0.36,
                      16, (110, 210, 255), follow_ox=-30.0,
                      follow_oy=(_i - 1.5) * 40.0)
             # 主战坦克从后方驶入，体积与火力都明显高于步兵
-            _add("tank", "AI主战坦克", -330, 0, 2600, 82, 900, 210, 2.55,
+            _add("tank", "AI主战坦克", -330, 0, 1900, 82, 900, 210, 2.55,
                  54, (120, 135, 110), splash=135.0, role="armor",
                  follow_ox=-96.0, follow_oy=0.0)
             self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 170,
@@ -2223,41 +2223,119 @@ class SkillsMixin:
             pass
         return _best
 
-    def _support_fire(self, u, tgt):
-        _dmg = float(u.get("damage", 26))
-        if u.get("kind") == "tank":
-            try:
-                self.apply_area_damage(tgt.x, tgt.y, float(u.get("splash", 135)),
-                                       _dmg, dtype="explosion", owner=u.get("owner"),
-                                       include_owner=False, scale_by_dist=True,
-                                       status_kind="burn", status_duration=2.0)
-            except Exception:
-                pass
-            try:
-                self.particles.spawn_explosion(float(tgt.x), float(tgt.y), (255, 170, 80), 16)
-                self.camera.shake(4, 0.16)
-            except Exception:
-                pass
+    # ==================== 支援单位实弹（v2.16.2）====================
+    # 以前支援兵是"瞬间命中"（直接 take_damage + 一条曳光线），观感上就是没有子弹。
+    # 现在改成和远程僵尸同一套实体弹：真弹丸、真有飞行时间、真能被掩体/距离甩开。
+    def _support_spawn_bullet(self, u, tgt, shell=False):
+        if not isinstance(getattr(self, "support_bullets", None), list):
+            self.support_bullets = []
+        _tx = float(getattr(tgt, "x", u["x"]))
+        _ty = float(getattr(tgt, "y", u["y"]))
+        _ang = math.atan2(_ty - float(u["y"]), _tx - float(u["x"]))
+        _spread = 0.055 if shell else 0.028
+        _ang += random.uniform(-_spread, _spread)
+        _speed = 6.4 if shell else 12.0          # 像素/帧（60fps）
+        _kind = str(u.get("kind", "rifle"))
+        if _kind == "tank":
+            _col, _sz = (255, 190, 90), 6
+        elif _kind == "elite":
+            _col, _sz = (150, 235, 255), 4
+        elif _kind == "ranger":
+            _col, _sz = (170, 240, 220), 4
         else:
-            try:
-                tgt.take_damage(_dmg, "ranged", attack_x=u["x"], attack_y=u["y"],
-                                attacker=u.get("owner"), source="player")
-            except TypeError:
+            _col, _sz = (235, 245, 190), 4
+        _d = math.hypot(_tx - float(u["x"]), _ty - float(u["y"]))
+        self.support_bullets.append({
+            "x": float(u["x"]) + math.cos(_ang) * 14.0,
+            "y": float(u["y"]) + math.sin(_ang) * 14.0,
+            "vx": math.cos(_ang) * _speed, "vy": math.sin(_ang) * _speed,
+            "angle": _ang, "traveled": 0.0, "alive": True,
+            "range": max(120.0, min(980.0, _d + 90.0)),
+            "damage": float(u.get("damage", 20)), "shell": bool(shell),
+            "splash": float(u.get("splash", 0.0)) if shell else 0.0,
+            "owner": u.get("owner"), "color": _col, "size": _sz,
+        })
+        # 炮口闪光 / 曳光
+        try:
+            self.slash_arcs.append(SlashArc(
+                float(u["x"]), float(u["y"]), _ang, 190 if shell else 130,
+                _col, lifetime=0.07, kind="tracer"))
+        except Exception:
+            pass
+
+    def _update_support_bullets(self, dt):
+        _bl = getattr(self, "support_bullets", None)
+        if not _bl:
+            return
+        _enemies = [e for e in (getattr(self, "enemies", []) or [])
+                    if e is not None and getattr(e, "alive", True)]
+        _keep = []
+        for b in _bl:
+            if not b.get("alive", True):
+                continue
+            _px, _py = b["x"], b["y"]
+            _steps = max(1, int(math.hypot(b["vx"], b["vy"]) * float(dt) * 60 / 6.0) + 1)
+            _stx = b["vx"] * float(dt) * 60 / _steps
+            _sty = b["vy"] * float(dt) * 60 / _steps
+            _hit = None
+            for _i in range(_steps):
+                b["x"] += _stx
+                b["y"] += _sty
+                for e in _enemies:
+                    if not getattr(e, "alive", True):
+                        continue
+                    _r = float(getattr(e, "size", 16) or 16) + float(b["size"])
+                    if abs(b["x"] - e.x) <= _r and abs(b["y"] - e.y) <= _r:
+                        _hit = e
+                        break
+                if _hit is not None:
+                    break
+            b["traveled"] += math.hypot(b["x"] - _px, b["y"] - _py)
+            if _hit is not None:
+                b["alive"] = False
                 try:
-                    tgt.take_damage(_dmg, "ranged")
+                    if b["shell"] and b["splash"] > 0:
+                        self.apply_area_damage(b["x"], b["y"], b["splash"], b["damage"],
+                                               dtype="explosion", owner=b.get("owner"),
+                                               include_owner=False, scale_by_dist=True,
+                                               status_kind="burn", status_duration=2.0)
+                        self.particles.spawn_explosion(b["x"], b["y"], (255, 176, 88), 22)
+                        try:
+                            self.camera.shake(5, 0.18)
+                        except Exception:
+                            pass
+                    else:
+                        _hit.take_damage(b["damage"])
+                        self.particles.spawn(_hit.x, _hit.y, b["color"], 4,
+                                             size_range=(2, 4), velocity_range=(-40, 40),
+                                             lifetime_range=(0.15, 0.35))
+                        if not getattr(_hit, "alive", True):
+                            self._on_enemy_death(_hit)
                 except Exception:
                     pass
-            except Exception:
-                pass
+                continue
+            if b["traveled"] >= b["range"]:
+                if b["shell"] and b["splash"] > 0:
+                    try:
+                        self.apply_area_damage(b["x"], b["y"], b["splash"], b["damage"],
+                                               dtype="explosion", owner=b.get("owner"),
+                                               include_owner=False, scale_by_dist=True)
+                        self.particles.spawn_explosion(b["x"], b["y"], (255, 176, 88), 14)
+                    except Exception:
+                        pass
+                continue
+            _keep.append(b)
+        self.support_bullets = _keep
+
+    def _support_fire(self, u, tgt):
+        """支援单位开火：一律打出实体弹（坦克是明确的炮弹，带落点爆炸）"""
+        _shell = (str(u.get("kind", "")) == "tank")
         try:
-            self.ads_tracers.append({"x0": float(u["x"]), "y0": float(u["y"]) - 8,
-                                     "x1": float(getattr(tgt, "x", u["x"])),
-                                     "y1": float(getattr(tgt, "y", u["y"])),
-                                     "t": 0.0, "dur": 0.08})
+            self._support_spawn_bullet(u, tgt, shell=_shell)
         except Exception:
             pass
         try:
-            self.assets.play_sound_random(["shoot", "cannon_fire"])
+            self.assets.play_sound_random(["shoot", "shoot_rifle", "cannon_fire"])
         except Exception:
             pass
 
@@ -2328,6 +2406,10 @@ class SkillsMixin:
                 float(owner.y) + math.sin(_bear) * _r, _bear)
 
     def _update_support_units(self, dt):
+        try:
+            self._update_support_bullets(dt)
+        except Exception:
+            pass
         if self._net_is_client():
             return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
 

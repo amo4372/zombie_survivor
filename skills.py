@@ -396,8 +396,9 @@ class SkillTree:
                   lore="岚川工兵把边境哨所的折叠装甲板改成了单兵可部署的弧形掩体。它不挡自己人，只挡那些已经不再认得门牌的东西。"),
             # v2.14.0：火炮支援（远方弧线炮弹，无落点预警圈）
             Skill(SkillType.ARTILLERY, "远火支援", "呼叫后方火炮群：多枚炮弹沿弧线从远方飞来，随机覆盖目标区域；不显示落点预警圈",
-                  5, icon_color=(255, 166, 92), requires=[(SkillType.AIRSTRIKE, 1)],
-                  is_active=True, weight=1.6,
+                  # v2.16.2：远火不再要求先点空袭，权重上调 —— 炮术分支能早点起手
+                  5, icon_color=(255, 166, 92), requires=[(SkillType.DAMAGE_UP, 1)],
+                  is_active=True, weight=2.0,
                   base_damage=520, damage_per_level=240, base_radius=180, radius_per_level=30,
                   max_level_bonus="火力覆盖：炮弹数量 +2，末发为重型榴弹",
                   level_descriptions={1: "试射：4 发炮弹，单发 520 伤害，覆盖半径 180",
@@ -408,8 +409,9 @@ class SkillTree:
                   lore="岚川的炮兵团在通讯中断后仍然守着最后一条射击诸元。只要前沿还有人报坐标，远方的炮口就会替他们说话。"),
             # v2.15.0：游隼蜂群（矩形航线自爆无人机）
             Skill(SkillType.SUICIDE_DRONE, "游隼蜂群", "释放多架自爆无人机沿矩形航线前出，自动索敌（敌方玩家优先），抵达或逼近目标后引爆",
-                  5, icon_color=(255, 196, 92), requires=[(SkillType.ARTILLERY, 1)],
-                  is_active=True, weight=1.5,
+                  # v2.16.2：前置从「远火支援」放宽到「空袭」——原来要连点四级才能摸到游隼，太靠后
+                  5, icon_color=(255, 196, 92), requires=[(SkillType.DAMAGE_UP, 1)],
+                  is_active=True, weight=1.9,
                   base_damage=180, damage_per_level=80, base_radius=110, radius_per_level=18,
                   max_level_bonus="蜂群饱和：无人机 +2，末架为重型战斗部",
                   level_descriptions={1: "四机编队：4 架无人机，单架 180 伤害",
@@ -420,7 +422,7 @@ class SkillTree:
             # v2.15.0：猎隼巡航弹（导弹视角手动制导）
             Skill(SkillType.GUIDED_ROCKET, "猎隼巡航弹", "发射后进入导弹视角：用移动键持续修正航向，射击键主动引爆；弹体可被敌方枪械击落",
                   5, icon_color=(255, 130, 90), requires=[(SkillType.SUICIDE_DRONE, 1)],
-                  is_active=True, weight=1.5,
+                  is_active=True, weight=1.8,
                   base_damage=520, damage_per_level=140, base_radius=180, radius_per_level=25,
                   max_level_bonus="猎隼·终末：弹体耐久与转向率提升，爆炸范围扩大",
                   level_descriptions={1: "猎隼·试射：巡航 10 秒，爆炸 520",

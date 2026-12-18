@@ -272,6 +272,7 @@ class EnemyType(Enum):
     BOSS_WANG = auto()        # 王某 - 枪械+死神镰刀双形态，极强
     BOSS_FALSEGOD = auto()    # 伪神 - 时间/空间之主，王车易位（v2.9.33）
     APOSTLE_FALSEGOD = auto() # 伪神的使徒 - 只有处决攻击（v2.9.33）
+    BOSS_A150 = auto()        # A-150 敌国150号特种变异体 - 钩爪牵引+连招，远近通吃（v2.16.2）
     # === 精英怪 ===
     ELITE_BRUTE = auto()      # 精英蛮兵 - 高血量重击
     ELITE_ASSASSIN = auto()   # 精英刺客 - 高速高爆

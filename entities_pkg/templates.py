@@ -105,6 +105,11 @@ BUILTIN_TEMPLATES = {
         "has_gunfire": True, "has_scythe": True,
         "scythe_damage_mult": 3.6,
     },
+    "BOSS_A150": {
+        "hp": 8800, "speed": 1.75, "damage": 46, "size": 34,
+        "color": (86, 96, 104), "exp": 1400, "score": 3000,
+        "is_boss": True, "name": "A-150 猎钩",
+    },
     # === 精英怪 ===
     "ELITE_BRUTE": {
         "hp": 300, "speed": 1.4, "damage": 35, "size": 24,

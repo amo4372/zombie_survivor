@@ -1682,6 +1682,11 @@ class PlayMixin:
             self.game.draw_boss_hazards(self.screen, cam_x, cam_y, scale, viewport_x)
         except Exception:
             pass
+        # v2.16.2：A-150 的钩索 / 斩击弧 / 处决预警圈
+        try:
+            self.game.draw_a150(self.screen, cam_x, cam_y, scale, viewport_x)
+        except Exception:
+            pass
 
         # v2.16.0：战场事件视野压制（浓雾/断电/沙尘暴）：整屏压暗，但保留 HUD
         try:
@@ -3310,6 +3315,24 @@ class PlayMixin:
                     _by = _uy - int((_h // 2 + 14) if _kind in ("apc", "tank") else (22 * scale))
                     pygame.draw.rect(self.screen, (45, 25, 25), (_ux - _bw // 2, _by, _bw, max(3, int(4 * scale))))
                     pygame.draw.rect(self.screen, (120, 220, 140), (_ux - _bw // 2, _by, int(_bw * _hp / _mhp), max(3, int(4 * scale))))
+            except Exception:
+                continue
+        # ---- 支援单位的实体弹丸（v2.16.2：不再是"看不见的瞬发"）----
+        for _b in list(getattr(self.game, "support_bullets", []) or []):
+            try:
+                _bx = int((float(_b["x"]) - cam_x) * scale)
+                _by = int((float(_b["y"]) - cam_y) * scale)
+                if -60 <= _bx <= self.screen.get_width() + 60 and -60 <= _by <= self.screen.get_height() + 60:
+                    _ba = float(_b.get("angle", 0.0))
+                    _bc = _b.get("color", (235, 245, 190))
+                    _bs = float(_b.get("size", 4))
+                    _tl = (18.0 if _b.get("shell") else 11.0) * scale
+                    pygame.draw.line(self.screen, _bc,
+                                     (_bx - int(math.cos(_ba) * _tl), _by - int(math.sin(_ba) * _tl)),
+                                     (_bx, _by), max(1, int(_bs * 0.55 * scale)))
+                    pygame.draw.circle(self.screen, _bc, (_bx, _by), max(2, int(_bs * 0.5 * scale)))
+                    if _b.get("shell"):
+                        pygame.draw.circle(self.screen, (255, 246, 210), (_bx, _by), max(1, int(_bs * 0.26 * scale)))
             except Exception:
                 continue
         for _fx in list(getattr(self.game, "support_fx", []) or []):
