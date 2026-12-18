@@ -48,6 +48,43 @@ class A150Mixin:
             return True
         return False
 
+
+    @staticmethod
+    def _a150_seg_hit(x1, y1, x2, y2, tx, ty, radius):
+        """点（目标）到线段（本帧钩爪位移）的距离是否 <= radius —— 防止高速穿透。"""
+        try:
+            dx, dy = x2 - x1, y2 - y1
+            L2 = dx * dx + dy * dy
+            if L2 <= 1e-6:
+                return math.hypot(tx - x1, ty - y1) <= radius
+            t = ((tx - x1) * dx + (ty - y1) * dy) / L2
+            t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+            cx, cy = x1 + dx * t, y1 + dy * t
+            return math.hypot(tx - cx, ty - cy) <= radius
+        except Exception:
+            return False
+
+    @staticmethod
+    def _a150_tap_in_sector(target, tap):
+        """打断绳索：单击点是否落在以绳索为对称轴的扇形内。
+
+        与玩家钩爪（gear._qte_tap_in_sector）完全一致：顶点在被勾目标、
+        以绳索方向为轴、半角 80°、半径 160 世界单位。
+        """
+        try:
+            fx, fy = getattr(target, "qte_rope_from", (0, 0))
+            tx, ty = getattr(target, "qte_rope_to", (target.x, target.y))
+            base = math.atan2(fy - ty, fx - tx)
+            dx, dy = tap[0] - tx, tap[1] - ty
+            dist = math.hypot(dx, dy)
+            if dist > 160:
+                return False
+            ang = math.atan2(dy, dx)
+            diff = (ang - base + math.pi * 3) % (math.pi * 2) - math.pi
+            return abs(diff) <= math.radians(80)
+        except Exception:
+            return False
+
     # ---- 贴脸连招 ----
     def _a150_combo(self, enemy):
         st = _state(self)
@@ -153,6 +190,7 @@ class A150Mixin:
                 st["hooks"].remove(h)
                 continue
             if h["state"] == "fly":
+                _px, _py = h["x"], h["y"]
                 h["x"] += h["vx"] * dt * 60
                 h["y"] += h["vy"] * dt * 60
                 h["life"] -= dt
@@ -160,68 +198,147 @@ class A150Mixin:
                 _tgt = h.get("target")
                 _hit = False
                 if _tgt is not None and getattr(_tgt, "alive", True) and not getattr(_tgt, "downed", False):
-                    if math.hypot(_tgt.x - h["x"], _tgt.y - h["y"]) <= 26.0:
-                        _hit = True
+                    # v2.16.3：钩爪每帧飞 150px，而命中半径只有 26px —— 单点判定会直接
+                    # "穿过去"（旧版 BUG：钩爪穿过玩家继续飞，玩家看不到任何反应）。
+                    # 改为对本帧位移线段做距离判定，任何帧都不会漏判。
+                    _hit = self._a150_seg_hit(_px, _py, h["x"], h["y"], _tgt.x, _tgt.y, 26.0)
                 if _hit:
-                    h["state"] = "pull"
-                    h["pull_t"] = 0.26
+                    # v2.16.3：命中先进入"被勾"状态，给玩家 0.8s 打断窗口（与玩家钩爪同一套 QTE）
+                    _immune = float(getattr(_tgt, "qte_immune_timer", 0.0) or 0.0) > 0
                     try:
-                        _tgt.take_damage(int(h["damage"]), damage_type="melee",
-                                         attack_x=_own.x, attack_y=_own.y, source="boss")
+                        _tgt.grappled = True
+                        if not _immune:
+                            _tgt.qte_window = 0.8
+                            _tgt.qte_rope_from = (float(_own.x), float(_own.y))
+                            _tgt.qte_rope_to = (float(_tgt.x), float(_tgt.y))
+                            _tgt.qte_break_tap = None
+                            _tgt.qte_break_hint = 1.0
+                            _tgt.qte_hit_flash = 0.0
+                            _tgt.qte_success_timer = 0.0
+                            _tgt.qte_fail_timer = 0.0
+                    except Exception:
+                        pass
+                    h["state"] = "hold"
+                    h["hold_t"] = 0.0
+                    h["broken"] = False
+                elif h["life"] <= 0 or h["range"] > 800:
+                    st["hooks"].remove(h)
+            elif h["state"] == "hold":
+                # 打断窗口：玩家点击绳索扇形 → 打断；超时 → 强制拉过去
+                _tgt = h.get("target")
+                h["hold_t"] = float(h.get("hold_t", 0.0)) + dt
+                h["x"], h["y"] = float(_own.x), float(_own.y)
+                if _tgt is None or not getattr(_tgt, "alive", True):
+                    st["hooks"].remove(h)
+                    continue
+                try:
+                    _tgt.qte_rope_from = (float(_own.x), float(_own.y))
+                    _tgt.qte_rope_to = (float(_tgt.x), float(_tgt.y))
+                except Exception:
+                    pass
+                _qw = float(getattr(_tgt, "qte_window", 0.0) or 0.0)
+                if _qw > 0:
+                    _qw -= dt
+                    try:
+                        _tgt.qte_window = max(0.0, _qw)
+                    except Exception:
+                        pass
+                # 单击判定（扇形以绳索为轴）
+                _tap = getattr(_tgt, "qte_break_tap", None)
+                if _tap is not None:
+                    try:
+                        _tgt.qte_break_tap = None
+                        if self._a150_tap_in_sector(_tgt, _tap):
+                            # 打断成功：松钩 + 0.6s 免疫（不会被连续勾）
+                            try:
+                                _tgt.grappled = False
+                                _tgt.qte_window = 0.0
+                                _tgt.qte_break_hint = 0.0
+                                _tgt.qte_success_timer = 1.2
+                                _tgt.qte_immune_timer = 0.6
+                                _tgt.qte_hit_flash = 0.18
+                            except Exception:
+                                pass
+                            st["hooks"].remove(h)
+                            self._bark("A-150", "……手挺快。")
+                            try:
+                                self.assets.play_sound_random(["ui_click", "hit_metal"])
+                            except Exception:
+                                pass
+                            continue
+                    except Exception:
+                        pass
+                if _qw <= 0:
+                    h["state"] = "pull"
+                    h["pull_t"] = 0.0
+                    try:
+                        _tgt.qte_break_hint = 0.0
+                        _tgt.qte_fail_timer = 1.0
+                    except Exception:
+                        pass
+            elif h["state"] == "pull":
+                _tgt = h.get("target")
+                # 牵引手感与玩家「钩爪」技能一致：
+                # 55px/帧、距离 >200 时 ×1.5、拉到 90px 停下、最短拉 0.2s
+                h["pull_t"] = float(h.get("pull_t", 0.0)) + dt
+                h["x"], h["y"] = float(_own.x), float(_own.y)
+                if _tgt is None or not getattr(_tgt, "alive", True):
+                    st["hooks"].remove(h)
+                    continue
+                try:
+                    _tgt.qte_rope_from = (float(_own.x), float(_own.y))
+                    _tgt.qte_rope_to = (float(_tgt.x), float(_tgt.y))
+                except Exception:
+                    pass
+                _dx, _dy = _own.x - _tgt.x, _own.y - _tgt.y
+                _d = math.hypot(_dx, _dy)
+                _spd = 55.0 * dt * 60
+                if _d > 200:
+                    _spd *= 1.5
+                _arrived = False
+                if _d > 90 or h["pull_t"] < 0.2:
+                    if _d > 0.5:
+                        _tgt.x += (_dx / _d) * _spd
+                        _tgt.y += (_dy / _d) * _spd
+                    try:
+                        _tgt.grappled = True
+                    except Exception:
+                        pass
+                else:
+                    _arrived = True
+                if _arrived:
+                    # 落地：短暂眩晕 + 击倒，然后接三段连招
+                    try:
+                        _tgt.grappled = False
+                        _tgt.qte_window = 0.0
                     except Exception:
                         pass
                     try:
                         _bm = getattr(_tgt, "buff_manager", None)
                         if _bm is not None:
                             from buff import BuffType as _BT
-                            _bm.add_buff(_BT.STUN, duration=1.5)
+                            _bm.add_buff(_BT.STUN, duration=1.0)
                         else:
                             from combat_pkg import attach_status
-                            _s = attach_status(_tgt)
-                            if _s is not None:
-                                _s.apply("stun", duration=1.5)
-                    except Exception:
-                        pass
-                elif h["life"] <= 0 or h["range"] > 800:
-                    st["hooks"].remove(h)
-            elif h["state"] == "pull":
-                _tgt = h.get("target")
-                # v2.16.2：牵引手感与玩家「钩爪」技能完全一致（gear.use_grapple 的 pulling 段）
-                #   速度 55px/帧、距离 >200 时 ×1.5、拉到 90px 停下、最短拉 0.2s
-                h["pull_t"] = float(h.get("pull_t", 0.2)) + dt
-                h["x"], h["y"] = float(_own.x), float(_own.y)
-                if _tgt is not None and getattr(_tgt, "alive", True):
-                    _dx, _dy = _own.x - _tgt.x, _own.y - _tgt.y
-                    _d = math.hypot(_dx, _dy)
-                    _spd = 55.0 * dt * 60
-                    if _d > 200:
-                        _spd *= 1.5
-                    if _d > 90 or h["pull_t"] < 0.2:
-                        if _d > 0.5:
-                            _tgt.x += (_dx / _d) * _spd
-                            _tgt.y += (_dy / _d) * _spd
-                        try:
-                            _tgt.grappled = True
-                        except Exception:
-                            pass
-                    else:
-                        h["pull_t"] = -1.0
-                if h["pull_t"] < 0:
-                    st["hooks"].remove(h)
-                    try:
+                            _s2 = attach_status(_tgt)
+                            if _s2 is not None:
+                                _s2.apply("stun", duration=1.0)
                         if hasattr(_tgt, "knockdown"):
                             _tgt.knockdown(1.0)
                     except Exception:
                         pass
+                    st["hooks"].remove(h)
                     st["events"].append({
-                        "kind": "hook_follow", "t": 0.05, "owner": _own,
+                        "kind": "hook_follow", "t": 0.08, "owner": _own,
                         "x": float(_own.x), "y": float(_own.y),
-                        "damage": float(getattr(_own, "damage", 46) or 46) * 0.55,
+                        "damage": float(getattr(_own, "damage", 46) or 46) * 0.45,
                         "reach": 165.0,
                     })
                     self._a150_combo(_own)
                     try:
-                        self.camera.shake(8, 0.3)
+                        self.camera.shake(7, 0.25)
+                        if getattr(self, "camera2", None):
+                            self.camera2.shake(7, 0.25)
                     except Exception:
                         pass
             if h.get("state") == "fly":
@@ -393,7 +510,7 @@ class A150Mixin:
                 continue
             _ax, _ay = _sx(_own.x), _sy(_own.y)
             _bx, _by = _sx(h["x"]), _sy(h["y"])
-            _taut = h.get("state") == "pull"
+            _taut = h.get("state") in ("pull", "hold")
             try:
                 pygame.draw.line(screen, (70, 76, 84), (_ax, _ay), (_bx, _by), max(2, int(4 * scale)))
                 pygame.draw.line(screen, HOOK_COLOR, (_ax, _ay), (_bx, _by), max(1, int(2 * scale)))

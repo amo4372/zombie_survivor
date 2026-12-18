@@ -953,6 +953,29 @@ class GameWorld:
             y = max(_lo, min(_hi, y))
         return x, y
 
+    def _floor_pattern(self, tile_size, border_w):
+        """预渲染 2x2 地砖图案（缓存）。返回 None 时回退逐格绘制。"""
+        try:
+            key = (tile_size, border_w, self.tile_color_a, self.tile_color_b)
+            cached = getattr(self, "_floor_cache", None)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            period = 2 * tile_size
+            if period <= 2 or period > 4096:
+                return None
+            surf = pygame.Surface((period, period)).convert()
+            for tx in (0, tile_size):
+                for ty in (0, tile_size):
+                    same = (tx // tile_size) == (ty // tile_size)
+                    color = self.tile_color_a if same else self.tile_color_b
+                    pygame.draw.rect(surf, color, (tx, ty, tile_size + 1, tile_size + 1))
+                    pygame.draw.rect(surf, (color[0] - 8, color[1] - 8, color[2] - 8),
+                                     (tx, ty, tile_size + 1, tile_size + 1), border_w)
+            self._floor_cache = (key, surf)
+            return surf
+        except Exception:
+            return None
+
     def draw(self, screen, camera_x, camera_y, scale=1.0, assets=None):
         screen_w = screen.get_width()
         screen_h = screen.get_height()
@@ -964,18 +987,29 @@ class GameWorld:
 
         tile_size = int(100 * scale)
 
-        start_x = math.floor(visible_left / 100) * 100
-        start_y = math.floor(visible_top / 100) * 100
-
-        for x in range(int(start_x), int(visible_right) + 100, 100):
-            for y in range(int(start_y), int(visible_bottom) + 100, 100):
-                px = int((x - camera_x) * scale)
-                py = int((y - camera_y) * scale)
-                if -tile_size <= px <= screen_w and -tile_size <= py <= screen_h:
-                    color = self.tile_color_a if (x // 100 + y // 100) % 2 == 0 else self.tile_color_b
-                    pygame.draw.rect(screen, color, (px, py, tile_size + 1, tile_size + 1))
-                    # 地砖缝隙
-                    pygame.draw.rect(screen, (color[0]-8, color[1]-8, color[2]-8), (px, py, tile_size + 1, tile_size + 1), max(1, int(scale)))
+        # v2.16.3 性能：地砖由「每帧 200+ 次 draw.rect」改为「一次预渲染 2x2 图案 + 少量 blit」。
+        # 棋盘是严格 200 世界单位周期的，所以整块图案可以无缝平铺，观感与逐格绘制一致。
+        pattern = self._floor_pattern(tile_size, int(scale))
+        if pattern is not None:
+            period = 2 * tile_size
+            bx = int((-camera_x * scale) % period)
+            by = int((-camera_y * scale) % period)
+            ys = range(by - period, screen_h + period, period)
+            xs = range(bx - period, screen_w + period, period)
+            for px in xs:
+                for py in ys:
+                    screen.blit(pattern, (px, py))
+        else:
+            start_x = math.floor(visible_left / 100) * 100
+            start_y = math.floor(visible_top / 100) * 100
+            for x in range(int(start_x), int(visible_right) + 100, 100):
+                for y in range(int(start_y), int(visible_bottom) + 100, 100):
+                    px = int((x - camera_x) * scale)
+                    py = int((y - camera_y) * scale)
+                    if -tile_size <= px <= screen_w and -tile_size <= py <= screen_h:
+                        color = self.tile_color_a if (x // 100 + y // 100) % 2 == 0 else self.tile_color_b
+                        pygame.draw.rect(screen, color, (px, py, tile_size + 1, tile_size + 1))
+                        pygame.draw.rect(screen, (color[0]-8, color[1]-8, color[2]-8), (px, py, tile_size + 1, tile_size + 1), max(1, int(scale)))
 
         for item in self.items:
             item.draw(screen, camera_x, camera_y, scale, assets)
