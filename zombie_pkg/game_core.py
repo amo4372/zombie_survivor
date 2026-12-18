@@ -1177,6 +1177,18 @@ class GameCore:
             self._dev_reset_states()
         except Exception:
             pass
+        # v2.16.0：战场短事件随新局清空（避免上一把的事件/修正带进下一把）
+        try:
+            self._init_world_events()
+        except Exception:
+            pass
+        # v2.16.0：本局计时（战斗 AI 的"开局多少秒"判断统一用它，而不是不存在的 game_time）
+        self.play_time = 0.0
+        # v2.16.0：Boss 新技能危险物清空
+        try:
+            self._init_boss_hazards()
+        except Exception:
+            pass
         # v2.5.10：非多人模式时强制关闭 PvP 开关（防止上局 PvP 残留导致单人/非PvP模式出现毒圈/阵营）
         if self.multiplayer_mode != "same_screen":
             self.config.pvp_enabled = False

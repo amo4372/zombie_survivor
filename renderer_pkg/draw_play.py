@@ -167,6 +167,32 @@ class PlayMixin:
         # 坐标」，于是 P2 的预瞄线被画到了左半屏 —— 也就是 P1 能看见 P2 的预瞄线。
         # 该绘制属于重复且漏出视口，直接移除即可（P2 预瞄仍由视口内那次绘制负责）。
 
+
+    def _draw_world_event_banner(self, scale):
+        """左上角事件横幅：图标条 + 名称 + 剩余秒数（同屏双人只画一次）"""
+        if self.game.uses_split_screen() and getattr(self, "_hud_split_depth", 0) > 0:
+            return
+        info = None
+        try:
+            info = self.game.world_event_banner()
+        except Exception:
+            return
+        if not info:
+            return
+        font = self.game.font_small
+        name = info.get("name", "")
+        left = float(info.get("left", 0.0))
+        txt = font.render(f"{name}  {left:0.1f}s", True, (255, 206, 120))
+        x = int(12 * scale)
+        y = int(112 * scale)
+        w = txt.get_width() + int(26 * scale)
+        h = txt.get_height() + int(8 * scale)
+        bg = pygame.Surface((w, h), pygame.SRCALPHA)
+        bg.fill((18, 14, 10, 185))
+        pygame.draw.rect(bg, (255, 170, 70), (0, 0, w, h), max(1, int(2 * scale)), border_radius=4)
+        self.screen.blit(bg, (x, y))
+        self.screen.blit(txt, (x + int(12 * scale), y + int(4 * scale)))
+
     def _draw_hud_split(self, player, label, rect, content_h=None):
         """双人分屏 HUD：完整迷你HUD（血条/经验/武器弹药/技能/时间/得分/键位提示/倒地救援/触控控件）
 
@@ -1651,6 +1677,22 @@ class PlayMixin:
                 is_multiplayer=bool(_light_players),
             )
 
+        # v2.16.0：Boss 新技能危险物（环形冲击 / 地刺阵 / 追踪弹）世界层绘制
+        try:
+            self.game.draw_boss_hazards(self.screen, cam_x, cam_y, scale, viewport_x)
+        except Exception:
+            pass
+
+        # v2.16.0：战场事件视野压制（浓雾/断电/沙尘暴）：整屏压暗，但保留 HUD
+        try:
+            _vm = float(getattr(self.game, "ev_vision_mult", 1.0) or 1.0)
+            if _vm < 0.999 and self.game.state == GameState.PLAYING:
+                _dark = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+                _dark.fill((2, 4, 10, int(min(150, max(0, (1.0 - _vm) * 320)))))
+                self.screen.blit(_dark, (0, 0))
+        except Exception:
+            pass
+
         # v2.9.32：视野遮罩（射线/AO 遮罩）已**完全删除** —— 太多玩家反馈严重掉帧，
         # 且与「减伤/躲藏」玩法无直接关系。世界层之后直接进 HUD。
 
@@ -2101,6 +2143,11 @@ class PlayMixin:
 
         # === Buff状态栏（右上角）===
         self._draw_buff_bar()
+        # === v2.16.0 战场事件横幅（左上，带倒计时）===
+        try:
+            self._draw_world_event_banner(scale)
+        except Exception:
+            pass
 
         # === 屏幕上方中央显示时间（紧迫感） ===
         if self.game.config.game_mode == GameMode.STORY:

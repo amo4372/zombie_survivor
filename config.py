@@ -291,6 +291,13 @@ class EnemyType(Enum):
     ZOMBIE_SHAMAN = auto()       # 萨满僵尸 - 增益周围僵尸
     ZOMBIE_HUNTER = auto()       # 猎人僵尸 - 远程精准射击
     ZOMBIE_JUGGERNAUT = auto()   # 重甲僵尸 - 高护甲高血量
+    # === v2.16.0 铁砧公约正规军（不是感染者，是"人"）===
+    ENEMY_SOLDIER = auto()       # 公约列兵 - 步枪点射，标准交战距离
+    ENEMY_SNIPER = auto()        # 公约狙击手 - 远距离瞄准线 + 单发高伤
+    ENEMY_HEAVY = auto()         # 公约重机枪手 - 高血量压制扫射
+    ENEMY_SAPPER = auto()        # 公约工兵 - 手雷/燃烧瓶投掷
+    ENEMY_SPECIAL = auto()       # 公约特种兵 - 高速侧翼 + 短点射
+    ENEMY_OFFICER = auto()       # 公约军官 - 光环增益 + 呼叫增援
 
 class WeaponType(Enum):
     PISTOL = auto()

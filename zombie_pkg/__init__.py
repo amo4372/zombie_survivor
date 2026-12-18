@@ -22,6 +22,9 @@ from .mix_targets import TargetMixin
 from .mix_bots import BotMixin
 from .mix_net import NetMixin
 from .mix_mirror import MirrorMixin
+from .mix_soldiers import SoldierMixin
+from .mix_worldevents import WorldEventMixin
+from .mix_bosskit import BossKitMixin
 # v2.9.3：双子 Boss 暂时移除（表现异常且卡顿），代码保留待重构
 # from .mix_twinboss import TwinBossMixin
 
@@ -30,6 +33,7 @@ class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin,
            InputMixin, SkillsMixin, CombatMixin, EffectsMixin, PlayingMixin,
            MultiplayerMixin, RecordsMixin, ShopMixin, StoryMixin,
            BlockMixin, TargetMixin, BotMixin, NetMixin, MirrorMixin,
+           SoldierMixin, WorldEventMixin, BossKitMixin,
            ):
     """完整游戏类（聚合拆分后的全部功能 Mixin，逻辑与拆分前等价）
 

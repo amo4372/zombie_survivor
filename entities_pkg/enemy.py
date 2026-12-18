@@ -106,6 +106,8 @@ class Enemy:
         self.boss_execution_windup = 0.0  # 处决前摇时间（提示阶段）
         self.boss_is_executing = False     # 是否正在处决前摇
         self.boss_salvo_cd = 0.0          # 向某连射CD
+        self.boss_ring_cd = 0.0           # v2.16.0 环形冲击/追踪弹幕/地刺共用CD
+        self.boss_idle_attack_timer = 0.0 # v2.16.0 长时间未出招的进攻压力
         self.boss_backstep_cd = 0.0       # 向某后撤滑步CD
         # === 新增Boss技能计时器 ===
         self.boss_summon_cd = 0.0         # 召唤小怪CD
@@ -333,6 +335,50 @@ class Enemy:
                 "color": DARK_GRAY, "exp": 50, "score": 50,
                 "is_juggernaut": True, "armor": 0.5,
                 "knockback_resist": 0.8,
+            },
+            # === v2.16.0 铁砧公约正规军（枪械射击，AI 走 mix_soldiers）===
+            # 设计口径：血量比僵尸低（人体），但一组人交叉火力很致命。
+            EnemyType.ENEMY_SOLDIER: {
+                "hp": 115, "speed": 2.0, "damage": 9, "size": 15,
+                "color": (86, 104, 92), "exp": 26, "score": 26,
+                "is_soldier": True, "soldier_role": "ENEMY_SOLDIER",
+                "attack_range": 0, "can_throw": False, "name": "公约列兵",
+                "melee_attack_reach": 0.0, "melee_attack_cooldown": 1.4,
+            },
+            EnemyType.ENEMY_SNIPER: {
+                "hp": 90, "speed": 1.3, "damage": 26, "size": 14,
+                "color": (74, 78, 104), "exp": 34, "score": 34,
+                "is_soldier": True, "is_sniper": True, "soldier_role": "ENEMY_SNIPER",
+                "attack_range": 0, "can_throw": False, "name": "公约狙击手",
+                "melee_attack_reach": 0.0, "melee_attack_cooldown": 1.6,
+            },
+            EnemyType.ENEMY_HEAVY: {
+                "hp": 290, "speed": 1.0, "damage": 7, "size": 20,
+                "color": (96, 82, 66), "exp": 44, "score": 44,
+                "is_soldier": True, "is_heavy": True, "soldier_role": "ENEMY_HEAVY",
+                "attack_range": 0, "can_throw": False, "name": "公约重机枪手",
+                "melee_attack_reach": 0.0, "melee_attack_cooldown": 1.5,
+            },
+            EnemyType.ENEMY_SAPPER: {
+                "hp": 130, "speed": 1.9, "damage": 10, "size": 15,
+                "color": (120, 104, 66), "exp": 32, "score": 32,
+                "is_soldier": True, "is_sapper": True, "soldier_role": "ENEMY_SAPPER",
+                "attack_range": 0, "can_throw": False, "name": "公约工兵",
+                "melee_attack_reach": 0.0, "melee_attack_cooldown": 1.6,
+            },
+            EnemyType.ENEMY_SPECIAL: {
+                "hp": 185, "speed": 2.9, "damage": 12, "size": 15,
+                "color": (62, 118, 108), "exp": 48, "score": 48,
+                "is_soldier": True, "is_special": True, "soldier_role": "ENEMY_SPECIAL",
+                "attack_range": 0, "can_throw": False, "name": "公约特种兵",
+                "melee_attack_reach": 0.0, "melee_attack_cooldown": 1.2,
+            },
+            EnemyType.ENEMY_OFFICER: {
+                "hp": 150, "speed": 1.8, "damage": 8, "size": 16,
+                "color": (140, 118, 62), "exp": 52, "score": 52,
+                "is_soldier": True, "is_officer": True, "soldier_role": "ENEMY_OFFICER",
+                "attack_range": 0, "can_throw": False, "name": "公约军官",
+                "melee_attack_reach": 0.0, "melee_attack_cooldown": 1.6,
             },
         }
 
@@ -608,7 +654,8 @@ class Enemy:
                 # 决策失败（异常）→ 回退下方原 AI
 
             if getattr(self, "is_boss", False):
-                self._boss_behavior(dt, player_x, player_y, dist, player)
+                # v2.16.0：AI 控制器缺席时也必须把技能结果交回主循环（此前丢弃 → Boss 只会走路）
+                return self._boss_behavior(dt, player_x, player_y, dist, player)
             else:
                 # === 特种僵尸特色能力 ===
                 special_result = self._special_ability(dt, player_x, player_y, dist)
@@ -812,14 +859,40 @@ class Enemy:
         """
         best_key = None
         best_score = 0.0
+        _ctx = getattr(self, "_boss_ctx", {}) or {}
         for key, score_func in actions:
             try:
                 s = float(score_func())
             except Exception:
                 s = 0.0
+            if s <= 0:
+                continue
+            # v2.16.0：状态倾斜 —— 玩家残血/正在施法/距离拉开时，进攻型招式更优先
+            try:
+                if key != "move":
+                    if _ctx.get("player_hp_ratio", 1.0) <= 0.35:
+                        s += 10.0
+                    if _ctx.get("player_casting"):
+                        s += 7.0
+                    if key in ("barrage", "seeker", "spike", "ring", "salvo"):
+                        if _ctx.get("player_far"):
+                            s += 6.0
+                    if key in ("slam", "aoe", "stomp", "tentacle", "ring", "sweep"):
+                        if _ctx.get("player_close"):
+                            s += 6.0
+                    if _ctx.get("player_dashing") and key in ("aoe", "ring", "spike"):
+                        s += 4.0
+                    s += float(_ctx.get("pressure", 0.0))
+            except Exception:
+                pass
             if s > best_score:
                 best_score = s
                 best_key = key
+        if best_key and best_key != "move":
+            try:
+                self.boss_idle_attack_timer = 0.0
+            except Exception:
+                pass
         return best_key, best_score
 
     def _boss_behavior(self, dt, player_x, player_y, dist, player):
@@ -867,9 +940,32 @@ class Enemy:
             self.boss_teleport_cd -= dt
         if self.boss_grenade_cd > 0:
             self.boss_grenade_cd -= dt
+        if self.boss_ring_cd > 0:
+            self.boss_ring_cd -= dt
         # 技能前摇计时（预警用）
         if self.skill_windup > 0:
             self.skill_windup -= dt
+
+        # v2.16.0：决策上下文（让 Boss 会看玩家状态，而不是只按距离出招）
+        try:
+            _p_hp_r = float(getattr(player, "hp", 100)) / max(1.0, float(getattr(player, "max_hp", 100)))
+            self._boss_ctx = {
+                "player_hp_ratio": _p_hp_r,
+                "player_casting": bool(getattr(player, "casting_skill", None)
+                                       or getattr(player, "is_casting", False)
+                                       or getattr(player, "channel_skill", None)),
+                "player_dashing": bool(getattr(player, "dash_timer", 0) or 0),
+                "player_far": dist > 320,
+                "player_close": dist < 140,
+            }
+            # 长时间没出招 → 进攻欲望上升，避免"站着看玩家"
+            if not hasattr(self, "boss_idle_attack_timer"):
+                self.boss_idle_attack_timer = 0.0
+            self.boss_idle_attack_timer += dt
+            if self.boss_idle_attack_timer > 3.2:
+                self._boss_ctx["pressure"] = min(22.0, (self.boss_idle_attack_timer - 3.2) * 7.0)
+        except Exception:
+            self._boss_ctx = {}
 
         # ========= 狂暴冲锋处理 =========
         if self.boss_is_charging:
@@ -945,6 +1041,7 @@ class Enemy:
                 ("aoe", lambda: (68 if (dist < 140 and self.boss_aoe_cd <= 0) else 0)),
                 ("slam", lambda: (55 + (25 if hp_ratio <= 0.5 else 0)) if (dist < 200 and self.boss_ground_slam_cd <= 0) else 0),
                 ("charge", lambda: (62 if (150 < dist < 400 and self.boss_charge_cd <= 0) else 0)),
+                ("ring", lambda: (60 if (dist < 300 and self.boss_ring_cd <= 0) else 0)),
                 ("summon", lambda: (45 if (hp_ratio < 0.5 and self.boss_summon_cd <= 0) else 0)),
                 ("regen", lambda: (40 if (hp_ratio < 0.4 and self.boss_regen_cd <= 0) else 0)),
                 ("move", lambda: 28),
@@ -976,6 +1073,10 @@ class Enemy:
                 if d > 0:
                     self.boss_charge_dir = ((player_x - self.x) / d, (player_y - self.y) / d)
                 return None
+            elif pick == "ring":
+                self.boss_ring_cd = 9.0
+                self.skill_windup = 0.7
+                return "boss_ring_shock"
             elif pick == "summon":
                 self.boss_summon_cd = 15.0
                 return "boss_summon_melee"
@@ -1000,6 +1101,7 @@ class Enemy:
                 ("smoke", lambda: (34 if (dist > 100 and self.boss_smoke_cd <= 0) else 0)),
                 ("grenade", lambda: (40 if (120 < dist < 350 and self.boss_grenade_cd <= 0) else 0)),
                 ("teleport", lambda: (30 if (hp_ratio < 0.6 and self.boss_teleport_cd <= 0) else 0)),
+                ("seeker", lambda: (61 if (dist > 160 and self.boss_ring_cd <= 0) else 0)),
                 ("summon", lambda: (38 if (hp_ratio < 0.5 and self.boss_summon_cd <= 0) else 0)),
                 ("dash", lambda: (36 if (90 < dist < 240 and self.boss_dash_cd <= 0) else 0)),
                 ("move", lambda: 24),
@@ -1009,6 +1111,10 @@ class Enemy:
                 self.boss_execution_windup = 1.0
                 self.boss_execution_cd = 13.0
                 return None
+            elif pick == "seeker":
+                self.boss_ring_cd = 7.5
+                self.skill_windup = 0.5
+                return "boss_seeker_barrage"
             elif pick == "backstep":
                 self.boss_backstep_cd = 6.0
                 back_dx = self.x - player_x
@@ -1148,9 +1254,14 @@ class Enemy:
                 ("mind", lambda: (50 if (dist < 250 and self.boss_smoke_cd <= 0) else 0)),
                 ("tentacle", lambda: (46 if (dist < 200 and self.boss_ground_slam_cd <= 0) else 0)),
                 ("poison", lambda: (40 if (dist > 100 and self.boss_grenade_cd <= 0) else 0)),
+                ("spike", lambda: (52 if (self.boss_ring_cd <= 0) else 0)),
                 ("execution", lambda: (74 if (can_execution and dist < 200) else 0)),
                 ("move", lambda: 26),
             ])
+            if pick == "spike":
+                self.boss_ring_cd = 9.5
+                self.skill_windup = 0.6
+                return "boss_spike_field"
             if pick == "summon":
                 self.boss_summon_cd = getattr(self, "summon_interval", 8.0)
                 return "queen_summon"
@@ -1185,6 +1296,7 @@ class Enemy:
                 ("stomp", lambda: (62 if (dist < 150 and self.boss_ground_slam_cd <= 0) else 0)),
                 ("boulder", lambda: (52 if (dist > 200 and self.boss_shoot_cd <= 0) else 0)),
                 ("charge", lambda: (57 if (dist > 250 and self.boss_charge_cd <= 0) else 0)),
+                ("ring", lambda: (64 if (dist < 340 and self.boss_ring_cd <= 0) else 0)),
                 ("execution", lambda: (76 if (can_execution and dist < 200) else 0)),
                 ("move", lambda: 28),
             ])
@@ -1199,6 +1311,10 @@ class Enemy:
                     "damage": int(self.damage * 0.8),
                     "is_boulder": True,
                 }
+            elif pick == "ring":
+                self.boss_ring_cd = 10.0
+                self.skill_windup = 0.8
+                return "boss_ring_shock"
             elif pick == "charge":
                 self.boss_charge_cd = 10.0
                 self.boss_is_charging = True
@@ -1656,7 +1772,9 @@ class Enemy:
             try:
                 for _nm in ("ZOMBIE_FROST", "ZOMBIE_VENOM", "ZOMBIE_HUNTER",
                             "ZOMBIE_BOMBER", "ZOMBIE_BERSERKER", "ZOMBIE_GHOUL",
-                            "ZOMBIE_SHAMAN", "ZOMBIE_JUGGERNAUT"):
+                            "ZOMBIE_SHAMAN", "ZOMBIE_JUGGERNAUT",
+                            "ENEMY_SOLDIER", "ENEMY_SNIPER", "ENEMY_HEAVY",
+                            "ENEMY_SAPPER", "ENEMY_SPECIAL", "ENEMY_OFFICER"):
                     _et = getattr(EnemyType, _nm, None)
                     if _et is not None:
                         type_map[_et] = "zombie_" + _nm[7:].lower()
@@ -1769,6 +1887,9 @@ class Enemy:
             # 雪点闪烁
             if random.random() < 0.4:
                 pygame.draw.circle(screen, (240, 250, 255), (px + random.randint(-_ice_s, _ice_s), py + random.randint(-_ice_s, _ice_s)), max(1, int(1 * scale)))
+        # ===== v2.16.0 铁砧公约士兵：头盔 + 制式步枪 + 枪口焰 =====
+        if getattr(self, "is_soldier", False):
+            self._draw_soldier_gear(screen, px, py, s, scale)
         # ===== 王某：手持武器（枪械形态 / 死神镰刀形态，双形态可见）=====
         if getattr(self, "enemy_type", None) == EnemyType.BOSS_WANG and self.max_hp > 0:
             self._draw_wang_weapon(screen, px, py, s, scale, player_x, player_y)
@@ -1779,6 +1900,82 @@ class Enemy:
             g = int(30*flash)
             b = int(30*flash)
             pygame.draw.circle(screen,(r,g,b),(px,py),int((s+25)*scale),max(3,int(4*scale)))
+
+
+    def _draw_soldier_gear(self, screen, px, py, s, scale):
+        """v2.16.0 士兵外观：躯干（战术背心）+ 钢盔 + 步枪 + 枪口焰。
+        刻意做成"人形"轮廓，一眼就能和圆滚滚的感染者区分开。"""
+        import math as _m
+        try:
+            _base = tuple(int(v) for v in tuple(self.color)[:3])
+        except Exception:
+            _base = (86, 104, 92)
+        _dark = tuple(max(0, int(c * 0.55)) for c in _base)
+        _light = tuple(min(255, int(c * 1.35) + 22) for c in _base)
+        _ang = _m.radians(float(getattr(self, "facing_angle", 0.0) or 0.0))
+        _ux, _uy = _m.cos(_ang), _m.sin(_ang)
+
+        # 躯干：略窄于僵尸的圆，改成竖椭圆 + 战术背心横带
+        _bw = max(3, int(s * 1.28))
+        _bh = max(4, int(s * 1.62))
+        _body = pygame.Surface((_bw * 2, _bh * 2), pygame.SRCALPHA)
+        pygame.draw.ellipse(_body, _dark, (0, 0, _bw * 2, _bh * 2))
+        pygame.draw.ellipse(_body, _base, (int(_bw * 0.12), int(_bh * 0.10),
+                                           int(_bw * 1.76), int(_bh * 1.80)))
+        # 战术背心（三条横带）
+        for _i in range(3):
+            _yy = int(_bh * (0.75 + _i * 0.42))
+            pygame.draw.line(_body, _dark, (int(_bw * 0.25), _yy),
+                             (int(_bw * 1.75), _yy), max(1, int(2 * scale)))
+        screen.blit(_body, (px - _bw, py - _bh))
+
+        # 钢盔（覆在头顶，略朝面朝方向倾斜）
+        _hr = max(3, int(s * 0.66))
+        _hx = px + int(_ux * s * 0.10)
+        _hy = py - int(_bh * 0.82)
+        pygame.draw.circle(screen, _light, (_hx, _hy), _hr)
+        pygame.draw.circle(screen, (24, 26, 30), (_hx, _hy), _hr, max(1, int(1.4 * scale)))
+        # 盔沿
+        pygame.draw.line(screen, (24, 26, 30), (_hx - _hr, _hy + int(_hr * 0.35)),
+                         (_hx + _hr, _hy + int(_hr * 0.35)), max(1, int(1.2 * scale)))
+        # 军官：帽徽 + 金色肩章
+        if getattr(self, "is_officer", False):
+            pygame.draw.circle(screen, (255, 214, 96), (_hx, _hy), max(2, int(2.4 * scale)))
+            pygame.draw.line(screen, (255, 214, 96), (px - _bw, py - int(_bh * 0.3)),
+                             (px - int(_bw * 0.4), py - int(_bh * 0.3)), max(2, int(3 * scale)))
+            pygame.draw.line(screen, (255, 214, 96), (px + int(_bw * 0.4), py - int(_bh * 0.3)),
+                             (px + _bw, py - int(_bh * 0.3)), max(2, int(3 * scale)))
+        # 特种兵：青色目镜条
+        if getattr(self, "is_special", False):
+            pygame.draw.line(screen, (140, 240, 220), (_hx - int(_hr * 0.7), _hy + int(_hr * 0.05)),
+                             (_hx + int(_hr * 0.7), _hy + int(_hr * 0.05)), max(1, int(2 * scale)))
+
+        # 步枪：从躯干朝面朝方向伸出（重机枪更粗更长）
+        _heavy = bool(getattr(self, "is_heavy", False))
+        _gl = int((s + (10 if _heavy else 16)) * scale)
+        _gx = px + int(_ux * _gl)
+        _gy = py + int(_uy * _gl) - int(s * 0.1)
+        _w = max(2, int((5 if _heavy else 3) * scale))
+        pygame.draw.line(screen, (38, 40, 46), (px, py), (_gx, _gy), _w)
+        pygame.draw.line(screen, (128, 134, 146), (px, py), (_gx, _gy), max(1, int(1 * scale)))
+        if _heavy:
+            # 弹链箱
+            _bx = px - int(_ux * s * 0.6) - int(4 * scale)
+            _by = py - int(_uy * s * 0.6)
+            pygame.draw.rect(screen, (56, 50, 42),
+                             pygame.Rect(_bx, _by, max(4, int(7 * scale)), max(4, int(6 * scale))))
+        # 狙击手：瞄准时的红色细光点
+        if getattr(self, "is_sniper", False) and float(getattr(self, "aim_timer", 0.0) or 0.0) > 0:
+            _blink = int(200 + 55 * _m.sin(pygame.time.get_ticks() / 90.0))
+            pygame.draw.circle(screen, (_blink, 40, 40), (_gx, _gy), max(2, int(3 * scale)))
+        # 枪口焰：开火后 0.08s 内显示（由 mix_soldiers 写入 _muzzle_flash）
+        _flash = float(getattr(self, "_muzzle_flash", 0.0) or 0.0)
+        if _flash > 0:
+            _fs = max(3, int((8 if _heavy else 6) * scale))
+            _fl = pygame.Surface((_fs * 2, _fs * 2), pygame.SRCALPHA)
+            pygame.draw.circle(_fl, (255, 226, 140, 210), (_fs, _fs), _fs)
+            pygame.draw.circle(_fl, (255, 150, 60, 150), (_fs, _fs), max(2, _fs // 2))
+            screen.blit(_fl, (_gx - _fs, _gy - _fs))
 
     def _draw_wang_weapon(self, screen, px, py, s, scale, player_x=None, player_y=None):
         """王某手持武器渲染：血量>50% 枪械形态；<=50% 死神镰刀形态（均朝玩家方向）"""

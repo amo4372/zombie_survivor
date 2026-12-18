@@ -812,6 +812,8 @@ class PlayingMixin:
         self.frost_zones = _zs
 
     def _update_playing(self, dt):
+        # v2.16.0：本局计时（供士兵投放概率、战场事件、台词节奏使用）
+        self.play_time = float(getattr(self, "play_time", 0.0)) + float(dt)
         # v2.15.1：剧情字幕非阻塞推进，世界照常运行
         try:
             if self.dialogue is not None and getattr(self.dialogue, "active", False):
@@ -845,6 +847,16 @@ class PlayingMixin:
             self.update_block(dt)
         except Exception:
             pass
+        # v2.16.0：战场短事件（敌军巡逻队/炮兵压制/补给空投/浓雾…）
+        try:
+            self._update_world_events(dt)
+        except Exception as _we:
+            logger.log_exception(_we)
+        # v2.16.0：Boss 新技能危险物（环形冲击/地刺/追踪弹）
+        try:
+            self._update_boss_hazards(dt)
+        except Exception as _bh:
+            logger.log_exception(_bh)
         # v2.2.3 争分夺秒加时反馈计时（HUD "+N 秒"淡出）
         if getattr(self, 'race_gain_timer', 0) > 0:
             self.race_gain_timer = max(0.0, self.race_gain_timer - dt)
@@ -2006,6 +2018,14 @@ class PlayingMixin:
                                 break
                     except Exception:
                         pass
+            # v2.16.0：有一定概率把这一只普通感染者"换成"铁砧公约正规军
+            if spawn_type not in boss_types:
+                try:
+                    _st = self._maybe_soldier_type()
+                    if _st is not None:
+                        spawn_type = _st
+                except Exception:
+                    pass
             angle = random.uniform(0, math.pi * 2)
             dist = random.randint(400, 700)
             # v2.5.3 多人刷怪：随机一个活跃玩家为中心（每个玩家周围都会刷新，不再只围最近者）
@@ -2014,6 +2034,12 @@ class PlayingMixin:
             spawn_y = _sc.y + math.sin(angle) * dist
             spawn_x, spawn_y = self.world.clamp_position(spawn_x, spawn_y, 20)
             enemy = Enemy(spawn_x, spawn_y, spawn_type, 1, self.config.difficulty)
+            # v2.16.0：血月/其它战场事件期间生成的新敌人同样吃增益
+            try:
+                if getattr(self, "_ev_buffed", False) or float(getattr(self, "ev_enemy_speed_mult", 1.0)) != 1.0:
+                    self._world_event_apply_enemy(enemy)
+            except Exception:
+                pass
             # v2.2.4：决策树 AI（无训练硬编程）挂载；未挂载/异常 → 回退原规则 AI
             if getattr(self, "ai_controller", None) is not None:
                 enemy.ai_rl = self.ai_controller
@@ -2133,6 +2159,36 @@ class PlayingMixin:
                 trigger_hook(HOOK_ENEMY_UPDATE, enemy, dt)
             except Exception:
                 pass
+            # v2.16.0 铁砧公约正规军：走位/点射由士兵 AI 接管，不走僵尸贴脸逻辑
+            if getattr(enemy, "is_soldier", False):
+                _buff_ok = True
+                try:
+                    if getattr(enemy, "buff_manager", None) is not None:
+                        enemy.buff_manager.update(dt, enemy)
+                except Exception:
+                    pass
+                try:
+                    if getattr(enemy, "status", None) is not None:
+                        enemy.status.update(dt)
+                except Exception:
+                    pass
+                try:
+                    self._update_soldier(enemy, dt, target_obj, target_x, target_y)
+                except Exception as _se:
+                    logger.log_exception(_se)
+                self._bulwark_block_enemy(enemy, dt)
+                for dmg, dtype in getattr(enemy, 'buff_damage_events', []):
+                    if dmg > 0:
+                        self.damage_numbers.append(DamageNumber(
+                            enemy.x + random.uniform(-15, 15), enemy.y - 20,
+                            dmg, damage_type=dtype))
+                enemy.buff_damage_events = []
+                if not getattr(enemy, "alive", True):
+                    try:
+                        self._on_enemy_death(enemy)
+                    except Exception:
+                        pass
+                continue
             result = enemy.update(dt, target_x, target_y, target_obj, self.world)
             # v2.14.0 磐石壁垒：敌人/僵尸撞上弧面会被挡住并持续磨损壁垒
             self._bulwark_block_enemy(enemy, dt)
@@ -2175,6 +2231,12 @@ class PlayingMixin:
                 continue
 
             # ========== Boss行为返回处理 ==========
+            # v2.16.0：Boss 新技能（环形冲击/地刺阵/追踪弹幕）统一入口
+            if isinstance(result, str) and result in (
+                    "boss_ring_shock", "boss_spike_field", "boss_seeker_barrage"):
+                if self.boss_skill_combo(enemy, result):
+                    result = None
+
             if result == "boss_aoe":
                 # 龙某 AOE地面震荡攻击
                 aoe_radius = 190
@@ -2275,9 +2337,12 @@ class PlayingMixin:
                     if dist_pl < enemy.size + p.size + 5:
                         p.take_damage(int(enemy.damage * 0.8), damage_type="melee", attack_x=enemy.x, attack_y=enemy.y)
 
-            elif isinstance(result, dict) and result.get("type") in ("rock", "fire", "acid", "bomb", "curse"):
+            elif isinstance(result, dict) and result.get("type") in ("rock", "fire", "acid", "bomb", "curse", "grenade"):
                 # v2.0.14.1：RL 投掷物技能 → 复用怪物投掷物生成链路
-                self._spawn_enemy_throwable(result)
+                # v2.16.0：Boss 享有 +2 名额，但仍受并发上限约束
+                if self._throw_budget_left(2 if getattr(enemy, "is_boss", False) else 0) > 0:
+                    self._spawn_enemy_throwable(
+                        result, 2 if getattr(enemy, "is_boss", False) else 0)
 
             elif result == "boss_summon":
                 # v2.0.14：RL 召唤技能
@@ -2761,7 +2826,7 @@ class PlayingMixin:
                     dx = r_result["target_x"] - r_result["x"]
                     dy = r_result["target_y"] - r_result["y"]
                     dist = math.hypot(dx, dy)
-                    if dist > 0:
+                    if dist > 0 and self._bullet_budget_left() > 0:
                         proj = Projectile(
                             r_result["x"], r_result["y"],
                             dx / dist * 8, dy / dist * 8,
@@ -2769,12 +2834,21 @@ class PlayingMixin:
                         )
                         self.enemy_projectiles.append(proj)
             
-            # 怪物投掷道具
-            if not enemy.grappled:
+            # 怪物投掷道具（v2.16.0：受"在飞投掷物"并发上限约束）
+            if not enemy.grappled and not getattr(enemy, "is_soldier", False):
                 dist_e_p = math.hypot(enemy.x - self.player.x, enemy.y - self.player.y)
                 throw_result = enemy.try_throw(dt, self.player.x, self.player.y, dist_e_p)
                 if throw_result:
-                    self._spawn_enemy_throwable(throw_result)
+                    _extra = 2 if getattr(enemy, "is_boss", False) else 0
+                    if self._throw_budget_left(_extra) > 0:
+                        self._spawn_enemy_throwable(throw_result)
+                    else:
+                        # 名额满：让投掷者歇 1.2~2.4 秒再试，而不是持续空挥
+                        try:
+                            enemy.throw_cd = max(float(getattr(enemy, "throw_cd", 0.0)),
+                                                 random.uniform(1.2, 2.4))
+                        except Exception:
+                            pass
 
         # 更新钩爪碰撞检测
         # v2.7.1：改为逐玩家执行（旧版只跑 self.player → P2 及后续玩家

@@ -370,6 +370,7 @@ class CombatMixin:
             "target_x": target_x, "target_y": target_y,
         })
         self.assets.play_sound("grenade_throw")
+        return True
 
     def _throw_grenade_aimed(self, angle, distance_ratio):
         """瞄准投掷：根据角度和距离比例投掷到指定位置"""
@@ -745,7 +746,61 @@ class CombatMixin:
             if self.melee_combo_timer <= 0:
                 self.melee_combo_count = 0
 
-    def _spawn_enemy_throwable(self, throw_data):
+    # ==================== v2.16.0：敌方投掷物并发上限 ====================
+    # 场景：一片区域里十几个吐酸/爆破僵尸同时抬手，屏幕上会同时飞出十几瓶
+    # 酸液 + 炸弹，玩家除了跑没有别的选择，而且帧率也扛不住。现在给"同时在飞
+    # 的投掷物"设一个按难度递增的硬上限，超限的投掷者只是延后几秒再扔。
+    THROW_CAP_BY_DIFFICULTY = {"简单": 3, "普通": 5, "困难": 8, "地狱": 11}
+
+    def _bullet_cap_for(self, extra=0):
+        """敌方子弹并发上限（士兵/远程僵尸共用，防止弹幕糊满屏幕）"""
+        try:
+            _d = int(getattr(self.config, "difficulty", 1) or 1)
+        except Exception:
+            _d = 1
+        _name = {0: "简单", 1: "普通", 2: "困难", 3: "地狱"}.get(_d, "普通")
+        _cap = {"简单": 40, "普通": 60, "困难": 85, "地狱": 110}.get(_name, 60)
+        try:
+            _cap += max(0, len(self._all_players()) - 1) * 20
+        except Exception:
+            pass
+        return _cap + int(extra)
+
+    def _bullet_budget_left(self, extra=0):
+        try:
+            _n = len(getattr(self, "enemy_projectiles", None) or [])
+        except Exception:
+            _n = 0
+        return max(0, self._bullet_cap_for(extra) - _n)
+
+    def _throw_cap_for(self, extra=0):
+        """当前允许的在飞投掷物数量（随难度、玩家数、Boss 在场微调）"""
+        try:
+            _d = int(getattr(self.config, "difficulty", 1) or 1)
+        except Exception:
+            _d = 1
+        _name = {0: "简单", 1: "普通", 2: "困难", 3: "地狱"}.get(_d, "普通")
+        _cap = int(self.THROW_CAP_BY_DIFFICULTY.get(_name, 5))
+        try:
+            _cap += max(0, len(self._all_players()) - 1) * 2
+        except Exception:
+            pass
+        return _cap + int(extra)
+
+    def _throw_budget_left(self, extra=0):
+        try:
+            _n = len(getattr(self, "enemy_throwables", None) or [])
+        except Exception:
+            _n = 0
+        return max(0, self._throw_cap_for(extra) - _n)
+
+    def _spawn_enemy_throwable(self, throw_data, cap_extra=0):
+        # v2.16.0：容器懒初始化（此前只有结算/更新环节才建，士兵工兵第一个手雷会崩）
+        if getattr(self, "enemy_throwables", None) is None:
+            self.enemy_throwables = []
+        # v2.16.0：并发上限在这里兜底，任何调用点超限都不会再堆投掷物
+        if self._throw_budget_left(int(cap_extra)) <= 0:
+            return False
         """生成怪物投掷物
         v2.5.2：不再实时追踪玩家，改为发射时预测玩家轨迹固定着落点直线飞出，
         准度随难度（EASY 低命中 → HELL 高命中）"""
@@ -763,7 +818,8 @@ class CombatMixin:
                 _tp = _target[1]
                 _dist = _target[0]
                 _t_flight = max(0.4, _dist / 250.0)
-                _acc = {0: 0.45, 1: 0.7, 2: 0.9, 3: 1.0}.get(getattr(self.config, 'difficulty', 1), 0.7)
+                from .mix_soldiers import diff_level as _dl
+                _acc = {0: 0.45, 1: 0.7, 2: 0.9, 3: 1.0}.get(_dl(getattr(self, "config", None)), 0.7)
                 _pv = self._player_velocity(_tp)
                 _px = _tp.x + _pv[0] * _t_flight * _acc
                 _py = _tp.y + _pv[1] * _t_flight * _acc

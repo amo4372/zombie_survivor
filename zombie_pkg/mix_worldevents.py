@@ -1,0 +1,340 @@
+# -*- coding: utf-8 -*-
+"""v2.16.0 战场短事件（WorldEventMixin）
+
+原来的"特殊事件"每张图只有一次、而且多半只是换个提示文字。这里做的是
+**短时战场事件**：十几秒到三十几秒，来去都快，但每一件都会当场改变打法。
+
+设计口径：
+* 同时只跑一个事件，结束进入 55~95 秒冷却（难度越高越密）。
+* 事件都有播报（指挥部/敌台）+ HUD 顶部横幅 + 倒计时。
+* 事件不复用剧情里的 special_event 字段，互不干扰。
+"""
+
+import math
+import random
+
+from config import EnemyType
+from .mix_soldiers import diff_level
+
+
+class WorldEventMixin:
+
+    # 事件表：key -> (显示名, 最短持续, 最长持续, 最小开局秒数, 权重)
+    WORLD_EVENTS = {
+        "patrol":     ("敌军巡逻队", 26.0, 34.0, 65.0, 14),
+        "barrage":    ("敌炮兵压制", 14.0, 20.0, 95.0, 11),
+        "supply":     ("补给空投", 18.0, 22.0, 60.0, 10),
+        "horde":      ("尸潮涌动", 18.0, 26.0, 80.0, 13),
+        "blackout":   ("全城断电", 16.0, 20.0, 110.0, 8),
+        "fog":        ("浓雾", 20.0, 26.0, 70.0, 9),
+        "bloodmoon":  ("血月", 18.0, 22.0, 150.0, 7),
+        "jam":        ("通讯干扰", 10.0, 14.0, 120.0, 7),
+        "snipernest": ("狙击手伏击", 22.0, 28.0, 130.0, 8),
+        "sandstorm":  ("沙尘暴", 16.0, 22.0, 100.0, 6),
+    }
+
+    # ==================== 初始化 / 主循环 ====================
+    def _init_world_events(self):
+        self.world_event = None          # 当前事件 dict
+        self.world_event_cd = 55.0       # 距下一次事件的冷却
+        self.world_event_history = []
+        # 事件对全局的临时修正（结束时还原）
+        self.ev_vision_mult = 1.0
+        self.ev_enemy_speed_mult = 1.0
+        self.ev_enemy_damage_mult = 1.0
+        self.ev_spawn_mult = 1.0
+        self.ev_accuracy_mult = 1.0
+        self.ev_cd_freeze = 0.0
+
+    def _update_world_events(self, dt):
+        if not hasattr(self, "world_event"):
+            self._init_world_events()
+        if getattr(self, "_net_is_client", lambda: False)():
+            return
+
+        ev = self.world_event
+        if ev:
+            ev["t"] = float(ev.get("t", 0.0)) + float(dt)
+            try:
+                self._world_event_tick(ev, dt)
+            except Exception:
+                pass
+            if ev["t"] >= float(ev.get("dur", 1.0)):
+                try:
+                    self._world_event_end(ev)
+                except Exception:
+                    pass
+                self.world_event = None
+                self.world_event_history.append(ev.get("key"))
+                if len(self.world_event_history) > 12:
+                    del self.world_event_history[:len(self.world_event_history) - 12]
+                self.world_event_cd = random.uniform(55.0, 95.0)
+            return
+
+        self.world_event_cd -= float(dt)
+        if self.world_event_cd > 0:
+            return
+        try:
+            _t = float(getattr(self, "play_time", 0.0) or 0.0)
+        except Exception:
+            _t = 0.0
+        self._world_event_start(self._pick_world_event(_t))
+        if not self.world_event:
+            self.world_event_cd = 12.0
+
+    def _pick_world_event(self, game_time):
+        pool = []
+        for key, (name, _d0, _d1, min_t, w) in self.WORLD_EVENTS.items():
+            if game_time < min_t:
+                continue
+            if key in self.world_event_history[-2:]:
+                continue     # 最近两次出现过的不连着来
+            pool.append((key, float(w)))
+        if not pool:
+            return None
+        tot = sum(w for _, w in pool)
+        r = random.uniform(0, tot)
+        cum = 0.0
+        for key, w in pool:
+            cum += w
+            if r <= cum:
+                return key
+        return pool[-1][0]
+
+    # ==================== 事件实现 ====================
+    def _world_event_start(self, key):
+        if not key:
+            return
+        name, d0, d1, _min_t, _w = self.WORLD_EVENTS.get(key, ("未知事件", 10.0, 10.0, 0.0, 1))
+        ev = {"key": key, "name": name, "t": 0.0,
+              "dur": random.uniform(d0, d1), "data": {}}
+        self.world_event = ev
+        self._bark("指挥部", self._world_event_line(key), 3.6)
+        try:
+            self.floating_texts.append
+            from ui import FloatingText
+            self.floating_texts.append(FloatingText(
+                self.player.x, self.player.y - 96, f"【{name}】",
+                color=(255, 180, 90), lifetime=2.6))
+        except Exception:
+            pass
+        try:
+            self.assets.play_sound_random(["boss_appear", "curse_cast"])
+        except Exception:
+            pass
+        try:
+            self._world_event_begin(ev)
+        except Exception:
+            pass
+        try:
+            self.replay_event("world_event", name)
+        except Exception:
+            pass
+
+    def _world_event_line(self, key):
+        return {
+            "patrol": "铁砧公约的巡逻队进城了，他们见人就开枪。",
+            "barrage": "敌炮兵开始压制射击，别停在原地！",
+            "supply": "我方空投补给已投放，位置已标出。",
+            "horde": "大批感染者被血腥味引来，撑住。",
+            "blackout": "全城跳闸，照明全断，注意近身。",
+            "fog": "浓雾压下来了，视线会变差。",
+            "bloodmoon": "血月升起来了，它们比平时更凶。",
+            "jam": "通讯被干扰，装备冷却受影响。",
+            "snipernest": "对面架起了狙击位，别暴露在开阔地。",
+            "sandstorm": "沙尘暴来了，弹道会飘。",
+        }.get(key, "战场态势变化。")
+
+    def _world_event_begin(self, ev):
+        key = ev["key"]
+        if key == "patrol":
+            n = 3 + (1 if diff_level(getattr(self, "config", None)) >= 2 else 0)
+            self._spawn_soldier_squad(n, roles=["ENEMY_SOLDIER", "ENEMY_SOLDIER",
+                                                "ENEMY_SPECIAL", "ENEMY_HEAVY"][:n])
+        elif key == "snipernest":
+            self._spawn_soldier_squad(2, roles=["ENEMY_SNIPER", "ENEMY_SNIPER"], announce=False)
+            self._bark("敌台", "猎手就位，等他们露头。", 2.6)
+        elif key == "supply":
+            self._world_event_supply_drop(ev, 3)
+        elif key == "barrage":
+            ev["data"]["next"] = 0.6
+        elif key == "blackout":
+            self.ev_vision_mult = 0.62
+        elif key == "fog":
+            self.ev_vision_mult = 0.7
+        elif key == "sandstorm":
+            self.ev_vision_mult = 0.78
+            self.ev_accuracy_mult = 0.72
+        elif key == "bloodmoon":
+            self.ev_enemy_speed_mult *= 1.18
+            self.ev_enemy_damage_mult *= 1.20
+            for _e in list(getattr(self, "enemies", []) or []):
+                self._world_event_apply_enemy(_e)
+        elif key == "horde":
+            self.ev_spawn_mult = 2.4
+        elif key == "jam":
+            self.ev_cd_freeze = 6.0
+
+    def _world_event_tick(self, ev, dt):
+        key = ev["key"]
+        if key == "barrage":
+            ev["data"]["next"] = float(ev["data"].get("next", 0.6)) - float(dt)
+            if ev["data"]["next"] <= 0:
+                ev["data"]["next"] = random.uniform(0.55, 1.15)
+                self._world_event_barrage_shell()
+        elif key == "supply":
+            ev["data"]["next"] = float(ev["data"].get("next", 4.0)) - float(dt)
+            if ev["data"]["next"] <= 0 and int(ev["data"].get("drops", 0)) < 3:
+                ev["data"]["next"] = 4.0
+                self._world_event_supply_drop(ev, 1)
+        elif key == "horde":
+            ev["data"]["next"] = float(ev["data"].get("next", 1.2)) - float(dt)
+            if ev["data"]["next"] <= 0:
+                ev["data"]["next"] = random.uniform(1.0, 1.8)
+                try:
+                    self._world_event_spawn_zombies(3)
+                except Exception:
+                    pass
+        elif key == "jam":
+            self.ev_cd_freeze = max(0.0, float(getattr(self, "ev_cd_freeze", 0.0)) - float(dt))
+
+    def _world_event_end(self, ev):
+        key = ev["key"]
+        if key in ("blackout", "fog", "sandstorm"):
+            self.ev_vision_mult = 1.0
+            self.ev_accuracy_mult = 1.0
+        elif key == "bloodmoon":
+            self.ev_enemy_speed_mult = 1.0
+            self.ev_enemy_damage_mult = 1.0
+            for _e in list(getattr(self, "enemies", []) or []):
+                self._world_event_restore_enemy(_e)
+        elif key == "horde":
+            self.ev_spawn_mult = 1.0
+        elif key == "jam":
+            self.ev_cd_freeze = 0.0
+        self._bark("指挥部", self._world_event_end_line(key), 2.6)
+
+    def _world_event_end_line(self, key):
+        return {
+            "patrol": "巡逻队清掉了，继续推进。",
+            "barrage": "炮击停了，赶紧换位置。",
+            "supply": "空投窗口关闭。",
+            "horde": "尸潮退了。",
+            "blackout": "供电恢复。",
+            "fog": "雾散了。",
+            "bloodmoon": "血月落下去了。",
+            "jam": "通讯恢复。",
+            "snipernest": "狙击位安静了。",
+            "sandstorm": "沙尘过了。",
+        }.get(key, "战况恢复。")
+
+    # ---- 炮击 ----
+    def _world_event_barrage_shell(self):
+        ang = random.uniform(0, math.pi * 2)
+        dist = random.uniform(60, 460)
+        px = float(getattr(self.player, "x", 0.0)) + math.cos(ang) * dist
+        py = float(getattr(self.player, "y", 0.0)) + math.sin(ang) * dist
+        dmg = 22 + 7 * diff_level(getattr(self, "config", None))
+        try:
+            self.artillery_shells.append({
+                "x": px, "y": py, "sx": px - 420, "sy": py - 260,
+                "t": 0.0, "delay": 1.15, "heavy": False,
+                "radius": 120.0, "damage": dmg,
+            })
+        except Exception:
+            pass
+        try:
+            self.camera.shake(4, 0.25)
+        except Exception:
+            pass
+
+    # ---- 补给空投 ----
+    def _world_event_supply_drop(self, ev, n=1):
+        """在玩家周围落下补给箱（复用世界道具系统，拾取逻辑不变）"""
+        from world import SpecialItem
+        from config import ItemType
+        _rich = [ItemType.GOLDEN_CHEST, ItemType.TREASURE_CHEST, ItemType.WEAPON_BOX,
+                 ItemType.ARMOR_4, ItemType.ARMOR_5, ItemType.ARMOR_UPGRADE,
+                 ItemType.HEALTH_PACK, ItemType.AMMO_BOX, ItemType.SKILL_SLOT, ItemType.RUNE]
+        for _ in range(int(n)):
+            ang = random.uniform(0, math.pi * 2)
+            dist = random.uniform(150, 300)
+            x = float(getattr(self.player, "x", 0.0)) + math.cos(ang) * dist
+            y = float(getattr(self.player, "y", 0.0)) + math.sin(ang) * dist
+            try:
+                x, y = self.world.clamp_position(x, y, 18)
+            except Exception:
+                pass
+            try:
+                pick = random.choices(_rich, weights=[4, 8, 12, 10, 10, 6, 16, 16, 10, 6])[0]
+                self.world.items.append(SpecialItem(x, y, pick))
+            except Exception:
+                continue
+            try:
+                from ui import FloatingText
+                self.floating_texts.append(FloatingText(
+                    x, y - 34, "补给空投", color=(140, 220, 255), lifetime=2.6))
+            except Exception:
+                pass
+            try:
+                self.particles.spawn_explosion(x, y, (140, 200, 255), 14)
+            except Exception:
+                pass
+        ev["data"]["drops"] = int(ev["data"].get("drops", 0)) + int(n)
+
+    # ---- 普通僵尸小爆发 ----
+    def _world_event_spawn_zombies(self, n=3):
+        from entities_pkg.enemy import Enemy
+        pool = [EnemyType.ZOMBIE_NORMAL, EnemyType.ZOMBIE_FAST, EnemyType.ZOMBIE_CRAWLER,
+                EnemyType.ZOMBIE_SPITTER, EnemyType.ZOMBIE_BERSERKER]
+        for _ in range(int(n)):
+            ang = random.uniform(0, math.pi * 2)
+            dist = random.uniform(380, 620)
+            sc = None
+            try:
+                sc = self._random_spawn_center()
+            except Exception:
+                sc = getattr(self, "player", None)
+            if sc is None:
+                continue
+            x = float(sc.x) + math.cos(ang) * dist
+            y = float(sc.y) + math.sin(ang) * dist
+            try:
+                x, y = self.world.clamp_position(x, y, 20)
+            except Exception:
+                pass
+            try:
+                e = Enemy(x, y, random.choice(pool), 1, self.config.difficulty)
+                if getattr(self, "ai_controller", None) is not None:
+                    e.ai_rl = self.ai_controller
+                self.enemies.append(e)
+            except Exception:
+                continue
+
+
+    # ---- 血月：对敌人做临时增益（可安全还原） ----
+    def _world_event_apply_enemy(self, enemy):
+        if not enemy or not getattr(enemy, "alive", True):
+            return
+        if getattr(enemy, "_ev_buffed", False):
+            return
+        enemy._ev_buffed = True
+        enemy._ev_orig_speed = float(getattr(enemy, "speed", 2.0) or 2.0)
+        enemy._ev_orig_damage = float(getattr(enemy, "damage", 10) or 10)
+        enemy.speed = enemy._ev_orig_speed * 1.18
+        enemy.damage = enemy._ev_orig_damage * 1.20
+
+    def _world_event_restore_enemy(self, enemy):
+        if not enemy or not getattr(enemy, "_ev_buffed", False):
+            return
+        enemy.speed = float(getattr(enemy, "_ev_orig_speed", getattr(enemy, "speed", 2.0)))
+        enemy.damage = float(getattr(enemy, "_ev_orig_damage", getattr(enemy, "damage", 10)))
+        enemy._ev_buffed = False
+
+    # ---- 供 HUD / 其它系统读取 ----
+    def world_event_banner(self):
+        ev = getattr(self, "world_event", None)
+        if not ev:
+            return None
+        left = max(0.0, float(ev.get("dur", 0.0)) - float(ev.get("t", 0.0)))
+        return {"name": ev.get("name", ""), "left": left}
