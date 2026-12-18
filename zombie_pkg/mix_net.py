@@ -829,6 +829,10 @@ class NetMixin:
                 pl.team_id = 0
             self._net_apply_loadout(pl, p.get("weapon"), p.get("character"),
                                     p.get("weapon_level"), p.get("char_level"))
+            try:
+                pl.net_pid = int(pid)   # v2.15.4：主机侧远端玩家要能找回他的输入包
+            except Exception:
+                pass
             self.net_player_map[pid] = pl
         self.human_player_count = len(self.net_player_map)
         # 僵尸规模按玩家数放大（每个队附近都会刷，见 _net_host_frame）
@@ -1010,7 +1014,10 @@ class NetMixin:
                 else:
                     ok = bool(self._execute_skill(skill_type))
             if ok:
-                if skill_type not in (SkillType.RIOT_GEAR, SkillType.SCAN):
+                # v2.15.4：持续型技能（战术扫描/无畏冲锋）不在这里写 CD，
+                # 效果结束时由 _end_channel 写，否则远端会立刻进冷却。
+                if skill_type not in (SkillType.RIOT_GEAR,) and \
+                        skill_type not in getattr(self, "SUSTAINED_SKILLS", ()):
                     pl.active_skills[skill_type] = cd
                 # 让队友屏幕上也看得到这次施法（否则"技能同步"永远只在主机可见）
                 self.net_fx.append({
@@ -1053,7 +1060,208 @@ class NetMixin:
     # ==================================================================
     # 快照
     # ==================================================================
+    # ==================================================================
+    # v2.15.4：技能实体 / 毒圈 / 敌方弹幕 / 空袭 的同步段
+    # ==================================================================
+    def _net_is_client(self):
+        """当前是不是"房客"端：房客只渲染主机世界，不再本地模拟技能实体。"""
+        return getattr(self, "net_role", None) == "client"
+
+    def _net_build_world(self):
+        """把主机上"看得见但旧快照没传"的世界对象压成一段。
+
+        旧快照只有 players / enemies / bullets / fx。于是房客完全看不到：
+        毒圈、超重型机炮、战地生命舱、磐石壁垒、游隼蜂群、机动支援的援军、
+        猎隼巡航弹、敌人打出来的弹幕、空袭导弹与远方炮弹。用户反馈的
+        "房客端很多都不同步"，根因就是这些对象根本没有过网，而不是预测误差。
+        """
+        _w = {}
+        # ---- PvP 毒圈 ----
+        try:
+            z = getattr(self, "pvp_zone", None)
+            if isinstance(z, dict):
+                _w["zone"] = {"cx": round(float(z.get("cx", 0.0)), 1),
+                              "cy": round(float(z.get("cy", 0.0)), 1),
+                              "r": round(float(z.get("r", 0.0)), 1),
+                              "dps": round(float(z.get("dps", 0.0)), 2),
+                              "ph": int(z.get("phase", 0) or 0),
+                              "warn": bool(z.get("warned", False))}
+        except Exception:
+            pass
+        # ---- 超重型机炮 ----
+        try:
+            _tur = []
+            for t in list(getattr(self, "turrets", []) or [])[:14]:
+                _tur.append({"x": round(float(t.get("x", 0.0)), 1),
+                             "y": round(float(t.get("y", 0.0)), 1),
+                             "timer": round(float(t.get("timer", 0.0)), 2),
+                             "max_timer": round(float(t.get("max_timer", 20.0) or 20.0), 2),
+                             "level": int(t.get("level", 1) or 1),
+                             "aim": round(float(t.get("aim", -1.5708)), 3),
+                             "multi": int(t.get("multi", 1) or 1)})
+            if _tur:
+                _w["tur"] = _tur
+        except Exception:
+            pass
+        # ---- 战地生命舱 ----
+        try:
+            _pod = []
+            for p in list(getattr(self, "medic_pods", []) or [])[:8]:
+                _pod.append({"x": round(float(p.get("x", 0.0)), 1),
+                             "y": round(float(p.get("y", 0.0)), 1),
+                             "timer": round(float(p.get("timer", 0.0)), 2),
+                             "timer_max": round(float(p.get("timer_max", 12.0) or 12.0), 2),
+                             "radius": int(p.get("radius", 100) or 100),
+                             "level": int(p.get("level", 1) or 1)})
+            if _pod:
+                _w["pod"] = _pod
+        except Exception:
+            pass
+        # ---- 磐石壁垒 ----
+        try:
+            _bar = []
+            for b in list(getattr(self, "arc_barriers", []) or [])[:8]:
+                _bar.append({"x": round(float(b.get("x", 0.0)), 1),
+                             "y": round(float(b.get("y", 0.0)), 1),
+                             "angle": round(float(b.get("angle", 0.0)), 3),
+                             "radius": round(float(b.get("radius", 110.0)), 1),
+                             "half": round(float(b.get("half", 1.0)), 3),
+                             "hp": round(float(b.get("hp", 0.0)), 1),
+                             "max_hp": round(float(b.get("max_hp", 1.0) or 1.0), 1),
+                             "level": int(b.get("level", 1) or 1)})
+            if _bar:
+                _w["bar"] = _bar
+        except Exception:
+            pass
+        # ---- 游隼蜂群 ----
+        try:
+            _drn = []
+            for d in list(getattr(self, "drone_swarm", []) or [])[:24]:
+                if not d.get("alive", True):
+                    continue
+                _drn.append({"x": round(float(d.get("x", 0.0)), 1),
+                             "y": round(float(d.get("y", 0.0)), 1),
+                             "angle": round(float(d.get("angle", 0.0)), 3),
+                             "hp": round(float(d.get("hp", 1.0)), 1),
+                             "max_hp": round(float(d.get("max_hp", 1.0) or 1.0), 1)})
+            if _drn:
+                _w["drn"] = _drn
+        except Exception:
+            pass
+        # ---- 机动支援：援军 + 到场特效 ----
+        try:
+            _sup = []
+            for u in list(getattr(self, "support_units", []) or [])[:24]:
+                if not u.get("alive", True):
+                    continue
+                _sup.append({"kind": str(u.get("kind", "rifle")),
+                             "name": str(u.get("name", "援军")),
+                             "x": round(float(u.get("x", 0.0)), 1),
+                             "y": round(float(u.get("y", 0.0)), 1),
+                             "angle": round(float(u.get("angle", 0.0)), 3),
+                             "hp": round(float(u.get("hp", 1.0)), 1),
+                             "max_hp": round(float(u.get("max_hp", 1.0) or 1.0), 1),
+                             "size": float(u.get("size", 16) or 16),
+                             "role": str(u.get("role", "infantry")),
+                             "combat": bool(u.get("combat", True)),
+                             "color": tuple(u.get("color", (150, 200, 150)))})
+            if _sup:
+                _w["sup"] = _sup
+            _fx = []
+            for f in list(getattr(self, "support_fx", []) or [])[:6]:
+                _fx.append({"kind": str(f.get("kind", "heli")),
+                            "x": round(float(f.get("x", 0.0)), 1),
+                            "y": round(float(f.get("y", 0.0)), 1),
+                            "t": round(float(f.get("t", 0.0)), 2),
+                            "dur": round(float(f.get("dur", 3.0) or 3.0), 2)})
+            if _fx:
+                _w["supfx"] = _fx
+        except Exception:
+            pass
+        # ---- 猎隼巡航弹（含雷达接触）----
+        try:
+            gr = getattr(self, "guided_rocket", None)
+            if isinstance(gr, dict):
+                _own = gr.get("owner")
+                _pid = None
+                for _k, _v in (self.net_player_map or {}).items():
+                    if _v is _own:
+                        _pid = int(_k)
+                        break
+                _w["gr"] = {"x": round(float(gr.get("x", 0.0)), 1),
+                            "y": round(float(gr.get("y", 0.0)), 1),
+                            "angle": round(float(gr.get("angle", 0.0)), 3),
+                            "hp": round(float(gr.get("hp", 0.0)), 1),
+                            "max_hp": round(float(gr.get("max_hp", 1.0) or 1.0), 1),
+                            "timer": round(float(gr.get("timer", 0.0)), 2),
+                            "timer_max": round(float(gr.get("timer_max", 12.0) or 12.0), 2),
+                            "own": _pid,
+                            "contacts": [{"x": round(float(c.get("x", 0.0)), 1),
+                                          "y": round(float(c.get("y", 0.0)), 1),
+                                          "dist": round(float(c.get("dist", 0.0)), 1),
+                                          "player": bool(c.get("player", False)),
+                                          "label": str(c.get("label", ""))}
+                                         for c in (gr.get("contacts") or [])[:8]]}
+        except Exception:
+            pass
+        # ---- 敌方弹幕（僵尸/敌人投射物，房客要能躲）----
+        try:
+            _ep = []
+            for b in list(getattr(self, "enemy_projectiles", []) or [])[:180]:
+                try:
+                    _ep.append([round(float(b.x), 1), round(float(b.y), 1),
+                                round(float(b.vx), 1), round(float(b.vy), 1)])
+                except Exception:
+                    continue
+            if _ep:
+                _w["ep"] = _ep
+        except Exception:
+            pass
+        # ---- 空袭/制导导弹（含来袭横幅）----
+        try:
+            _mi = []
+            for m in list(getattr(self, "missiles", []) or [])[:12]:
+                _mi.append({"x": round(float(m.get("x", 0.0)), 1),
+                            "y": round(float(m.get("y", 0.0)), 1),
+                            "tx": round(float(m.get("tx", 0.0)), 1),
+                            "ty": round(float(m.get("ty", 0.0)), 1),
+                            "lock_x": round(float(m.get("lock_x", m.get("tx", 0.0))), 1),
+                            "lock_y": round(float(m.get("lock_y", m.get("ty", 0.0))), 1),
+                            "delay": round(float(m.get("delay", 0.0)), 2),
+                            "impact_r": round(float(m.get("impact_r", 200.0)), 1),
+                            "acquire_r": round(float(m.get("acquire_r", 0.0)), 1),
+                            "lock_player": bool(m.get("lock_player", False)),
+                            "is_nuke": bool(m.get("is_nuke", False))})
+            if _mi:
+                _w["mis"] = _mi
+            _bc = getattr(self, "missile_broadcast", None)
+            if isinstance(_bc, dict):
+                _w["bc"] = {"text": str(_bc.get("text", "")),
+                            "timer": round(float(_bc.get("timer", 0.0)), 1),
+                            "nuke": bool(_bc.get("nuke", False))}
+        except Exception:
+            pass
+        # ---- 远火支援的飞行炮弹 ----
+        try:
+            _sh = []
+            for a in list(getattr(self, "artillery_shells", []) or [])[:40]:
+                _sh.append({"x": round(float(a.get("x", 0.0)), 1),
+                            "y": round(float(a.get("y", 0.0)), 1),
+                            "sx": round(float(a.get("sx", 0.0)), 1),
+                            "sy": round(float(a.get("sy", 0.0)), 1),
+                            "t": round(float(a.get("t", 0.0)), 2),
+                            "heavy": bool(a.get("heavy", False))})
+            if _sh:
+                _w["sh"] = _sh
+        except Exception:
+            pass
+        return _w
+
     def net_build_snapshot(self):
+        try:
+            _world = self._net_build_world()
+        except Exception:
+            _world = {}
         _players = []
         for pid, pl in self.net_player_map.items():
             if pl is None:
@@ -1116,6 +1324,8 @@ class NetMixin:
             "players": _players,
             "enemies": _enemies,
             "bullets": _bullets,
+            # v2.15.4：技能实体 / 毒圈 / 敌方弹幕 / 空袭
+            "world": _world,
             "fx": [dict(f) for f in (self.net_fx or [])
                    if time.time() - float(f.get("t", 0)) <= 2.5],
             "meta": {
@@ -1409,6 +1619,142 @@ class NetMixin:
                 self.projectiles.append(_NetProj(b[0], b[1], b[2], b[3]))
             except Exception:
                 continue
+        # v2.15.4：技能实体 / 毒圈 / 敌方弹幕 / 空袭
+        try:
+            self._net_apply_world(snap.get("world") or {})
+        except Exception:
+            pass
+
+    # ==================================================================
+    # v2.15.4：房客端应用主机世界段
+    # ==================================================================
+    def _net_apply_world(self, w):
+        """把主机的技能实体/毒圈/弹幕摆到房客画面上（只显示，不本地模拟）。"""
+        if not isinstance(w, dict):
+            w = {}
+        # ---- 毒圈（主机权威）----
+        try:
+            _z = w.get("zone")
+            if isinstance(_z, dict):
+                _pz = getattr(self, "pvp_zone", None)
+                if not isinstance(_pz, dict):
+                    _pz = {}
+                _pz.update({"cx": float(_z.get("cx", 0.0)),
+                            "cy": float(_z.get("cy", 0.0)),
+                            "r": float(_z.get("r", 0.0)),
+                            "r_start": float(_z.get("r", 0.0)),
+                            "dps": float(_z.get("dps", 0.0)),
+                            "phase": int(_z.get("ph", 0) or 0),
+                            "warned": bool(_z.get("warn", False)),
+                            "timer": 0.0,
+                            "speed_mult": 0.0,      # 房客端自己不再收缩
+                            "net_mirror": True})
+                self.pvp_zone = _pz
+            else:
+                self.pvp_zone = None
+        except Exception:
+            pass
+        # ---- 超重型机炮 ----
+        try:
+            self.turrets = [dict(t) for t in (w.get("tur") or []) if isinstance(t, dict)]
+        except Exception:
+            pass
+        # ---- 战地生命舱 ----
+        try:
+            self.medic_pods = [dict(x) for x in (w.get("pod") or []) if isinstance(x, dict)]
+        except Exception:
+            pass
+        # ---- 磐石壁垒 ----
+        try:
+            _bars = []
+            for b in (w.get("bar") or []):
+                if isinstance(b, dict):
+                    _nb = dict(b)
+                    _nb.setdefault("flash", 0.0)
+                    _nb.setdefault("hit_cd", {})
+                    _nb.setdefault("team", 0)
+                    _bars.append(_nb)
+            self.arc_barriers = _bars
+        except Exception:
+            pass
+        # ---- 游隼蜂群 ----
+        try:
+            _drn = []
+            for d in (w.get("drn") or []):
+                if isinstance(d, dict):
+                    _nd = dict(d)
+                    _nd.setdefault("alive", True)
+                    _nd.setdefault("delay", 0.0)
+                    _drn.append(_nd)
+            self.drone_swarm = _drn
+        except Exception:
+            pass
+        # ---- 机动支援：援军 ----
+        try:
+            _sup = []
+            for u in (w.get("sup") or []):
+                if not isinstance(u, dict):
+                    continue
+                _nu = dict(u)
+                _nu.setdefault("alive", True)
+                _nu.setdefault("downed", False)
+                _nu.setdefault("hurt_fx", 0.0)
+                _nu.setdefault("delivered", True)
+                _nu.setdefault("target", None)
+                _sup.append(_nu)
+            self.support_units = _sup
+            self.support_fx = [dict(f) for f in (w.get("supfx") or []) if isinstance(f, dict)]
+        except Exception:
+            pass
+        # ---- 猎隼巡航弹（含"自己那发"的导弹视角 HUD）----
+        try:
+            _gr = w.get("gr")
+            if isinstance(_gr, dict):
+                _mine = (int(_gr.get("own", -1)) == int(getattr(self, "net_you", -1)))
+                _gr = dict(_gr)
+                _gr.setdefault("alive", True)
+                _gr.setdefault("armed", 0.0)
+                _gr.setdefault("trail_t", 0.0)
+                self.guided_rocket = _gr
+                if _mine:
+                    self.missile_view = {"owner": getattr(self, "player", None), "id": id(self.player)}
+                elif not (isinstance(getattr(self, "missile_view", None), dict)
+                          and getattr(self.missile_view.get("owner"), "net_shared_view", False)):
+                    self.missile_view = None
+            else:
+                self.guided_rocket = None
+                self.missile_view = None
+        except Exception:
+            pass
+        # ---- 敌方弹幕（只画不算）----
+        try:
+            _ep = []
+            for b in (w.get("ep") or []):
+                try:
+                    _ep.append(_NetProj(b[0], b[1], b[2], b[3],
+                                        color=(255, 120, 110), size=4))
+                except Exception:
+                    continue
+            self.enemy_projectiles = _ep
+        except Exception:
+            pass
+        # ---- 空袭/制导导弹 + 来袭横幅 ----
+        try:
+            _mi = []
+            for m in (w.get("mis") or []):
+                if isinstance(m, dict):
+                    _nm = dict(m)
+                    _nm.setdefault("done", False)
+                    _mi.append(_nm)
+            self.missiles = _mi
+            self.missile_broadcast = dict(w.get("bc")) if isinstance(w.get("bc"), dict) else None
+        except Exception:
+            pass
+        # ---- 远火支援的飞行炮弹 ----
+        try:
+            self.artillery_shells = [dict(a) for a in (w.get("sh") or []) if isinstance(a, dict)]
+        except Exception:
+            pass
 
     # ==================================================================
     # v2.10.7：联机升级选卡（不冻结世界的 per-player 覆盖层）

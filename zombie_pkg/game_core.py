@@ -2123,6 +2123,9 @@ class GameCore:
             self.pvp_zone = None
 
     def _update_pvp_zone(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         """v2.5.7 PvP 毒圈更新：逐阶段收缩 + 圈外持续伤害 + 收缩预警"""
         z = getattr(self, 'pvp_zone', None)
         if not z:

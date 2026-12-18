@@ -94,6 +94,19 @@ from config import *
 from buff import BuffType
 from codex import codex_unlock_manager
 from weapons import Weapon
+def _cjk_font(size):
+    """v2.15.4：HUD 里的中文必须走游戏字体，SysFont("arial") 在安卓上会把
+    中文渲染成方框（"剩余航时""声呐探测"都中招）"""
+    try:
+        from ui_pkg.base import FontManager
+        return FontManager.get(max(9, int(size)))
+    except Exception:
+        try:
+            return pygame.font.SysFont("arial", max(9, int(size)))
+        except Exception:
+            return None
+
+
 
 class PlayMixin:
     def _draw_playing(self):
@@ -712,6 +725,57 @@ class PlayMixin:
             except Exception:
                 continue
 
+    def _draw_medic_pods(self, cam_x, cam_y, scale):
+        """v2.15.4 战地生命舱：世界层治疗圈 + 舱体 + 剩余时间。
+
+        这个技能上线后一直没有渲染入口（只存在于逻辑里），玩家放出舱体后
+        屏幕上什么都看不见，只能靠血条慢慢回 —— 这里补齐表现层。
+        """
+        _tick = pygame.time.get_ticks() / 1000.0
+        for pod in list(getattr(self.game, 'medic_pods', []) or []):
+            try:
+                _x = (float(pod.get('x', 0)) - cam_x) * scale
+                _y = (float(pod.get('y', 0)) - cam_y) * scale
+                _r = max(6.0, float(pod.get('radius', 100)) * scale)
+                if _x < -_r - 80 or _x > self.screen.get_width() + _r + 80:
+                    continue
+                if _y < -_r - 80 or _y > self.screen.get_height() + _r + 80:
+                    continue
+                _pulse = 0.5 + 0.5 * math.sin(_tick * 2.6)
+                # 治疗圈（淡绿填充 + 亮边）
+                try:
+                    from ui_pkg.skills_ui import _ring_fill, _ring_outline
+                    _ring_fill(self.screen, (90, 235, 150), int(_x), int(_y), int(_r),
+                               int(16 + 10 * _pulse))
+                    _ring_outline(self.screen, (120, 250, 175), int(_x), int(_y), int(_r),
+                                  max(1, int(2 * scale)))
+                except Exception:
+                    pygame.draw.circle(self.screen, (60, 150, 100), (int(_x), int(_y)),
+                                       int(_r), max(1, int(2 * scale)))
+                # 舱体：六边形底座 + 十字标识
+                _cr = max(7.0, 13.0 * scale)
+                _pts = [(_x + math.cos(math.pi / 3 * _i + _tick * 0.4) * _cr,
+                         _y + math.sin(math.pi / 3 * _i + _tick * 0.4) * _cr)
+                        for _i in range(6)]
+                pygame.draw.polygon(self.screen, (228, 240, 232), _pts)
+                pygame.draw.polygon(self.screen, (70, 110, 92), _pts, max(1, int(2 * scale)))
+                _cs = max(3, int(_cr * 0.42))
+                pygame.draw.rect(self.screen, (60, 190, 120),
+                                 (int(_x - _cs * 0.34), int(_y - _cs), max(2, int(_cs * 0.68)), _cs * 2))
+                pygame.draw.rect(self.screen, (60, 190, 120),
+                                 (int(_x - _cs), int(_y - _cs * 0.34), _cs * 2, max(2, int(_cs * 0.68))))
+                # 剩余时间条
+                _left = max(0.0, float(pod.get('timer', 0.0) or 0.0))
+                _bw = int(46 * scale)
+                _by = int(_y - _cr - 14 * scale)
+                pygame.draw.rect(self.screen, (24, 40, 34),
+                                 (int(_x - _bw / 2), _by, _bw, max(3, int(4 * scale))))
+                _ratio = max(0.0, min(1.0, _left / max(0.1, float(pod.get('timer_max', 12.0) or 12.0))))
+                pygame.draw.rect(self.screen, (110, 240, 170),
+                                 (int(_x - _bw / 2), _by, int(_bw * _ratio), max(3, int(4 * scale))))
+            except Exception:
+                continue
+
     def _draw_artillery_shells(self, cam_x, cam_y, scale):
         """v2.14.0 远火支援：只画飞行中的炮弹与尾迹，不画落点预警圈。"""
         for sh in list(getattr(self.game, 'artillery_shells', []) or []):
@@ -1234,6 +1298,7 @@ class PlayMixin:
         try:
             self._draw_arc_barriers(cam_x, cam_y, scale)
             self._draw_artillery_shells(cam_x, cam_y, scale)
+            self._draw_medic_pods(cam_x, cam_y, scale)
         except Exception:
             pass
 
@@ -1945,7 +2010,7 @@ class PlayMixin:
             pygame.draw.line(self.screen, (255, 200, 0), (int(tx), int(ty) - cs), (int(tx), int(ty) + cs), 2)
             # 距离指示
             dist_text = f"{int(dist)}m"
-            dt_surf = pygame.font.SysFont("arial", max(10, int(12 * scale))).render(dist_text, True, (255, 180, 0))
+            dt_surf = _cjk_font(max(10, int(12 * scale))).render(dist_text, True, (255, 180, 0))
             self.screen.blit(dt_surf, (int(tx) + 10, int(ty) - 20))
         except Exception:
             pass
@@ -3272,7 +3337,7 @@ class PlayMixin:
                             _col = (255, 90, 90) if _c.get("player") else (255, 190, 90)
                             pygame.draw.circle(self.screen, _col, (int(_wx), int(_wy)), max(3, int(6 * scale)), max(1, int(2 * scale)))
                             _txt = f"{int(_c['dist'])}m" + (f" {_c.get('label','')}" if _c.get("player") else "")
-                            _srf = pygame.font.SysFont("arial", max(11, int(13 * scale))).render(_txt, True, _col)
+                            _srf = _cjk_font(max(11, int(13 * scale))).render(_txt, True, _col)
                             self.screen.blit(_srf, (int(_wx) + 8, int(_wy) - 16))
                         else:
                             _dxv, _dyv = _wx - _cx, _wy - _cy
@@ -3293,17 +3358,32 @@ class PlayMixin:
         # ---- 导弹视角 HUD ----
         if isinstance(_gr, dict) and getattr(self.game, "missile_view", None):
             try:
-                _font = pygame.font.SysFont("arial", max(14, int(18 * scale)), bold=True)
+                _font = _cjk_font(max(14, int(18 * scale)))
                 _hp = max(0, int(_gr.get("hp", 0)))
                 _mhp = max(1, int(_gr.get("max_hp", 1)))
+                # 左上是武器/技能名，导弹 HUD 整体下移，避免叠字
+                _y0 = max(int(88 * scale), 88)
                 _srf = _font.render(f"猎隼巡航弹  HP {_hp}/{_mhp}", True, (255, 225, 130))
-                self.screen.blit(_srf, (24, 20))
-                _srf2 = pygame.font.SysFont("arial", max(12, int(14 * scale))).render(
+                self.screen.blit(_srf, (24, _y0))
+                _srf2 = _cjk_font(max(12, int(14 * scale))).render(
                     "移动键/摇杆操舵 · 射击键主动引爆", True, (235, 235, 235))
-                self.screen.blit(_srf2, (24, 24 + _srf.get_height()))
+                self.screen.blit(_srf2, (24, _y0 + 4 + _srf.get_height()))
+                # v2.15.4：显示剩余航时（旧版只看得到血量，不知道导弹还能飞多久）
+                _left = max(0.0, float(_gr.get("timer", 0.0) or 0.0))
+                _tcol = (255, 110, 90) if _left <= 3.0 else (255, 225, 130)
+                _srf3 = _cjk_font(max(12, int(14 * scale))).render(
+                    f"剩余航时 {_left:0.1f}s", True, _tcol)
+                self.screen.blit(_srf3, (24, _y0 + 8 + _srf.get_height() + _srf2.get_height()))
                 _bar_w = int(240 * scale)
-                pygame.draw.rect(self.screen, (40, 30, 20), (24, 26 + _srf.get_height() + _srf2.get_height(), _bar_w, max(5, int(7 * scale))))
-                pygame.draw.rect(self.screen, (255, 190, 80), (24, 26 + _srf.get_height() + _srf2.get_height(), int(_bar_w * _hp / _mhp), max(5, int(7 * scale))))
+                _bar_y = _y0 + 10 + _srf.get_height() + _srf2.get_height() + _srf3.get_height()
+                pygame.draw.rect(self.screen, (40, 30, 20), (24, _bar_y, _bar_w, max(5, int(7 * scale))))
+                pygame.draw.rect(self.screen, (255, 190, 80), (24, _bar_y, int(_bar_w * _hp / _mhp), max(5, int(7 * scale))))
+                # 航时进度条（与血量条并排，短条）
+                _tmax = max(1.0, float(_gr.get("timer_max", 0.0) or _gr.get("timer", 1.0) or 1.0))
+                _tw = int(_bar_w * 0.62)
+                _ty2 = _bar_y + max(5, int(7 * scale)) + max(3, int(4 * scale))
+                pygame.draw.rect(self.screen, (26, 30, 40), (24, _ty2, _tw, max(4, int(5 * scale))))
+                pygame.draw.rect(self.screen, _tcol, (24, _ty2, int(_tw * min(1.0, _left / _tmax)), max(4, int(5 * scale))))
             except Exception:
                 pass
 
@@ -3317,7 +3397,7 @@ class PlayMixin:
                 _py = int((_p.y - cam_y) * scale)
                 _rr = int((28 + 6 * math.sin(pygame.time.get_ticks() / 120.0)) * scale)
                 pygame.draw.circle(self.screen, (255, 90, 90), (_px, _py), max(10, _rr), max(1, int(2 * scale)))
-                _tag = pygame.font.SysFont("arial", max(10, int(12 * scale))).render(
+                _tag = _cjk_font(max(10, int(12 * scale))).render(
                     f"声呐探测 {getattr(_p,'sonar_warning_tag','')}", True, (255, 110, 110))
                 self.screen.blit(_tag, (_px - _tag.get_width() // 2, _py - 44))
             except Exception:

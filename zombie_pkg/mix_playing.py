@@ -1428,8 +1428,18 @@ class PlayingMixin:
                             move_x, move_y = 0.0, 0.0
                     except Exception:
                         pass
+                    _fx0, _fy0 = self.player.x, self.player.y
                     self.player.update(dt, move_x * _zone_mult, move_y * _zone_mult,
                                        mouse_angle, self.world, sprinting=sprinting)
+                    # v2.15.4：导弹视角期间把玩家钉在原地（地形水坑/传送带等
+                    # 会在 update 内给玩家带来几像素的缓慢位移，测试里表现为
+                    # "按移动键时玩家仍会挪动"）
+                    try:
+                        _mvv = getattr(self, "missile_view", None)
+                        if isinstance(_mvv, dict) and _mvv.get("owner") is self.player:
+                            self.player.x, self.player.y = _fx0, _fy0
+                    except Exception:
+                        pass
                 # 符文：再生效果
                 if hasattr(self, 'rune_manager'):
                     regen = self.rune_manager.get_bonus("regen")
@@ -1655,14 +1665,17 @@ class PlayingMixin:
                                   or getattr(self.aim_button, 'is_shooting', False))
 
         # v2.15.0：导弹视角下射击键改为「主动引爆」，不再触发射手武器
+        _mv_fire = False
         if getattr(self, "missile_view", None):
+            _mv_fire = bool(auto_shoot)   # v2.15.4：这次按下代表"引爆"
             auto_shoot = False
 
         # v2.10.5：客户端本地子弹活不过一帧（net_client_frame 每帧清空 projectiles），
         # 所以客户端「不本地开枪」，只把 shoot 交给主机，伤害与弹道由主机快照回传。
         if getattr(self, "net_role", None) == "client":
             try:
-                self.net_shoot = bool(auto_shoot)
+                # v2.15.4：导弹视角下的按键也要上行，否则房客永远引爆不了自己的导弹
+                self.net_shoot = bool(auto_shoot or _mv_fire)
             except Exception:
                 pass
             auto_shoot = False
@@ -2787,6 +2800,11 @@ class PlayingMixin:
 
         # 更新投射物
         for proj in self.projectiles[:]:
+            if not hasattr(proj, "update"):
+                # v2.15.4：房客端的玩家子弹是 _NetProj 镜像（只有 draw 没有 update），
+                # 旧版在这里 AttributeError 直接把整段 _update_playing 打断，
+                # 后面的镜头/输入处理全被跳过 —— 房客"人手飘、不跟随"的一半原因。
+                continue
             result = proj.update(dt)
             # v2.15.3：同屏 PvP 下敌方玩家的子弹同样在镜面盾面上反弹
             if getattr(proj, 'alive', True):
@@ -3334,6 +3352,8 @@ class PlayingMixin:
                         break
 
         for proj in self.enemy_projectiles[:]:
+            if self._net_is_client():
+                break   # v2.15.4：房客端的敌方弹幕是主机镜像，只画不算（避免双重伤害）
             proj.update(dt)
             # v2.15.3：镜面护盾是**实体盾面**——碰到就反弹（不等命中玩家本体）
             if getattr(proj, 'alive', True):

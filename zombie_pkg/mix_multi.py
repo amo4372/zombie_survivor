@@ -751,8 +751,8 @@ class MultiplayerMixin:
         if skill_type in p2.active_skills:
             self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "冷却中...", color=GRAY, lifetime=1.0))
             return
-        # v2.15.3：持续施法中禁止再次释放（战术扫描/无畏冲锋等）
-        if self._channel_blocked(p2):
+        # v2.15.4：持续施法中只锁当前技能本身
+        if self._channel_blocked(p2, skill_type):
             return
         # v2.5.7：P2 冷却同样走统一表（与 P1 一致）
         cd = get_skill_cooldown(skill_type, p2.cooldown_mult)
@@ -886,8 +886,8 @@ class MultiplayerMixin:
         if skill_type in p2.active_skills:
             self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "冷却中...", color=GRAY, lifetime=1.0))
             return False
-        # v2.15.3：持续施法中禁止再次释放
-        if self._channel_blocked(p2):
+        # v2.15.4：持续施法中只锁当前技能本身
+        if self._channel_blocked(p2, skill_type):
             return False
         cd = get_skill_cooldown(skill_type, p2.cooldown_mult)
         ok = False

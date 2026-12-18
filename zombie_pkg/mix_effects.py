@@ -366,6 +366,9 @@ class EffectsMixin:
         return [(d, t) for _, d, t in ranked[:max(1, int(count))]]
 
     def _update_turrets(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         if not hasattr(self, 'turrets'):
             self.turrets = []
 
@@ -782,6 +785,9 @@ class EffectsMixin:
             return None
 
     def _update_missiles(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         """制导导弹更新（v2.9.30）：延迟点火 → 索敌修正 → 命中爆炸"""
         if not hasattr(self, "missiles") or not self.missiles:
             return
@@ -1155,6 +1161,9 @@ class EffectsMixin:
                 self.black_holes.remove(bh)
 
     def _update_medic_pods(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         """v2.14.0 战地生命舱：百分比治疗、范围减伤、清创、满级保命。"""
         if not hasattr(self, 'medic_pods'):
             self.medic_pods = []

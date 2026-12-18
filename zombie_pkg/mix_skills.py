@@ -341,8 +341,8 @@ class SkillsMixin:
             return self._blocked_by_charge("使用技能", self.player)
         if not self.player.can_act():
             return False
-        # v2.15.3：持续施法中不允许再次释放（扫描/冲锋等）
-        if self._channel_blocked(self.player):
+        # v2.15.4：持续施法中只锁**这个技能本身**，其他技能照常可用
+        if self._channel_blocked(self.player, skill_type):
             return False
         # v2.7.0 无畏冲锋期间：无法使用任何技能（冲锋中只能转向）
         if getattr(self.player, 'fearless_charge_active', False):
@@ -408,8 +408,8 @@ class SkillsMixin:
             return False
         if not self.player.can_act():
             return False
-        # v2.15.3：持续施法中不允许再次释放（扫描/冲锋等）
-        if self._channel_blocked(self.player):
+        # v2.15.4：持续施法中只锁**这个技能本身**，其他技能照常可用
+        if self._channel_blocked(self.player, skill_type):
             return False
         # v2.7.0 无畏冲锋期间：无法使用任何技能（冲锋中只能转向）
         if getattr(self.player, 'fearless_charge_active', False):
@@ -777,10 +777,17 @@ class SkillsMixin:
         except Exception:
             return None
 
-    def _channel_blocked(self, player):
-        """施法中：禁止再次释放技能（返回 True 表示已拦住）"""
+    def _channel_blocked(self, player, skill_type=None):
+        """施法中：**只**禁止再次释放同一个技能（返回 True 表示已拦住）
+
+        v2.15.4：旧版只要有一个持续技能在跑（战术扫描 25s），玩家所有技能都被
+        一起锁死 —— 扫描期间连冲刺、手雷、医疗舱都放不出来，手感像"技能坏了"。
+        用户要求：持续施法只阻塞**当前这一个**技能的释放，其他技能照常可用。
+        """
         sk = self._channel_of(player)
         if sk is None:
+            return False
+        if skill_type is not None and sk != skill_type:
             return False
         try:
             self.floating_texts.append(FloatingText(
@@ -1615,6 +1622,7 @@ class SkillsMixin:
         pod = {
             "x": x, "y": y, "timer": duration, "heal_timer": 0.0,
             "radius": mp_radius, "level": lv,
+            "timer_max": duration,   # v2.15.4：世界层剩余时间条需要总时长
             "heal_pct": 0.03 + 0.01 * (lv - 1),   # 每秒 3%~7% 最大生命
             "dr": 0.0 if lv < 3 else min(0.30, 0.12 + 0.06 * lv),
             "purify": lv >= 2,
@@ -1690,7 +1698,8 @@ class SkillsMixin:
                 "damage": damage, "radius": radius,
                 "owner": pl, "team": int(getattr(pl, "team_id", 0) or 0),
                 "delay": 0.09 * _i, "life": 7.0,
-                "hp": 24.0 + 6.0 * lv, "max_hp": 24.0 + 6.0 * lv,
+                # v2.15.4：蜂群改为极低耐久（8/10/12…），一发子弹即可击落
+                "hp": 8.0 + 2.0 * (lv - 1), "max_hp": 8.0 + 2.0 * (lv - 1),
                 "target": None, "acquire_t": 0.0, "trail_t": 0.0,
                 "alive": True,
             })
@@ -1748,6 +1757,9 @@ class SkillsMixin:
         dr["alive"] = False
 
     def _update_drones(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         _swarm = getattr(self, "drone_swarm", None)
         if not isinstance(_swarm, list) or not _swarm:
             return
@@ -1810,7 +1822,8 @@ class SkillsMixin:
                             continue
                         if _po is None and _bl is getattr(self, "projectiles", None):
                             continue
-                        if math.hypot(float(_pr.x) - _dr["x"], float(_pr.y) - _dr["y"]) > 22.0:
+                        # v2.15.4：判定半径 22→34（无人机飞行快，旧半径几乎打不中）
+                        if math.hypot(float(_pr.x) - _dr["x"], float(_pr.y) - _dr["y"]) > 34.0:
                             continue
                         _dr["hp"] = float(_dr.get("hp", 1.0)) - float(getattr(_pr, "damage", 10.0) or 10.0)
                         _pr.alive = False
@@ -1846,7 +1859,9 @@ class SkillsMixin:
             return False
         lv = int(sk.current_level)
         _ang = math.radians(float(getattr(pl, "facing_angle", 0.0) or 0.0))
-        _hp = 120.0 + 35.0 * (lv - 1)
+        # v2.15.4：巡航弹改为**极低耐久**（20/26/32）——敌方一发步枪弹就能打爆，
+        # 之前 120~190 需要连打 4~6 发，等于"打不掉"。
+        _hp = 20.0 + 6.0 * (lv - 1)
         self.guided_rocket = {
             "x": float(pl.x) + math.cos(_ang) * 34.0,
             "y": float(pl.y) + math.sin(_ang) * 34.0,
@@ -1856,7 +1871,7 @@ class SkillsMixin:
             "radius": 180.0 + 25.0 * (lv - 1),
             "damage": 520.0 + 140.0 * (lv - 1),
             "radar": (1500.0 + 100.0 * (lv - 1)) * (1.35 if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None) else 1.0),
-            "timer": 11.0 + lv, "armed": 0.35, "trail_t": 0.0,
+            "timer": 11.0 + lv, "timer_max": 11.0 + lv, "armed": 0.35, "trail_t": 0.0,
             "contacts": [], "alive": True,
         }
         self.missile_view = {"owner": pl, "id": id(pl)}
@@ -1920,6 +1935,18 @@ class SkillsMixin:
     def _guided_input(self, gr):
         _mx, _my = 0.0, 0.0
         _owner = gr.get("owner")
+        # v2.15.4：房客操控自己的巡航弹时，方向来自他的输入包
+        # （旧版永远读主机的摇杆/键盘，房客怎么推都不转向）。
+        try:
+            _pid = getattr(_owner, "net_pid", None)
+            if _pid is not None and getattr(self, "net_server", None) is not None:
+                _inp = self.net_server.get_input(int(_pid)) or {}
+                _rmx = float(_inp.get("mx", 0.0) or 0.0)
+                _rmy = float(_inp.get("my", 0.0) or 0.0)
+                if math.hypot(_rmx, _rmy) > 0.01:
+                    return _rmx, _rmy
+        except Exception:
+            pass
         try:
             _js = None
             if _owner is not None and _owner is getattr(self, "player2", None) and getattr(self, "p2_controls", None):
@@ -1975,6 +2002,9 @@ class SkillsMixin:
         gr["contacts"] = _out[:12]
 
     def _update_guided_rocket(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         gr = getattr(self, "guided_rocket", None)
         if not isinstance(gr, dict):
             return
@@ -2004,7 +2034,8 @@ class SkillsMixin:
                 pass
         self._guided_radar(gr)
         # 被敌方枪械/子弹击落（僵尸投射物 + 敌方玩家子弹）
-        _hit_r = 18.0
+        # v2.15.4：判定半径 18→34（配合极低耐久，敌方更容易打爆来袭导弹）
+        _hit_r = 34.0
         _bullet_lists = [getattr(self, "enemy_projectiles", None),
                          getattr(self, "projectiles", None)]
         for _bl in _bullet_lists:
@@ -2056,6 +2087,15 @@ class SkillsMixin:
             except Exception:
                 pass
             if not _fire:
+                # v2.15.4：房客按射击键 → 主机这边替他引爆
+                try:
+                    _pid = getattr(gr.get("owner"), "net_pid", None)
+                    if _pid is not None and getattr(self, "net_server", None) is not None:
+                        _inp = self.net_server.get_input(int(_pid)) or {}
+                        _fire = bool(_inp.get("shoot"))
+                except Exception:
+                    _fire = False
+            if not _fire and getattr(gr.get("owner"), "net_pid", None) is None:
                 try:
                     _fire = bool(pygame.key.get_pressed()[pygame.K_SPACE]) and not bool(getattr(self, "_prev_space", False))
                 except Exception:
@@ -2121,25 +2161,25 @@ class SkillsMixin:
             _add("apc", "运兵车", -360, 0, 1200, 175, 0, 0, 0, 30,
                  (150, 170, 120), combat=False, role="carrier", follow_oy=0.0)
             for _i in range(3):
-                _add("rifle", "持械士兵", -300, (_i - 1) * 40, 190, 142, 700, 26, 0.58,
+                _add("rifle", "持械士兵", -300, (_i - 1) * 40, 240, 142, 700, 14, 0.58,
                      16, (150, 190, 150), follow_ox=-28.0,
                      follow_oy=(_i - 1) * 40.0)
         elif lv == 2:
             _add("apc", "运兵车", -380, 0, 1200, 175, 0, 0, 0, 30,
                  (150, 170, 120), combat=False, role="carrier", follow_oy=0.0)
             for _i in range(4):
-                _add("ranger", "机降突击兵", -320, (_i - 1.5) * 38, 250, 152, 820, 38, 0.46,
+                _add("ranger", "机降突击兵", -320, (_i - 1.5) * 38, 310, 152, 820, 20, 0.46,
                      16, (120, 205, 190), follow_ox=-30.0,
                      follow_oy=(_i - 1.5) * 38.0)
             self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 150,
                                     "y": float(pl.y) + uy * 150, "t": 0.0, "dur": 3.2})
         else:
             for _i in range(4):
-                _add("elite", "特种精英", -20, (_i - 1.5) * 46, 340, 170, 940, 52, 0.36,
+                _add("elite", "特种精英", -20, (_i - 1.5) * 46, 430, 170, 940, 26, 0.36,
                      16, (110, 210, 255), follow_ox=-30.0,
                      follow_oy=(_i - 1.5) * 40.0)
             # 主战坦克从后方驶入，体积与火力都明显高于步兵
-            _add("tank", "AI主战坦克", -330, 0, 2200, 82, 900, 210, 2.55,
+            _add("tank", "AI主战坦克", -330, 0, 2600, 82, 900, 210, 2.55,
                  54, (120, 135, 110), splash=135.0, role="armor",
                  follow_ox=-96.0, follow_oy=0.0)
             self.support_fx.append({"kind": "heli", "x": float(pl.x) + ux * 170,
@@ -2236,8 +2276,89 @@ class SkillsMixin:
         except Exception:
             pass
 
+    # ---- v2.15.4 护卫阵位 ----
+    SUPPORT_FRONT_R = 104.0   # 平时站在玩家前方（挡在玩家与僵尸之间）
+    SUPPORT_RING_R = 112.0    # 被四面合围时收缩成环形护卫
+    SUPPORT_ARMOR_R = 196.0   # 载具/坦克的阵位半径更大，避免压住玩家
+
+    def _support_surrounded(self, owner):
+        """判断召唤者是否被四面合围：返回 (是否合围, 近敌数量)。
+
+        统计 520px 内僵尸的方位角，取"最大空隙"，覆盖角 ≥248° 即视为四面来敌。
+        """
+        try:
+            _cx, _cy = float(owner.x), float(owner.y)
+        except Exception:
+            return False, 0
+        _angs = []
+        for _e in list(getattr(self, "enemies", []) or []):
+            try:
+                if not getattr(_e, "alive", False):
+                    continue
+                _dx, _dy = float(_e.x) - _cx, float(_e.y) - _cy
+                if math.hypot(_dx, _dy) <= 520.0:
+                    _angs.append(math.atan2(_dy, _dx) % (math.pi * 2))
+            except Exception:
+                continue
+        _n = len(_angs)
+        if _n < 4:
+            return False, _n
+        _angs.sort()
+        _gap = 0.0
+        for _i in range(_n):
+            _a0 = _angs[_i]
+            _a1 = _angs[(_i + 1) % _n] + (math.pi * 2 if _i == _n - 1 else 0.0)
+            _gap = max(_gap, _a1 - _a0)
+        return (math.pi * 2 - _gap) >= math.radians(248.0), _n
+
+    def _support_slot(self, u, owner, surrounded, idx, total):
+        """返回该援军的阵位坐标与朝向：平时前方一字排开，被合围时环形分布。"""
+        _base = math.radians(float(getattr(owner, "facing_angle", 0.0) or 0.0))
+        _armor = u.get("kind") in ("tank", "apc")
+        _n = max(1, int(total))
+        if surrounded:
+            _r = self.SUPPORT_ARMOR_R if _armor else self.SUPPORT_RING_R
+            _bear = _base + (math.pi * 2) * (float(idx) / _n)
+        else:
+            _spread = math.radians(46.0)
+            _off = 0.0 if _n <= 1 else ((float(idx) / float(_n - 1)) - 0.5) * 2.0 * _spread
+            _r = self.SUPPORT_ARMOR_R if _armor else self.SUPPORT_FRONT_R
+            _bear = _base + _off
+        return (float(owner.x) + math.cos(_bear) * _r,
+                float(owner.y) + math.sin(_bear) * _r, _bear)
+
     def _update_support_units(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         _us = getattr(self, "support_units", None)
+        _slot_cache = {}
+
+        def _slots_for(_owner):
+            """同一召唤者每帧只统计一次合围情况（含阵型切换台词）"""
+            _key = id(_owner)
+            if _key in _slot_cache:
+                return _slot_cache[_key]
+            _sur, _cnt = self._support_surrounded(_owner)
+            _members = [x for x in (_us or [])
+                        if x.get("owner") is _owner and x.get("alive", True)
+                        and x.get("combat", True)]
+            _info = {"sur": _sur, "members": _members, "near": _cnt}
+            _slot_cache[_key] = _info
+            try:
+                if bool(_sur) != bool(getattr(_owner, "_support_ring_on", False)):
+                    _owner._support_ring_on = bool(_sur)
+                    if _sur:
+                        self._bark("突击班长", "四面都有！收成环形，把核心护在中间！", 3.6)
+                        self.floating_texts.append(FloatingText(
+                            float(_owner.x), float(_owner.y) - 74,
+                            "援军环形护卫", color=(150, 230, 190), lifetime=1.8))
+                    else:
+                        self._bark("突击班长", "包围解除，散开前压！", 2.8)
+            except Exception:
+                pass
+            return _info
+
         if isinstance(_us, list):
             for u in list(_us):
                 if not u.get("alive", True):
@@ -2284,6 +2405,9 @@ class SkillsMixin:
                 tgt = u.get("target")
                 _owner = u.get("owner")
                 _moved = False
+                # v2.15.4：合围时优先回位守圈，不再为了追怪脱离阵位
+                _slot_info = _slots_for(_owner) if _owner is not None else None
+                _hold_line = bool(_slot_info and _slot_info.get("sur"))
                 if tgt is not None:
                     _dx, _dy = tgt.x - u["x"], tgt.y - u["y"]
                     _dist = math.hypot(_dx, _dy) or 1.0
@@ -2298,7 +2422,7 @@ class SkillsMixin:
                     # 不允许追出召唤者太远，超出就回队
                     if _owner is not None and math.hypot(u["x"] - _owner.x, u["y"] - _owner.y) > 620:
                         _move = -0.6
-                    if _move:
+                    if _move and not _hold_line:
                         _sp = float(u.get("speed", 120)) * float(dt) * _move
                         u["x"] += math.cos(_want) * _sp
                         u["y"] += math.sin(_want) * _sp
@@ -2306,22 +2430,32 @@ class SkillsMixin:
                     if _dist <= float(u.get("range", 700)) and u["fire_timer"] <= 0:
                         u["fire_timer"] = float(u.get("fire_interval", 0.5))
                         self._support_fire(u, tgt)
-                # 无目标/目标太远：回到召唤者身边的队形位
-                if _owner is not None and (tgt is None or
-                                           math.hypot(u["x"] - _owner.x, u["y"] - _owner.y) > 320):
-                    _oang = math.radians(float(getattr(_owner, "facing_angle", 0.0) or 0.0))
-                    _ox = math.cos(_oang) * float(u.get("follow_ox", -40.0)) - math.sin(_oang) * float(u.get("follow_oy", 0.0))
-                    _oy = math.sin(_oang) * float(u.get("follow_ox", -40.0)) + math.cos(_oang) * float(u.get("follow_oy", 0.0))
-                    _fx, _fy = float(_owner.x) + _ox, float(_owner.y) + _oy
-                    _ddx, _ddy = _fx - u["x"], _fy - u["y"]
+                # ===== v2.15.4：护卫阵位（前压站位 / 合围时环形护住玩家）=====
+                if _owner is not None:
+                    _info = _slot_info if _slot_info is not None else _slots_for(_owner)
+                    try:
+                        _mem = _info["members"]
+                        _idx = _mem.index(u) if u in _mem else 0
+                    except Exception:
+                        _idx = 0
+                    _tot = max(1, len(_info.get("members") or [u]))
+                    _sx, _sy, _sbear = self._support_slot(u, _owner, _info["sur"], _idx, _tot)
+                    _ddx, _ddy = _sx - u["x"], _sy - u["y"]
                     _dd = math.hypot(_ddx, _ddy)
-                    if _dd > 24:
-                        _want = math.atan2(_ddy, _ddx)
-                        u["angle"] = _want
+                    _owner_dist = math.hypot(u["x"] - _owner.x, u["y"] - _owner.y)
+                    # 追击中且离玩家不远 → 先打完再归位；被合围时无论如何先回位
+                    _chasing = (tgt is not None and _info["sur"] is False
+                                and _owner_dist <= 300.0 and _dist > float(u.get("range", 700)) * 0.9)
+                    if _dd > 14.0 and (not _chasing or _info["sur"]):
+                        _want2 = math.atan2(_ddy, _ddx)
+                        u["angle"] = _want2
                         _sp = min(float(u.get("speed", 120)) * float(dt), _dd)
-                        u["x"] += math.cos(_want) * _sp
-                        u["y"] += math.sin(_want) * _sp
+                        u["x"] += math.cos(_want2) * _sp
+                        u["y"] += math.sin(_want2) * _sp
                         _moved = True
+                    elif tgt is None:
+                        # 站定后朝阵位外侧（环形朝外 / 前压朝前）
+                        u["angle"] = _sbear
                 # 敌方投射物命中
                 for _pr in list(getattr(self, "enemy_projectiles", []) or []):
                     try:
@@ -2341,16 +2475,27 @@ class SkillsMixin:
                             break
                     except Exception:
                         continue
-                # 僵尸近身撕咬（僵尸 AI 也会主动把士兵当目标）
+                # 僵尸近身撕咬（v2.15.4：改成"咬一口"的节奏 + 最多两人同时撕咬，
+                # 旧版按 damage*dt 连续结算，十几只僵尸叠在一起会让士兵 0.3 秒蒸发）
                 if u.get("alive", True):
-                    for _e in list(getattr(self, "enemies", []) or [])[:48]:
-                        if not getattr(_e, "alive", False):
-                            continue
-                        if math.hypot(_e.x - u["x"], _e.y - u["y"]) < float(u.get("size", 16)) + 16:
-                            u["hp"] -= float(getattr(_e, "damage", 10) or 10) * float(dt) * 0.9
+                    u["bite_t"] = float(u.get("bite_t", 0.0)) - float(dt)
+                    if u["bite_t"] <= 0.0:
+                        _near = []
+                        for _e in list(getattr(self, "enemies", []) or [])[:64]:
+                            if not getattr(_e, "alive", False):
+                                continue
+                            if math.hypot(_e.x - u["x"], _e.y - u["y"]) < float(u.get("size", 16)) + 18:
+                                _near.append(_e)
+                        if _near:
+                            _near.sort(key=lambda _z: math.hypot(_z.x - u["x"], _z.y - u["y"]))
+                            _bite = 0.0
+                            for _z in _near[:2]:
+                                _bite += min(float(getattr(_z, "damage", 10) or 10) * 0.55, 18.0)
+                            u["hp"] = float(u.get("hp", 1.0)) - _bite
+                            u["hurt_fx"] = 0.2
+                            u["bite_t"] = 0.55
                             if u["hp"] <= 0:
                                 self._kill_support_unit(u)
-                                break
         # 支援到场特效
         for _fx in list(getattr(self, "support_fx", []) or []):
             _fx["t"] = float(_fx.get("t", 0.0)) + float(dt)
@@ -2539,6 +2684,9 @@ class SkillsMixin:
             pass
 
     def _update_bulwark(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         for b in list(getattr(self, 'arc_barriers', []) or []):
             b["timer"] = float(b["timer"]) - float(dt)
             b["flash"] = max(0.0, float(b.get("flash", 0.0)) - float(dt))
@@ -2593,6 +2741,9 @@ class SkillsMixin:
         return True
 
     def _update_artillery(self, dt):
+        if self._net_is_client():
+            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
+
         if not getattr(self, 'artillery_shells', None):
             return
         for sh in list(self.artillery_shells):

@@ -20,6 +20,15 @@ import pygame
 from dataclasses import dataclass
 
 
+def _cjk_font(size):
+    """v2.15.4：中文标签统一走游戏字体，避免 arial 渲染成方框"""
+    try:
+        from ui_pkg.base import FontManager
+        return FontManager.get(max(9, int(size)))
+    except Exception:
+        return pygame.font.SysFont("arial", max(9, int(size)))
+
+
 @dataclass
 class SplitViewport:
     """单个玩家视口：同屏分割的纯数据描述（不持有渲染逻辑）"""
@@ -140,7 +149,7 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
                                     [(sx, sy - _mr + 2), (sx + _mr - 2, sy),
                                      (sx, sy + _mr - 2), (sx - _mr + 2, sy)], 1)
                 _txt = f"{_lbl} {int(_dist)}m" if _lbl else f"{int(_dist)}m"
-                _srf = pygame.font.SysFont("arial", max(10, int(12 * game.scale))).render(
+                _srf = _cjk_font(max(10, int(12 * game.scale))).render(
                     _txt, True, (255, 120, 120))
                 renderer.screen.blit(_srf, (sx + _mr + 4, sy - _mr))
             else:
@@ -157,7 +166,7 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
                     (_ax + math.cos(_ang + 2.3) * _mr, _ay + math.sin(_ang + 2.3) * _mr),
                     (_ax + math.cos(_ang - 2.3) * _mr, _ay + math.sin(_ang - 2.3) * _mr)])
                 _txt = f"{_lbl} {int(_dist)}m" if _lbl else f"{int(_dist)}m"
-                _srf = pygame.font.SysFont("arial", max(10, int(12 * game.scale))).render(
+                _srf = _cjk_font(max(10, int(12 * game.scale))).render(
                     _txt, True, (255, 120, 120))
                 renderer.screen.blit(_srf, (int(_ax) + 6, int(_ay) + 4))
     except Exception:
