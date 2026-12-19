@@ -183,7 +183,8 @@ check(os.path.exists(os.path.join(ROOT, "platform_utils.py")), "platform_utils.p
 
 print("[9] 版本号")
 _ver = open(os.path.join(ROOT, "version.txt"), encoding="utf-8").read().strip()
-check(_ver == "2.16.5", "version.txt = 2.16.5（当前为 %s）" % _ver)
+check(tuple(int(x) for x in _ver.split(".")) >= (2, 16, 5),
+      "version.txt 应 >= 2.16.5（当前为 %s）" % _ver)
 
 print("=" * 56)
 print(f"结果：{_ok} 通过 / {len(_fail)} 失败")

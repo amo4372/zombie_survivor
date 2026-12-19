@@ -35,6 +35,14 @@ except Exception:  # 极端情况下（老包残留）降级为源码行为
         main_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
         return [sys.executable, main_script] + list(sys.argv[1:])
 
+# v2.16.6：确保 SSL 有随包 CA 库。main.py 里已经设过一次，这里再兜一次底，
+# 覆盖「被别的模块单独 import」的情况（测试、诊断页、外部脚本）。
+try:
+    import netcert
+    netcert.install_ca_bundle()
+except Exception:
+    pass
+
 # ============ 配置 ============
 GITHUB_USER = "amo4372"
 GITHUB_REPO = "zombie_survivor"  # 仓库名，可根据实际修改

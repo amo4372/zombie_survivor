@@ -30,6 +30,17 @@ try:
 except Exception as _e:  # 平台适配失败不影响启动
     print("[平台] frozen cwd 适配失败（忽略）: %s" % _e)
 
+# v2.16.6：把随包 CA 证书塞进 SSL_CERT_FILE。
+# 安卓/便携版 CPython 没有系统 CA，不设这一步自动更新会报
+# [SSL: CERTIFICATE_VERIFY_FAILED]。必须早于任何 HTTPS 请求。
+try:
+    import netcert as _netcert
+    _ca = _netcert.install_ca_bundle()
+    if _ca:
+        print("[证书] 已加载随包 CA 库: " + _ca)
+except Exception as _e:
+    print("[证书] CA 库加载失败（忽略）: %s" % _e)
+
 import pygame
 
 # v2.8.5 数据编辑模式（后门）：python main.py --no-db-sync
