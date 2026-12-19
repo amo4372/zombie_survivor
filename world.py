@@ -34,6 +34,7 @@ class SpecialItem:
             ItemType.SMOKE_GRENADE: ((120, 120, 120), (180, 180, 180)),
             ItemType.CLUSTER_BOMB: ((180, 100, 30), (240, 180, 60)),
             ItemType.EMP_GRENADE: ((0, 180, 220), (100, 240, 255)),
+            ItemType.MINE: ((96, 104, 96), (255, 170, 80)),
             ItemType.RUNE: ((120, 60, 200), (180, 120, 255)),
             ItemType.MYSTERY_BOX: ((90, 90, 140), (160, 160, 220)),
             ItemType.GOLDEN_CHEST: ((218, 165, 32), (255, 230, 120)),
@@ -97,6 +98,7 @@ class SpecialItem:
             ItemType.SMOKE_GRENADE: "item_smoke",
             ItemType.CLUSTER_BOMB: "item_cluster",
             ItemType.EMP_GRENADE: "item_emp",
+            ItemType.MINE: "item_mine",
             ItemType.RUNE: "item_rune",
             ItemType.MYSTERY_BOX: "item_mystery",
             ItemType.GOLDEN_CHEST: "item_golden",
@@ -249,6 +251,11 @@ class GameWorld:
         self.spawn_points = {"player": [], "zombie": [], "patrol": [],
                              "exit": [], "supply": []}
         self.generated_chunks = set()
+        # v2.17.0：草丛——不挡路、不挡弹的植被，站进去对僵尸隐身（潜行用）
+        self.bushes = []
+        self._bush_grid = {}
+        self._bush_cell = 256
+        self._bush_cache = {}
         self.items = []
         self.item_spawn_timer = 0
         self.item_spawn_interval = 15.0
@@ -296,6 +303,8 @@ class GameWorld:
         }.get(self.map_type, self._gen_school)
         # 删除情景化大地图：改为普通零散障碍物
         self._gen_scattered(bx0, by0, bx1, by1)
+        # v2.17.0：草丛林地（覆盖在障碍物生成之后，避开实心掩体）
+        self._gen_bushes(bx0, by0, bx1, by1)
 
     # ================= 情景化生成辅助 =================
     def _gen_scattered(self, x0, y0, x1, y1):
@@ -347,6 +356,110 @@ class GameWorld:
                     self._add_obs(_st, _sx, _sy, _sw, _sh)
         except Exception:
             pass
+
+    # ==================== v2.17.0 草丛 ====================
+    def _gen_bushes(self, x0, y0, x1, y1):
+        """成片长出草丛：不参与碰撞，纯粹是「可以躲进去的植被」。"""
+        W, H = x1 - x0, y1 - y0
+        if W < 200 or H < 200:
+            return
+        count = random.randint(9, 15)
+        for _ in range(count):
+            r = random.randint(58, 100)
+            if W - r * 2 - 30 <= 0 or H - r * 2 - 30 <= 0:
+                continue
+            cx = x0 + random.randint(r + 10, int(W) - r - 10)
+            cy = y0 + random.randint(r + 10, int(H) - r - 10)
+            # 出生点留一块干净视野，别让玩家一睁眼就蹲在草里
+            if getattr(self, '_cx', None) == 0 and getattr(self, '_cy', None) == 0:
+                if pygame.Rect(int(cx - r), int(cy - r), r * 2, r * 2).colliderect(
+                        pygame.Rect(0, 0, 520, 520)):
+                    continue
+            # 与实心掩体重叠太多就换地方（草里塞了堵墙就没法蹲）
+            _box = pygame.Rect(int(cx - r), int(cy - r), r * 2, r * 2)
+            _clash = False
+            for o in self.obstacles[-40:]:
+                if o.get('dead'):
+                    continue
+                if o['rect'].colliderect(_box):
+                    _clash = True
+                    break
+            if _clash and random.random() < 0.75:
+                continue
+            self._add_bush(cx, cy, r)
+
+    def _add_bush(self, cx, cy, r):
+        bush = {"x": float(cx), "y": float(cy), "r": float(r),
+                "seed": random.random() * 6.28}
+        self.bushes.append(bush)
+        _cs = self._bush_cell
+        for gx in range(int((cx - r) // _cs), int((cx + r) // _cs) + 1):
+            for gy in range(int((cy - r) // _cs), int((cy + r) // _cs) + 1):
+                self._bush_grid.setdefault((gx, gy), []).append(bush)
+
+    def bush_at(self, x, y, pad=0.0):
+        """点是否落在某片草丛里（pad 可放大判定）"""
+        if not self.bushes:
+            return None
+        _cs = self._bush_cell
+        _cell = self._bush_grid.get((int(x // _cs), int(y // _cs)))
+        if not _cell:
+            return None
+        for b in _cell:
+            _r = b["r"] + pad
+            if (x - b["x"]) ** 2 + (y - b["y"]) ** 2 <= _r * _r:
+                return b
+        return None
+
+    def _bush_surface(self, r):
+        """草丛底图：按半径档位缓存，避免每帧重新画（手机端性能）"""
+        _key = int(r // 8) * 8
+        _surf = self._bush_cache.get(_key)
+        if _surf is not None:
+            return _surf
+        _d = _key * 2
+        _surf = pygame.Surface((_d, _d), pygame.SRCALPHA)
+        _rng = random.Random(_key * 7919)
+        # 底层：深绿冠幅
+        for _i in range(7):
+            _ox = int(_d / 2 + _rng.uniform(-_key * 0.42, _key * 0.42))
+            _oy = int(_d / 2 + _rng.uniform(-_key * 0.38, _key * 0.30))
+            _rr = int(_key * _rng.uniform(0.38, 0.58))
+            pygame.draw.circle(_surf, (32, 62, 38, 210), (_ox, _oy), _rr)
+        # 中层：亮一档的叶簇
+        for _i in range(9):
+            _ox = int(_d / 2 + _rng.uniform(-_key * 0.40, _key * 0.40))
+            _oy = int(_d / 2 + _rng.uniform(-_key * 0.34, _key * 0.26))
+            _rr = int(_key * _rng.uniform(0.22, 0.36))
+            pygame.draw.circle(_surf, (46, 88, 50, 200), (_ox, _oy), _rr)
+        # 顶层：高光叶片
+        for _i in range(10):
+            _ox = int(_d / 2 + _rng.uniform(-_key * 0.36, _key * 0.36))
+            _oy = int(_d / 2 + _rng.uniform(-_key * 0.30, _key * 0.20))
+            _rr = max(2, int(_key * _rng.uniform(0.07, 0.14)))
+            pygame.draw.circle(_surf, (74, 122, 66, 185), (_ox, _oy), _rr)
+        self._bush_cache[_key] = _surf
+        return _surf
+
+    def draw_bushes(self, screen, camera_x, camera_y, scale=1.0):
+        """草丛画在实体**之上**：站在草里的人和僵尸会被叶簇遮住。"""
+        if not self.bushes:
+            return
+        _sw, _sh = screen.get_width(), screen.get_height()
+        for b in self.bushes:
+            _r = b["r"]
+            _sx = int((b["x"] - camera_x) * scale)
+            _sy = int((b["y"] - camera_y) * scale)
+            _pr = int(_r * scale)
+            if _sx + _pr < -8 or _sy + _pr < -8 or _sx - _pr > _sw + 8 or _sy - _pr > _sh + 8:
+                continue
+            _base = self._bush_surface(_r)
+            _size = max(8, int(_base.get_width() * scale))
+            try:
+                _img = pygame.transform.scale(_base, (_size, _size))
+            except Exception:
+                continue
+            screen.blit(_img, (_sx - _size // 2, _sy - _size // 2))
 
     def _add_obs(self, otype, x, y, w, h, color=None, rot=0):
         """添加一个障碍物(带碰撞), 与已有障碍物重叠则跳过"""
@@ -811,6 +924,7 @@ class GameWorld:
 
         weights = [0.04, 0.16, 0.16, 0.11, 0.09, 0.06, 0.05, 0.035, 0.035, 0.025,
                    0.04, 0.03, 0.025, 0.015, 0.05,
+                   0.035,
                    # v2.9.31 护甲掉落：1~5 级依次递减；修补常见；升级件稀有
                    0.050, 0.035, 0.028, 0.022, 0.016, 0.050, 0.008]
         types = [ItemType.VACCINE, ItemType.HEALTH_PACK, ItemType.AMMO_BOX, 
@@ -819,7 +933,7 @@ class GameWorld:
                 ItemType.SKILL_SLOT, ItemType.BUFF_CHARM,
                 ItemType.INCENDIARY, ItemType.SMOKE_GRENADE,
                 ItemType.CLUSTER_BOMB, ItemType.EMP_GRENADE,
-                ItemType.RACE_TIME,
+                ItemType.RACE_TIME, ItemType.MINE,
                 ItemType.ARMOR_1, ItemType.ARMOR_2, ItemType.ARMOR_3,
                 ItemType.ARMOR_4, ItemType.ARMOR_5, ItemType.ARMOR_REPAIR,
                 ItemType.ARMOR_UPGRADE]
@@ -1235,6 +1349,12 @@ class HordeManager:
     SCALE_LARGE = 3    # 大型：必刷Boss，大量精英
     SCALE_MASSIVE = 4  # 巨型：多Boss，尸潮女王级
 
+    # v2.17.0：Boss 出场节奏（秒）
+    BOSS_HUNT_MAX_GAP = 60.0     # 还有 Boss 没出完时，尸潮最长间隔
+    BOSS_SECOND_AT = 42.0        # 一场尸潮里第 2 个 Boss 的最早登场时间
+    BOSS_THIRD_AT = 88.0         # 第 3 个 Boss（仅超长尸潮可能出现）
+    BOSS_MAX_PER_HORDE = 3
+
     def __init__(self, game_mode, difficulty):
         self.game_mode = game_mode
         self.difficulty = difficulty
@@ -1270,6 +1390,9 @@ class HordeManager:
         self.timer = self.base_horde_cooldown * self.cd_mod
 
         self.boss_spawned_this_horde = False
+        # v2.17.0：一场尸潮内可以放多个 Boss，靠计时而不是"一场一个"来控节奏
+        self.boss_spawned_count = 0
+        self.horde_elapsed = 0.0
         self.spawn_timer = 0.0
         self.total_time = 0.0
 
@@ -1342,18 +1465,32 @@ class HordeManager:
             self.race_time_left = max(0.0, self.race_time_left - dt)
         self.timer -= dt
         if self.horde_active:
+            self.horde_elapsed += dt
             if self.timer <= 0:
                 self.horde_active = False
                 new_cd = self._get_current_horde_cooldown()
                 self.timer = new_cd
                 self.boss_spawned_this_horde = False
+                self.boss_spawned_count = 0
+                self.horde_elapsed = 0.0
         else:
+            # v2.17.0 Boss 追猎：只要队列里还有没登场的 Boss，尸潮间隔就被压到
+            # BOSS_HUNT_MAX_GAP 之内 —— 否则冷却比一局时长还长，队列永远耗不完。
+            try:
+                if self.boss_queue and self.horde_count >= 1:
+                    _cap = float(self.BOSS_HUNT_MAX_GAP)
+                    if self.timer > _cap:
+                        self.timer = _cap
+            except Exception:
+                pass
             if self.timer <= 0:
                 self.horde_active = True
                 self.horde_count += 1
                 new_dur = self._get_current_horde_duration()
                 self.timer = new_dur
                 self.boss_spawned_this_horde = False
+                self.boss_spawned_count = 0
+                self.horde_elapsed = 0.0
                 # 计算本次尸潮规模
                 self._calculate_horde_scale()
         self.spawn_timer -= dt
@@ -1472,6 +1609,12 @@ class HordeManager:
         """计算当前尸潮冷却间隔，随时间变短，有下限"""
         time_decay = max(0.50, 1.0 - self.total_time / 300.0)
         cd = self.base_horde_cooldown * self.cd_mod * time_decay
+        # v2.17.0：队列里还有 Boss 未登场时，冷却按 0.7 压缩（配合追猎上限）
+        try:
+            if self.boss_queue:
+                cd *= 0.7
+        except Exception:
+            pass
         return max(self.min_horde_cooldown, cd)
 
     def should_spawn(self):
@@ -1499,8 +1642,17 @@ class HordeManager:
         # === Boss刷新逻辑：每个Boss全局只出现一次 ===
         # 第1个尸潮(初始)无Boss；第2个及之后，每轮必刷 boss_queue 中下一个Boss，
         # 直到全部Boss出完(共 len(boss)+1 个流程)，队列耗尽后不再刷Boss。
-        if self.horde_active and not self.boss_spawned_this_horde:
-            if self.horde_count >= 2 and self.boss_queue:
+        if self.horde_active and self.boss_queue:
+            # v2.17.0：从「一场一个 Boss」改成「按尸潮进度放」——
+            # 开场即放 1 个，42s 后第 2 个，88s 后第 3 个（上限 3 个/场）。
+            _allow = 1
+            if float(self.horde_elapsed) >= self.BOSS_SECOND_AT:
+                _allow = 2
+            if float(self.horde_elapsed) >= self.BOSS_THIRD_AT:
+                _allow = 3
+            _allow = min(self.BOSS_MAX_PER_HORDE, _allow)
+            if self.horde_count >= 2 and int(getattr(self, "boss_spawned_count", 0)) < _allow:
+                self.boss_spawned_count = int(getattr(self, "boss_spawned_count", 0)) + 1
                 self.boss_spawned_this_horde = True
                 # v2.9.43：伪神排在 Boss 队列末尾，按队列顺序自然登场；
                 # 队列只剩它一个时直接放它出来（终局不再被别的 Boss 插队）。

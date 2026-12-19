@@ -26,6 +26,8 @@ from .mix_soldiers import SoldierMixin
 from .mix_worldevents import WorldEventMixin
 from .mix_bosskit import BossKitMixin
 from .mix_a150 import A150Mixin
+from .mix_gadgets import GadgetsMixin
+from .mix_stealth import StealthMixin
 # v2.9.3：双子 Boss 暂时移除（表现异常且卡顿），代码保留待重构
 # from .mix_twinboss import TwinBossMixin
 
@@ -35,6 +37,7 @@ class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin,
            MultiplayerMixin, RecordsMixin, ShopMixin, StoryMixin,
            BlockMixin, TargetMixin, BotMixin, NetMixin, MirrorMixin,
            SoldierMixin, WorldEventMixin, BossKitMixin, A150Mixin,
+           GadgetsMixin, StealthMixin,
            ):
     """完整游戏类（聚合拆分后的全部功能 Mixin，逻辑与拆分前等价）
 

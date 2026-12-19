@@ -888,6 +888,16 @@ class RecordsMixin:
             self.assets.play_sound("pickup_grenade")
             self.particles.spawn_explosion(p.x, p.y, SMOKE_GRAY, 15)
 
+        elif item_type == ItemType.MINE:
+            # v2.17.0：反步兵地雷——进投掷物库存，按 Q 投出去就地埋设
+            if not hasattr(p, 'throwables'):
+                p.throwables = {}
+            p.throwables["mine"] = p.throwables.get("mine", 0) + 2
+            self.floating_texts.append(FloatingText(p.x, p.y - 40,
+                "反步兵地雷 x2！(按Q布设)", color=(200, 220, 180), lifetime=3.0))
+            self.assets.play_sound("pickup_grenade")
+            self.particles.spawn_explosion(p.x, p.y, (150, 170, 140), 14)
+
         elif item_type == ItemType.CLUSTER_BOMB:
             # 集束炸弹
             if not hasattr(p, 'throwables'):

@@ -1579,6 +1579,14 @@ class GameCore:
             self.enemy_projectiles = []
             self.smoke_zones = []
             self.grenades = []
+            # v2.17.0：地雷阵与噪音/草丛状态（每局重开都要清干净）
+            try:
+                self._init_gadgets()
+                self._init_stealth()
+            except Exception:
+                self.mines = []
+                self.noise_rings = []
+                self._bush_state = {}
 
             self.story_progress = 0
             self.boss_kills = {"long": 0, "xiang": 0}
@@ -2616,6 +2624,9 @@ class GameCore:
         self._update_blast_fx(dt)
         self._update_melee_attack(dt)
         self._update_grenades(dt)
+        # v2.17.0：地雷起爆/排雷/被子弹击毁 + 噪音衰减与草丛判定
+        self._update_mines(dt)
+        self._update_stealth(dt)
         self._update_player_vel_cache(dt)
         self._update_enemy_throwables(dt)
         self._update_fire_zones(dt)

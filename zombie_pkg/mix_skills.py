@@ -349,6 +349,11 @@ class SkillsMixin:
             self.floating_texts.append(FloatingText(
                 self.player.x, self.player.y - 50, "冲锋中无法使用技能!", color=(255, 130, 60), lifetime=1.0))
             return False
+        # v2.17.0：技能释放的动静最大——草丛里丢技能会立刻把尸群招过来
+        try:
+            self._mark_noise(self.player, self.NOISE_SKILL, 1.5, kind="skill")
+        except Exception:
+            pass
         self._sync_legendary_skill_level()  # 传说专属技能等级与武器同步
 
         skill = self.player.skill_tree.get_skill(skill_type)
@@ -2254,12 +2259,45 @@ class SkillsMixin:
             "damage": float(u.get("damage", 20)), "shell": bool(shell),
             "splash": float(u.get("splash", 0.0)) if shell else 0.0,
             "owner": u.get("owner"), "color": _col, "size": _sz,
+            # v2.17.0：记住阵营，子弹才分得清「敌方玩家」和「自己人」
+            "team": int(u.get("team", 0) or 0),
         })
         # 炮口闪光 / 曳光
         try:
             self.slash_arcs.append(SlashArc(
                 float(u["x"]), float(u["y"]), _ang, 190 if shell else 130,
                 _col, lifetime=0.07, kind="tracer"))
+        except Exception:
+            pass
+
+    def _support_hostile_players(self, team, owner=None):
+        """v2.17.0：支援单位的敌人名单 = 不同阵营的存活玩家。"""
+        _out = []
+        try:
+            for _p in self._alive_players():
+                if _p is None or _p is owner:
+                    continue
+                if int(getattr(_p, "team_id", 0) or 0) == int(team):
+                    continue
+                _out.append(_p)
+        except Exception:
+            pass
+        return _out
+
+    def _support_hit_player(self, p, damage, b):
+        """支援子弹命中敌方玩家：走玩家自己的受伤入口（护甲/闪避/受击方向都生效）"""
+        if p is None or damage <= 0:
+            return
+        try:
+            p.take_damage(damage, damage_type="bullet", from_front=True,
+                          attack_x=b["x"], attack_y=b["y"],
+                          attacker=b.get("owner"), source="player")
+        except Exception:
+            return
+        try:
+            self.particles.spawn_blood(p.x, p.y, 6)
+            self.damage_numbers.append(DamageNumber(p.x, p.y - 26, int(damage),
+                                                    damage_type="bullet"))
         except Exception:
             pass
 
@@ -2273,6 +2311,8 @@ class SkillsMixin:
         for b in _bl:
             if not b.get("alive", True):
                 continue
+            # v2.17.0：PvP 命中判定——支援兵打敌对玩家以前完全没有结算（子弹穿人而过）
+            _hp_list = self._support_hostile_players(b.get("team", 0), b.get("owner"))
             _px, _py = b["x"], b["y"]
             _steps = max(1, int(math.hypot(b["vx"], b["vy"]) * float(dt) * 60 / 6.0) + 1)
             _stx = b["vx"] * float(dt) * 60 / _steps
@@ -2290,6 +2330,15 @@ class SkillsMixin:
                         break
                 if _hit is not None:
                     break
+                for _hp in _hp_list:
+                    if not getattr(_hp, "alive", True) or getattr(_hp, "downed", False):
+                        continue
+                    _r = float(getattr(_hp, "size", 16) or 16) + float(b["size"]) + 6.0
+                    if abs(b["x"] - _hp.x) <= _r and abs(b["y"] - _hp.y) <= _r:
+                        _hit = _hp
+                        break
+                if _hit is not None:
+                    break
             b["traveled"] += math.hypot(b["x"] - _px, b["y"] - _py)
             if _hit is not None:
                 b["alive"] = False
@@ -2300,10 +2349,19 @@ class SkillsMixin:
                                                include_owner=False, scale_by_dist=True,
                                                status_kind="burn", status_duration=2.0)
                         self.particles.spawn_explosion(b["x"], b["y"], (255, 176, 88), 22)
+                        for _hp in _hp_list:
+                            _d2 = math.hypot(_hp.x - b["x"], _hp.y - b["y"])
+                            if _d2 <= b["splash"]:
+                                self._support_hit_player(
+                                    _hp, b["damage"] * max(0.35, 1.0 - _d2 / max(1.0, b["splash"])),
+                                    b)
                         try:
                             self.camera.shake(5, 0.18)
                         except Exception:
                             pass
+                    elif hasattr(_hit, "skill_tree"):
+                        # 玩家目标：护甲/闪避/受击方向全部照常生效
+                        self._support_hit_player(_hit, b["damage"], b)
                     else:
                         _hit.take_damage(b["damage"])
                         self.particles.spawn(_hit.x, _hit.y, b["color"], 4,
@@ -2321,6 +2379,12 @@ class SkillsMixin:
                                                dtype="explosion", owner=b.get("owner"),
                                                include_owner=False, scale_by_dist=True)
                         self.particles.spawn_explosion(b["x"], b["y"], (255, 176, 88), 14)
+                        for _hp in _hp_list:
+                            _d2 = math.hypot(_hp.x - b["x"], _hp.y - b["y"])
+                            if _d2 <= b["splash"]:
+                                self._support_hit_player(
+                                    _hp, b["damage"] * max(0.35, 1.0 - _d2 / max(1.0, b["splash"])),
+                                    b)
                     except Exception:
                         pass
                 continue
@@ -2510,10 +2574,31 @@ class SkillsMixin:
                         u["x"] += math.cos(_want) * _sp
                         u["y"] += math.sin(_want) * _sp
                         _moved = True
-                    if _dist <= float(u.get("range", 700)) and u["fire_timer"] <= 0:
+                    # v2.17.0：连发。以前是「一次扣扳机打一枪」，机枪兵看起来在一发一发点射；
+                    # 现在改成短点射队列：3~4 发按 0.07~0.12s 间隔连续出膛。
+                    _bk = str(u.get("kind", "rifle"))
+                    if _dist <= float(u.get("range", 700)) and u["fire_timer"] <= 0 \
+                            and int(u.get("burst_left", 0) or 0) <= 0:
                         u["fire_timer"] = float(u.get("fire_interval", 0.5))
-                        u["muzzle"] = 0.08
-                        self._support_fire(u, tgt)
+                        u["burst_left"] = 1 if _bk == "tank" else (4 if _bk == "elite" else 3)
+                        u["burst_gap"] = 0.0
+                        u["burst_target"] = tgt
+                    if int(u.get("burst_left", 0) or 0) > 0 and u.get("alive", True):
+                        _bt = u.get("burst_target") or tgt
+                        if _bt is None or not getattr(_bt, "alive", True):
+                            u["burst_left"] = 0
+                            u["burst_gap"] = 0.0
+                        else:
+                            u["burst_gap"] = float(u.get("burst_gap", 0.0) or 0.0) - float(dt)
+                            _g2 = 0
+                            while int(u.get("burst_left", 0) or 0) > 0 \
+                                    and float(u.get("burst_gap", 0.0) or 0.0) <= 0.0 and _g2 < 3:
+                                _g2 += 1
+                                u["muzzle"] = 0.08
+                                self._support_fire(u, _bt)
+                                u["burst_left"] = int(u.get("burst_left", 0)) - 1
+                                u["burst_gap"] = float(u.get("burst_gap", 0.0) or 0.0) + (
+                                    0.17 if _bk == "tank" else (0.075 if _bk == "elite" else 0.09))
                 # ===== v2.15.4：护卫阵位（前压站位 / 合围时环形护住玩家）=====
                 if _owner is not None:
                     _info = _slot_info if _slot_info is not None else _slots_for(_owner)

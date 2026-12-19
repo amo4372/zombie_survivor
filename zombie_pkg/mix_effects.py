@@ -1291,6 +1291,17 @@ class EffectsMixin:
                 self._explode_airstrike(bx, by, owner=_owner)
             self.floating_texts.append(FloatingText(x, y - 30, "集束爆炸!", color=ORANGE, lifetime=2.0))
 
+        elif gtype == "mine":
+            # v2.17.0：地雷不是「爆炸弹」，落地是就地埋设
+            try:
+                self.deploy_mine(_owner, x, y)
+                self.assets.play_sound("pickup_grenade")
+            except Exception:
+                pass
+            self.floating_texts.append(FloatingText(
+                x, y - 26, "地雷已布设", color=(190, 210, 170), lifetime=1.6))
+            return
+
         elif gtype == "emp":
             # EMP脉冲：范围眩晕+破盾
             self.assets.play_sound("emp_pulse")

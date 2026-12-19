@@ -1511,6 +1511,15 @@ class PlayMixin:
         # 绘制烟雾区域
         self._draw_smoke_zones(cam_x, cam_y, scale)
 
+        # v2.17.0：地雷（地面器械）→ 草层（盖住藏在里面的人）→ 噪音波纹
+        self._draw_mines(cam_x, cam_y, scale)
+        try:
+            if getattr(self.game, "world", None) is not None:
+                self.game.world.draw_bushes(self.screen, cam_x, cam_y, scale)
+        except Exception:
+            pass
+        self._draw_noise_rings(cam_x, cam_y, scale)
+
         # v2.5.7 PvP 毒圈：圈外毒雾遮罩（画在世界之上、实体之下）
         self._draw_pvp_zone_fill(cam_x, cam_y, scale)
 
@@ -1763,7 +1772,8 @@ class PlayMixin:
                 t_name = self.game.throwable_names.get(t_type, "投")
                 t_color = self.game.throwable_colors.get(t_type, ORANGE)
                 t_count = getattr(self.game.player, 'throwables', {}).get(t_type, 0)
-                t_abbr = {"incendiary": "燃", "smoke": "烟", "cluster": "束", "emp": "E"}.get(t_type, "投")
+                t_abbr = {"incendiary": "燃", "smoke": "烟", "cluster": "束", "emp": "E",
+                          "mine": "雷"}.get(t_type, "投")
                 self.game.throwable_caster.draw(self.screen, self.game.font_small, 
                     None, t_abbr, t_color, scale)
                 # 数量角标
@@ -3770,6 +3780,75 @@ class PlayMixin:
             if _surf.get_width() > _w - 16:
                 _clip = _surf.subsurface(pygame.Rect(0, 0, _w - 16, _surf.get_height())).copy()
             self.screen.blit(_clip, (_x + 8, _y + 5))
+
+    # ==================== v2.17.0 地雷 / 草丛 反馈 ====================
+    def _draw_mines(self, cam_x, cam_y, scale=1.0):
+        """反步兵地雷：展开期琥珀闪烁，待发期红灯慢闪，触发瞬间白闪一圈。"""
+        _ms = getattr(self.game, "mines", None) or []
+        if not _ms:
+            return
+        _t = getattr(self.game, "play_time", 0.0)
+        for m in _ms:
+            if not m.get("alive", True):
+                continue
+            sx = int((m["x"] - cam_x) * scale)
+            sy = int((m["y"] - cam_y) * scale)
+            if sx < -40 or sy < -40 or sx > self.screen.get_width() + 40 \
+                    or sy > self.screen.get_height() + 40:
+                continue
+            _r = max(3, int(9 * scale))
+            _arming = float(m.get("arm", 0.0) or 0.0) > 0.0
+            _fuse = float(m.get("fuse", -1.0) or -1.0) >= 0.0
+            # 阴影 + 盘体
+            pygame.draw.ellipse(self.screen, (18, 18, 16),
+                                (sx - _r, sy + int(_r * 0.5), _r * 2, max(2, int(_r * 0.9))))
+            pygame.draw.circle(self.screen, (58, 64, 54), (sx, sy), _r)
+            pygame.draw.circle(self.screen, (96, 104, 88), (sx, sy), _r, max(1, int(2 * scale)))
+            pygame.draw.circle(self.screen, (140, 150, 120), (sx, sy), max(1, int(_r * 0.32)))
+            # 指示灯
+            if _fuse:
+                _c = (255, 255, 235)
+            elif _arming:
+                _c = (255, 190, 70)
+            else:
+                _c = (255, 70, 55) if (int(_t * 2.2) % 2 == 0) else (110, 40, 35)
+            pygame.draw.circle(self.screen, _c, (sx, sy - max(1, int(_r * 0.45))),
+                               max(1, int(_r * 0.28)))
+            # 已展开：淡淡的杀伤圈提示（只在触发瞬间画满，平时很淡）
+            if not _arming:
+                _alpha = 46 if not _fuse else 110
+                _rr = int(float(getattr(self.game, "MINE_RADIUS", 108)) * scale)
+                if 0 < _rr < 400:
+                    _ring = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                    pygame.draw.circle(_ring, (255, 170, 90, _alpha), (_rr, _rr), _rr,
+                                       max(1, int(2 * scale)))
+                    self.screen.blit(_ring, (sx - _rr, sy - _rr))
+            # 排雷进度
+            _df = float(m.get("defuse", 0.0) or 0.0)
+            if _df > 0.05:
+                _need = float(getattr(self.game, "MINE_DEFUSE_TIME", 2.4)) or 2.4
+                _pct = max(0.0, min(1.0, _df / _need))
+                _bw = int(_r * 2.6)
+                pygame.draw.rect(self.screen, (30, 30, 30),
+                                 (sx - _bw // 2, sy - _r - int(10 * scale), _bw, max(2, int(4 * scale))))
+                pygame.draw.rect(self.screen, (120, 200, 255),
+                                 (sx - _bw // 2, sy - _r - int(10 * scale),
+                                  int(_bw * _pct), max(2, int(4 * scale))))
+
+    def _draw_noise_rings(self, cam_x, cam_y, scale=1.0):
+        """噪音波纹：开火/技能/冲刺时地面上扩散的一圈淡白环（给「僵尸听得见」一个可见反馈）"""
+        _rings = getattr(self.game, "noise_rings", None) or []
+        for nr in _rings:
+            _p = min(1.0, float(nr.get("t", 0.0)) / max(0.01, float(nr.get("dur", 0.55))))
+            _r = max(6, int(min(float(nr.get("r", 200.0)), 260.0) * (0.45 + 0.55 * _p) * scale))
+            _a = int(90 * (1.0 - _p))
+            if _r <= 0 or _r > 360 or _a <= 0:
+                continue
+            sx = int((nr["x"] - cam_x) * scale)
+            sy = int((nr["y"] - cam_y) * scale)
+            _s = pygame.Surface((_r * 2, _r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(_s, (230, 235, 245, _a), (_r, _r), _r, max(1, int(2 * scale)))
+            self.screen.blit(_s, (sx - _r, sy - _r))
 
 def compute_zoom_cam(camera, player, zoom, shake_x=0.0, shake_y=0.0):
     """v2.9.20：返回拉远后视口左上角的世界坐标，使**玩家恰好位于视口中心**。

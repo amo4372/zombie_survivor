@@ -156,6 +156,7 @@ class ItemType(Enum):
     SMOKE_GRENADE = auto()  # 烟雾弹：大范围烟雾减速致盲
     CLUSTER_BOMB = auto()  # 集束炸弹：爆炸后分裂多枚小炸弹
     EMP_GRENADE = auto()   # EMP脉冲：范围眩晕+破盾
+    MINE = auto()          # v2.17.0 反步兵地雷：布设后踩发，可被工兵拆除/枪弹击毁
     RUNE = auto()         # 符文：局内永久buff，从宝箱开出
     GOLDEN_CHEST = auto() # 黄金宝箱：必出符文+大量资源
     MYSTERY_BOX = auto()  # 神秘盒：随机效果（可能好可能坏）

@@ -34,25 +34,49 @@ def diff_level(cfg):
 
 
 # 兵种档案：交战距离、点射数量、射击间隔、命中散布（弧度）、移速倍率
+# v2.17.0：burst=一次扣扳机打出的弹数，burst_gap=同一串点射里两发之间的间隔（秒）。
+# 观感从「一次性散射一簇」变成「连续快速连发」：枪声、枪口焰、曳光都跟着一发一发来。
 SOLDIER_PROFILES = {
     "ENEMY_SOLDIER": dict(label="公约列兵", ideal=330.0, band=110.0, burst=4,
-                          interval=1.15, spread=0.075, speed_mult=1.0, tracer=(255, 205, 120)),
+                          burst_gap=0.085, interval=1.15, spread=0.075,
+                          speed_mult=1.0, tracer=(255, 205, 120)),
     "ENEMY_SNIPER": dict(label="公约狙击手", ideal=620.0, band=140.0, burst=1,
-                         interval=3.2, spread=0.012, speed_mult=0.75, tracer=(255, 120, 120)),
+                         burst_gap=0.0, interval=3.2, spread=0.012,
+                         speed_mult=0.75, tracer=(255, 120, 120)),
     "ENEMY_HEAVY": dict(label="公约重机枪手", ideal=300.0, band=90.0, burst=8,
-                        interval=2.4, spread=0.15, speed_mult=0.62, tracer=(255, 170, 90)),
+                        burst_gap=0.072, interval=2.4, spread=0.15,
+                        speed_mult=0.62, tracer=(255, 170, 90)),
     "ENEMY_SAPPER": dict(label="公约工兵", ideal=250.0, band=90.0, burst=0,
-                         interval=3.2, spread=0.0, speed_mult=0.95, tracer=(200, 200, 180)),
+                         burst_gap=0.0, interval=3.2, spread=0.0,
+                         speed_mult=0.95, tracer=(200, 200, 180)),
     "ENEMY_SPECIAL": dict(label="公约特种兵", ideal=240.0, band=110.0, burst=3,
-                          interval=0.8, spread=0.055, speed_mult=1.45, tracer=(140, 240, 220)),
+                          burst_gap=0.065, interval=0.8, spread=0.055,
+                          speed_mult=1.45, tracer=(140, 240, 220)),
     "ENEMY_OFFICER": dict(label="公约军官", ideal=380.0, band=120.0, burst=2,
-                          interval=1.5, spread=0.09, speed_mult=1.0, tracer=(255, 230, 140)),
+                          burst_gap=0.12, interval=1.5, spread=0.09,
+                          speed_mult=1.0, tracer=(255, 230, 140)),
 }
+
+
+# v2.17.0：正规军是否允许混进常规尸潮刷新池。
+# 用户口径——公约士兵太频繁，默认彻底移出刷新池，只在「巡逻队 / 狙击手伏击 /
+# 军官呼叫增援 / 剧情召唤」这类事件里出现（A-150 体系不走这条路径，不受影响）。
+SOLDIERS_IN_NORMAL_POOL = False
 
 
 class SoldierMixin:
 
     # ==================== 生成 ====================
+    def _soldier_event_active(self):
+        """v2.17.0：当前是否处于「正规军事件」窗口（巡逻队/伏击/剧情召唤）。
+
+        窗口期内才允许军官呼叫增援，平时野外不会有军队建制自己长出来。
+        """
+        try:
+            return float(getattr(self, "soldier_event_timer", 0.0) or 0.0) > 0.0
+        except Exception:
+            return False
+
     def _soldier_count(self, kind=None):
         n = 0
         for e in getattr(self, "enemies", []) or []:
@@ -63,7 +87,13 @@ class SoldierMixin:
         return n
 
     def _maybe_soldier_type(self):
-        """按时间/难度决定这一只怪要不要"换成"公约士兵，返回 EnemyType 或 None"""
+        """按时间/难度决定这一只怪要不要"换成"公约士兵，返回 EnemyType 或 None
+
+        v2.17.0：默认直接返回 None —— 正规军已移出常规刷新池，改由世界事件生成。
+        想临时放开（调试/特殊模式）把 self.soldier_pool_allowed 置 True 即可。
+        """
+        if not bool(getattr(self, "soldier_pool_allowed", SOLDIERS_IN_NORMAL_POOL)):
+            return None
         try:
             _t = float(getattr(self, "play_time", 0.0) or 0.0)
         except Exception:
@@ -207,7 +237,8 @@ class SoldierMixin:
             enemy.radio_timer = float(getattr(enemy, "radio_timer", 24.0)) - float(dt)
             if enemy.radio_timer <= 0:
                 enemy.radio_timer = random.uniform(26.0, 34.0)
-                if self._soldier_count() < 8:
+                # v2.17.0：增援只属于「事件中的部队」，平时不会有军官在野外叫人
+                if self._soldier_count() < 8 and self._soldier_event_active():
                     self._spawn_soldier_squad(
                         2, center=(enemy.x, enemy.y),
                         roles=["ENEMY_SOLDIER", "ENEMY_SPECIAL"], announce=False)
@@ -261,18 +292,51 @@ class SoldierMixin:
                     pass
             return True
 
-        if enemy.fire_timer <= 0 and _dist <= _ideal + _band + 60:
-            _burst = int(_prof["burst"]) or 1
-            _dmg_mult = 1.0
+        # v2.17.0：先推进「正在打的那一串连发」——每发之间留 burst_gap 的空档，
+        # 打完一串才回到 interval 冷却。观感是突突突的连射，而不是一次喷出一簇。
+        self._soldier_burst_step(enemy, dt, _ux, _uy, _prof)
+
+        if enemy.fire_timer <= 0 and int(getattr(enemy, "_burst_left", 0) or 0) <= 0 \
+                and _dist <= _ideal + _band + 60:
+            _burst = max(1, int(_prof["burst"]) or 1)
             _spread = float(_prof["spread"]) * (1.0 if diff_level(getattr(self, "config", None)) >= 2 else 0.8)
-            self._soldier_shoot(enemy, _ux, _uy, count=_burst, spread=_spread,
-                                damage_mult=_dmg_mult, color=_prof["tracer"],
-                                speed=12.5 if _burst <= 4 else 11.5)
+            enemy._burst_spread = _spread
+            enemy._burst_speed = 12.5 if _burst <= 4 else 11.5
+            enemy._burst_left = _burst
+            enemy._burst_gap = 0.0
             enemy.fire_timer = float(_prof["interval"]) / max(0.4, float(getattr(enemy, "aura_rate_mult", 1.0)))
+            # 第一发立刻出膛，后面的按 gap 排队
+            self._soldier_burst_step(enemy, 0.0, _ux, _uy, _prof)
         return True
 
+    def _soldier_burst_step(self, enemy, dt, ux, uy, prof):
+        """推进士兵当前这一串连发：倒计时到了就打一发出去。"""
+        _left = int(getattr(enemy, "_burst_left", 0) or 0)
+        if _left <= 0:
+            return
+        _gap = float(prof.get("burst_gap", 0.085) or 0.085)
+        enemy._burst_gap = float(getattr(enemy, "_burst_gap", 0.0) or 0.0) - float(dt)
+        # 一帧最多补 3 发，避免掉帧后一口气倾泻
+        _guard = 0
+        while int(getattr(enemy, "_burst_left", 0) or 0) > 0 \
+                and float(getattr(enemy, "_burst_gap", 0.0) or 0.0) <= 0.0 and _guard < 3:
+            _guard += 1
+            if self._bullet_budget_left() <= 0:
+                enemy._burst_left = 0
+                break
+            self._soldier_shoot(
+                enemy, ux, uy, count=1,
+                spread=float(getattr(enemy, "_burst_spread", prof["spread"]) or 0.0),
+                damage_mult=1.0, color=prof["tracer"],
+                speed=float(getattr(enemy, "_burst_speed", 12.5) or 12.5),
+                quiet=_guard > 1)
+            enemy._burst_left = int(getattr(enemy, "_burst_left", 0)) - 1
+            enemy._burst_gap = float(getattr(enemy, "_burst_gap", 0.0)) + _gap
+            if enemy._burst_left <= 0:
+                enemy._burst_gap = 0.0
+
     def _soldier_shoot(self, enemy, ux, uy, count=3, spread=0.07, damage_mult=1.0,
-                       color=(255, 200, 120), speed=12.5):
+                       color=(255, 200, 120), speed=12.5, quiet=False):
         """士兵开火：一组点射（子弹走敌方投射物链路）"""
         _base = math.atan2(uy, ux)
         enemy._muzzle_flash = 0.08
@@ -298,6 +362,8 @@ class SoldierMixin:
                     enemy.x, enemy.y, _ang, 118, color, lifetime=0.07, kind="tracer"))
             except Exception:
                 pass
+        if quiet:
+            return
         try:
             self.assets.play_sound_random(["shoot_rifle", "shoot_pistol", "crossbow"])
         except Exception:

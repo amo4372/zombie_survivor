@@ -534,6 +534,62 @@ class PlayingMixin:
                                 getattr(self, 'player3', None), getattr(self, 'player4', None))
                     if p is not None]
 
+    # ==================== v2.17.0 远程单位连发 ====================
+    def _queue_enemy_shot_volley(self, enemy, bullets, gap=0.075):
+        """把「一次性散射一簇」拆成「连续快射」：逐发按 gap 间隔出膛。
+
+        远程僵尸原本在 update() 里返回一个 bullet 列表，调用方一帧就把整簇打出去，
+        观感像霰弹枪；现在进队列，一发接一发地打。
+        """
+        try:
+            _q = list(getattr(enemy, "_shot_queue", []) or [])
+            _q.extend([b for b in (bullets or []) if isinstance(b, dict)])
+            enemy._shot_queue = _q
+            enemy._shot_gap = 0.0
+            enemy._shot_step = float(gap)
+        except Exception:
+            pass
+
+    def _tick_enemy_shot_queue(self, enemy, dt):
+        """推进某只敌人的连发队列（每帧最多补 3 发，掉帧不倾泻）"""
+        _q = getattr(enemy, "_shot_queue", None)
+        if not _q:
+            return
+        if not getattr(enemy, "alive", False):
+            enemy._shot_queue = []
+            return
+        _gap = float(getattr(enemy, "_shot_step", 0.075) or 0.075)
+        enemy._shot_gap = float(getattr(enemy, "_shot_gap", 0.0) or 0.0) - float(dt)
+        _guard = 0
+        while getattr(enemy, "_shot_queue", None) and enemy._shot_gap <= 0.0 and _guard < 3:
+            _guard += 1
+            _b = enemy._shot_queue.pop(0)
+            try:
+                _dx = float(_b.get("target_x", 0.0)) - float(_b.get("x", enemy.x))
+                _dy = float(_b.get("target_y", 0.0)) - float(_b.get("y", enemy.y))
+                _d = math.hypot(_dx, _dy)
+                if _d > 0 and self._bullet_budget_left() > 0:
+                    _spd = float(_b.get("speed", 7.0) or 7.0)
+                    _proj = Projectile(
+                        float(_b.get("x", enemy.x)), float(_b.get("y", enemy.y)),
+                        _dx / _d * _spd, _dy / _d * _spd,
+                        _b.get("damage", 10), _b.get("max_range", 460),
+                        _b.get("color", RED), _b.get("size", 4))
+                    _proj.is_enemy_bullet = True
+                    self.enemy_projectiles.append(_proj)
+                    try:
+                        self.slash_arcs.append(SlashArc(
+                            float(_b.get("x", enemy.x)), float(_b.get("y", enemy.y)),
+                            math.atan2(_dy, _dx), 120,
+                            _b.get("color", RED), lifetime=0.06, kind="tracer"))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            enemy._shot_gap = float(getattr(enemy, "_shot_gap", 0.0) or 0.0) + _gap
+        if not getattr(enemy, "_shot_queue", None):
+            enemy._shot_gap = 0.0
+
     def _alive_players(self):
         """存活（未倒地）的全部玩家，含 AI。"""
         return [p for p in self._all_players()
@@ -1906,6 +1962,14 @@ class PlayingMixin:
                 if _melee_bonus_speed != 1.0:
                     weapon.cooldown_timer = max(0.0, weapon.cooldown_timer / _melee_bonus_speed)
                 self.projectiles.extend(proj_list)
+                # v2.17.0：开火制造噪音——草丛里开枪等于把自己喊出去
+                if proj_list:
+                    try:
+                        self._mark_noise(self.player,
+                                         self._weapon_noise_radius(weapon),
+                                         1.35, kind="gun")
+                    except Exception:
+                        pass
                 # v2.9.15：本次射击消费完收敛散布，立刻清空，避免影响下一发
                 if _fire_angle is not None:
                     self.player._fire_spread = None
@@ -2002,6 +2066,12 @@ class PlayingMixin:
                 try:
                     self.horde_manager.boss_queue.insert(0, _bt)
                     self.horde_manager.boss_spawned_this_horde = False
+                    # v2.17.0：占位也要还回去，否则这场尸潮的 Boss 名额被白白吃掉
+                    try:
+                        self.horde_manager.boss_spawned_count = max(
+                            0, int(getattr(self.horde_manager, "boss_spawned_count", 1)) - 1)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
             spawn_type = None
@@ -2142,9 +2212,15 @@ class PlayingMixin:
                 _pf = self._player_is_protected(_pp)
                 if _pf:
                     continue
-                # v2.9.34：烟雾内的玩家对僵尸"隐身"（丧尸失去目标）
+                # v2.17.0：烟雾 / 草丛里的玩家对僵尸"隐身"（丧尸失去目标）。
+                # 但僵尸有听觉 —— 刚开过枪、放过技能、在草丛里狂奔的人会被声音暴露。
                 try:
                     if self.is_in_smoke(_pp.x, _pp.y):
+                        continue
+                except Exception:
+                    pass
+                try:
+                    if self.is_in_bush(_pp.x, _pp.y) and not self._player_noisy(_pp, enemy):
                         continue
                 except Exception:
                     pass
@@ -2171,6 +2247,11 @@ class PlayingMixin:
             if target_obj is None:
                 # 全员都在烟雾里：僵尸原地失去目标，不再追击/攻击
                 continue
+            # v2.17.0：先推进这只敌人的连发队列（远程僵尸的名额）
+            try:
+                self._tick_enemy_shot_queue(enemy, dt)
+            except Exception:
+                pass
             try:
                 trigger_hook(HOOK_ENEMY_UPDATE, enemy, dt)
             except Exception:
@@ -2470,20 +2551,20 @@ class PlayingMixin:
 
             # ===== 王某技能（枪械+死神镰刀双形态）=====
             elif result == "wang_gunfire":
-                # 枪械形态：6连发实体子弹朝玩家 + 曳光弹道（v2.16.2 加密加可见）
+                # 枪械形态：6连发实体子弹朝玩家 + 曳光弹道
+                # v2.17.0：真正打成「连发」——一发一发出膛，而不是六发同帧喷出
                 base_ang = math.atan2(self.player.y - enemy.y, self.player.x - enemy.x)
+                _volley = []
                 for _ in range(6):
                     ang = base_ang + random.uniform(-0.11, 0.11)
-                    proj = Projectile(
-                        enemy.x, enemy.y,
-                        math.cos(ang) * 8.6, math.sin(ang) * 8.6,
-                        int(enemy.damage * 0.72), 520, FIRE_ORANGE, 5
-                    )
-                    self.enemy_projectiles.append(proj)
-                    # 曳光弹道（火橙直线）
-                    self.slash_arcs.append(SlashArc(
-                        enemy.x, enemy.y, ang, 300, FIRE_ORANGE,
-                        lifetime=0.28, kind="tracer", end_angle_offset=0.3))
+                    _volley.append({
+                        "x": enemy.x, "y": enemy.y,
+                        "target_x": enemy.x + math.cos(ang) * 400.0,
+                        "target_y": enemy.y + math.sin(ang) * 400.0,
+                        "damage": int(enemy.damage * 0.72), "speed": 8.6,
+                        "max_range": 520, "color": FIRE_ORANGE, "size": 5,
+                    })
+                self._queue_enemy_shot_volley(enemy, _volley, gap=0.055)
                 self.assets.play_sound("shoot_pistol")
                 self.particles.spawn(enemy.x, enemy.y, FIRE_ORANGE, 6, (3, 6), (-2, 2), (0.2, 0.5))
 
@@ -2748,18 +2829,8 @@ class PlayingMixin:
                 self.particles.spawn_explosion(enemy.x, enemy.y, CHARCOAL, 30)
 
             elif isinstance(result, list):
-                # 远程僵尸散射子弹（list格式）
-                for bullet in result:
-                    dx = bullet["target_x"] - bullet["x"]
-                    dy = bullet["target_y"] - bullet["y"]
-                    d = math.hypot(dx, dy)
-                    if d > 0:
-                        proj = Projectile(
-                            bullet["x"], bullet["y"],
-                            dx / d * 7, dy / d * 7,
-                            bullet["damage"], 400, PURPLE, 4
-                        )
-                        self.enemy_projectiles.append(proj)
+                # v2.17.0：远程僵尸的「散射」改成连续快射（逐发出膛，不再一帧喷一簇）
+                self._queue_enemy_shot_volley(enemy, result, gap=0.08)
 
             elif isinstance(result, dict):
                 # Boss向某远程射击，生成投射物，复用现有远程敌人子弹格式

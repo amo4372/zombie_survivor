@@ -21,7 +21,9 @@ class WorldEventMixin:
 
     # 事件表：key -> (显示名, 最短持续, 最长持续, 最小开局秒数, 权重)
     WORLD_EVENTS = {
-        "patrol":     ("敌军巡逻队", 26.0, 34.0, 65.0, 14),
+        # v2.17.0：正规军移出常规刷新池后，巡逻/伏击/装甲侦察成为唯一出处，
+        # 所以三个带兵事件权重上调，保证「军队」这条线仍有存在感。
+        "patrol":     ("敌军巡逻队", 26.0, 34.0, 65.0, 20),
         "barrage":    ("敌炮兵压制", 14.0, 20.0, 95.0, 11),
         "supply":     ("补给空投", 18.0, 22.0, 60.0, 10),
         "horde":      ("尸潮涌动", 18.0, 26.0, 80.0, 13),
@@ -29,7 +31,8 @@ class WorldEventMixin:
         "fog":        ("浓雾", 20.0, 26.0, 70.0, 9),
         "bloodmoon":  ("血月", 18.0, 22.0, 150.0, 7),
         "jam":        ("通讯干扰", 10.0, 14.0, 120.0, 7),
-        "snipernest": ("狙击手伏击", 22.0, 28.0, 130.0, 8),
+        "snipernest": ("狙击手伏击", 22.0, 28.0, 130.0, 11),
+        "armored":    ("装甲侦察队", 24.0, 30.0, 210.0, 7),
         "sandstorm":  ("沙尘暴", 16.0, 22.0, 100.0, 6),
     }
 
@@ -38,6 +41,8 @@ class WorldEventMixin:
         self.world_event = None          # 当前事件 dict
         self.world_event_cd = 88.0       # 距下一次事件的冷却（v2.16.2：降低刷新频率）
         self.world_event_history = []
+        # v2.17.0：正规军事件窗口（>0 时允许军官呼叫增援，事件结束自然关闭）
+        self.soldier_event_timer = 0.0
         # 事件对全局的临时修正（结束时还原）
         self.ev_vision_mult = 1.0
         self.ev_enemy_speed_mult = 1.0
@@ -51,6 +56,13 @@ class WorldEventMixin:
             self._init_world_events()
         if getattr(self, "_net_is_client", lambda: False)():
             return
+
+        try:
+            if float(getattr(self, "soldier_event_timer", 0.0) or 0.0) > 0.0:
+                self.soldier_event_timer = max(
+                    0.0, float(self.soldier_event_timer) - float(dt))
+        except Exception:
+            pass
 
         ev = self.world_event
         if ev:
@@ -142,18 +154,28 @@ class WorldEventMixin:
             "bloodmoon": "血月升起来了，它们比平时更凶。",
             "jam": "通讯被干扰，装备冷却受影响。",
             "snipernest": "对面架起了狙击位，别暴露在开阔地。",
+            "armored": "对面装甲侦察队压进来了，找掩体！",
             "sandstorm": "沙尘暴来了，弹道会飘。",
         }.get(key, "战场态势变化。")
 
     def _world_event_begin(self, ev):
         key = ev["key"]
         if key == "patrol":
+            self.soldier_event_timer = float(ev.get("dur", 30.0)) + 4.0
             n = 3 + (1 if diff_level(getattr(self, "config", None)) >= 2 else 0)
             self._spawn_soldier_squad(n, roles=["ENEMY_SOLDIER", "ENEMY_SOLDIER",
                                                 "ENEMY_SPECIAL", "ENEMY_HEAVY"][:n])
         elif key == "snipernest":
+            self.soldier_event_timer = float(ev.get("dur", 26.0)) + 4.0
             self._spawn_soldier_squad(2, roles=["ENEMY_SNIPER", "ENEMY_SNIPER"], announce=False)
             self._bark("敌台", "猎手就位，等他们露头。", 2.6)
+        elif key == "armored":
+            # 装甲侦察：重机枪手 + 工兵 + 特种兵的混编小队，军官随队
+            self.soldier_event_timer = float(ev.get("dur", 28.0)) + 4.0
+            self._spawn_soldier_squad(
+                5, roles=["ENEMY_HEAVY", "ENEMY_SOLDIER", "ENEMY_SAPPER",
+                          "ENEMY_SPECIAL", "ENEMY_OFFICER"], announce=False)
+            self._bark("指挥部", "对面是装甲侦察队，带工兵——小心雷区与重机枪。", 3.4)
         elif key == "supply":
             self._world_event_supply_drop(ev, 3)
         elif key == "barrage":
@@ -200,6 +222,9 @@ class WorldEventMixin:
 
     def _world_event_end(self, ev):
         key = ev["key"]
+        # v2.17.0：带兵事件结束 → 正规军事件窗口立即关闭
+        if key in ("patrol", "snipernest", "armored"):
+            self.soldier_event_timer = 0.0
         if key in ("blackout", "fog", "sandstorm"):
             self.ev_vision_mult = 1.0
             self.ev_accuracy_mult = 1.0
@@ -226,6 +251,7 @@ class WorldEventMixin:
             "jam": "通讯恢复。",
             "snipernest": "狙击位安静了。",
             "sandstorm": "沙尘过了。",
+            "armored": "装甲侦察队撤了。",
         }.get(key, "战况恢复。")
 
     # ---- 炮击 ----

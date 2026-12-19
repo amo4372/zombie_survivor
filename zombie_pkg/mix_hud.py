@@ -227,9 +227,13 @@ class HudMixin:
         # 触控模式下显示按钮，键盘模式下隐藏
         self.throwable_caster.visible = (self.config.control_mode == ControlMode.TOUCH or getattr(self, 'is_android', False))
         # 投掷物选择系统
-        self.throwable_types = ["incendiary", "smoke", "cluster", "emp"]
-        self.throwable_names = {"incendiary": "燃烧弹", "smoke": "烟雾弹", "cluster": "集束炸弹", "emp": "EMP脉冲弹"}
-        self.throwable_colors = {"incendiary": (255, 100, 0), "smoke": (160, 160, 160), "cluster": (255, 165, 0), "emp": (0, 200, 255)}
+        self.throwable_types = ["incendiary", "smoke", "cluster", "emp", "mine"]
+        self.throwable_names = {"incendiary": "燃烧弹", "smoke": "烟雾弹",
+                                "cluster": "集束炸弹", "emp": "EMP脉冲弹",
+                                "mine": "反步兵地雷"}
+        self.throwable_colors = {"incendiary": (255, 100, 0), "smoke": (160, 160, 160),
+                                 "cluster": (255, 165, 0), "emp": (0, 200, 255),
+                                 "mine": (196, 214, 170)}
         self.selected_throwable = "incendiary"  # 当前选中的投掷物
         # Q键投掷物状态
         self.key_q_press_start = 0
