@@ -128,7 +128,10 @@ check(bool(_ok), "壁垒释放成功")
 check(len(g.arc_barriers) == 1, "场上生成一面壁垒")
 _b = g.arc_barriers[0]
 check(_b["hp"] > 0 and _b["radius"] > 0, "壁垒拥有独立耐久与半径")
-check(abs(_b["x"] - p.x) > 1, "壁垒部署在玩家前方（固定位置）")
+# v2.18.0：改为 360° 环形壁垒，圆心就落在施放者脚下，整圈封闭
+check(abs(_b["x"] - p.x) <= 2 and abs(_b["y"] - p.y) <= 2,
+      "壁垒改为环墙，圆心在施放者脚下")
+check(abs(float(_b.get("half", 0.0)) - math.pi) < 1e-6, "壁垒是 360° 整圈")
 
 # 敌弹（无 owner）穿过弧面 → 被吸收
 class _FakeProj:

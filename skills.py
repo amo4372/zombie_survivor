@@ -394,6 +394,21 @@ class SkillTree:
                                       4: "壁垒·山：耐久 900，持续 18 秒，敌人撞击壁垒时受到反震",
                                       5: "壁垒·天堑：弧长 170°，耐久 1120，持续 20 秒，破碎时释放正面震荡"},
                   lore="岚川工兵把边境哨所的折叠装甲板改成了单兵可部署的弧形掩体。它不挡自己人，只挡那些已经不再认得门牌的东西。"),
+            # v2.18.0：折光迷彩（仅光学隐身）
+            Skill(SkillType.OPTICAL_CLOAK, "折光迷彩",
+                  "只折光、不消音：视觉上从感染者眼中消失，但枪声、技能声、脚步声照样把它们引来，子弹也照样能打中你",
+                  5, icon_color=(150, 235, 210),
+                  requires=[(SkillType.SPEED_UP, 1)], is_active=True, weight=1.5,
+                  base_radius=0, radius_per_level=0,
+                  max_level_bonus="静默行军：隐身期间移动不再额外扬尘，脚步声更轻",
+                  level_descriptions={
+                      1: "折光膜：光学隐身 4 秒，开火不破隐",
+                      2: "相位错位：隐身 5 秒，开火与技能的噪音半径 -15%",
+                      3: "光路折叠：隐身 6 秒，噪音半径 -25%",
+                      4: "镜面皮肤：隐身 7 秒，噪音半径 -35%",
+                      5: "静默行军：隐身 8 秒，噪音半径 -45%，移动不再扬起尘迹"},
+                  lore="归民管它叫「折光」：把光绕开身体，人就没了影子。"
+                       "但它只骗眼睛 —— 那些东西本来就不用眼睛。"),
             # v2.14.0：火炮支援（远方弧线炮弹，无落点预警圈）
             Skill(SkillType.ARTILLERY, "远火支援", "呼叫后方火炮群：多枚炮弹沿弧线从远方飞来，随机覆盖目标区域；不显示落点预警圈",
                   # v2.16.2：远火不再要求先点空袭，权重上调 —— 炮术分支能早点起手
@@ -676,7 +691,7 @@ class SkillTree:
                  "FROST_ENCHANT", "POISON_ENCHANT", "MELEE_DAMAGE", "MELEE_SPEED",
                  "BERSERKER", "COMBO_MASTER", "WAR_CRY"},
         "机动": {"SPEED_UP", "DASH", "DODGE_CHANCE", "BLINK", "GRAPPLE_PULL",
-                 "PICKUP_RANGE", "FEARLESS_CHARGE"},
+                 "PICKUP_RANGE", "FEARLESS_CHARGE", "OPTICAL_CLOAK"},
         "战术": {"TURRET", "SCAN", "TIME_SLOW", "COOLDOWN_REDUCTION", "KILL_CD_SLASH",
                  "EXP_BOOST", "LIFE_STEAL", "BLOODLUST", "ELEMENTAL_MASTERY",
                  "VEHICLE_SUMMON", "MELEE_LIFESTEAL", "MELEE_RANGE", "ADRENALINE"},
@@ -865,7 +880,8 @@ SKILL_LORE = {
     "MINIGUN_OVERDRIVE": "加特林过热时枪管会发白。操作员说，那是它笑的样子。",
     "RAILGUN_ANNIHILATION": "轨道炮蓄能的声音，像有人在很远的地方拉长了一口气。射线过后，那口气就断了。",
     "PLASMA_OVERLOAD": "把线圈的保险全部拔掉。那一瞬，枪口比太阳还亮，而你会忘记呼吸。",
-    "BULWARK": "岚川工兵把边境哨所的折叠装甲板改成了单兵可部署的弧形掩体。它不挡自己人，只挡那些已经不再认得门牌的东西。",
+    "BULWARK": "岚川工兵把边境哨所的折叠装甲板改成了单兵可部署的环形掩体。它不挡自己人，只挡那些已经不再认得门牌的东西。",
+    "OPTICAL_CLOAK": "归民管它叫「折光」：把光绕开身体，人就没了影子。但它只骗眼睛 —— 那些东西本来就不用眼睛。",
     "ARTILLERY": "炮兵团在通讯中断后仍然守着最后一条射击诸元。只要前沿还有人报坐标，远方的炮口就会替他们说话。",
     "SUICIDE_DRONE": "游隼不是鸟，是岚川无人机连给一次性攻击机起的绰号。它们出巢时总是成群，回来时从来不满编。",
     "GUIDED_ROCKET": "猎隼的操作员要做的只有两件事：把十字线压在目标上，然后在最后一秒相信自己。",

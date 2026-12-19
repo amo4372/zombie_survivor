@@ -144,7 +144,18 @@ class DevMixin:
             except Exception:
                 positions = []
             pad = 8
-            if positions:
+            lay = None
+            try:
+                lay = g._dev_layout(idx)
+            except Exception:
+                lay = None
+            if lay is not None:
+                # v2.18.0：滑动栏面板 —— 底板高度锁在视口内，不再被按钮数量撑出屏幕
+                min_x = lay["x"] - 22
+                max_x = lay["x"] + lay["bw"] + pad
+                min_y = lay["top"] - pad
+                max_y = lay["top"] + lay["avail"] + pad
+            elif positions:
                 min_x = min(p[0] for p in positions) - pad
                 max_x = max(p[0] for p in positions) + g.DEV_PANEL_BTN_W + pad
                 min_y = min(p[1] for p in positions) - pad
@@ -167,10 +178,44 @@ class DevMixin:
                 pass
             tip = g.font_small.render("F9/F10 开关面板", True, (150, 150, 160))
             self.screen.blit(tip, (bg.left + 6, bg.bottom + 2))
-            # 按钮
+            # 按钮（只画视口内的那一段）
+            _top = bg.top + pad
+            _bot = bg.bottom - pad
+            _prev_clip = self.screen.get_clip()
+            try:
+                self.screen.set_clip(bg)
+            except Exception:
+                pass
             for i, btn in enumerate(st.buttons):
                 if i >= len(positions):
                     break
+                _by = positions[i][1]
+                if _by < _top - 4 or _by + g.DEV_PANEL_BTN_H > _bot + 4:
+                    continue
                 btn.base_x, btn.base_y = positions[i]
                 btn.draw(self.screen, g.font_large, 1.0)
+            # v2.18.0 滑动栏（滑轨 + 比例滑块），手机端按住它拖动翻页
+            try:
+                if lay is not None:
+                    rail = g._dev_scroll_rail_rect(idx)
+                    pygame.draw.rect(self.screen, (28, 48, 28), rail, border_radius=4)
+                    pygame.draw.rect(self.screen, (70, 120, 70), rail, 1, border_radius=4)
+                    _maxs = float(lay.get("max_scroll", 0.0) or 0.0)
+                    if _maxs > 0.5:
+                        _ratio = min(1.0, float(lay["avail"]) / max(1.0, float(lay["content_h"])))
+                        _kh = max(24, int(rail.height * _ratio))
+                        _ky = rail.y + int((rail.height - _kh) * (float(st.scroll) / _maxs))
+                        pygame.draw.rect(self.screen, (120, 220, 120),
+                                         pygame.Rect(rail.x + 2, _ky, rail.width - 4, _kh),
+                                         border_radius=4)
+                    else:
+                        pygame.draw.rect(self.screen, (90, 150, 90),
+                                         pygame.Rect(rail.x + 2, rail.y + 2, rail.width - 4,
+                                                     max(12, rail.height // 6)), border_radius=4)
+            except Exception:
+                pass
+            try:
+                self.screen.set_clip(_prev_clip)
+            except Exception:
+                pass
         del sw, scale

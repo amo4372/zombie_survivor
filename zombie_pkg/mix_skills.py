@@ -1658,7 +1658,12 @@ class SkillsMixin:
 
     # ==================== v2.14.0 磐石壁垒 ====================
     def _bulwark_half_angle(self, level):
-        return math.radians({1: 65.0, 2: 65.0, 3: 75.0, 4: 75.0, 5: 85.0}.get(int(level), 65.0))
+        """v2.18.0：磐石壁垒改为 360° 全环（不再只挡正面）。
+
+        用户口径：一整圈都挡，敌方玩家进不来，只有友方（含机动支援士兵）
+        能自由穿行。所以这半角恒为 π —— 所有依赖 half 的求交/渲染自然闭环。
+        """
+        return math.pi
 
     # ==================== v2.15.0 新增技能 ====================
     def _skill_suicide_drone(self, angle=None, distance_ratio=1.0):
@@ -2625,6 +2630,27 @@ class SkillsMixin:
                     elif tgt is None:
                         # 站定后朝阵位外侧（环形朝外 / 前压朝前）
                         u["angle"] = _sbear
+                # ===== v2.18.0：主人倒地 → 不顾一切扑回来救 =====
+                if _owner is not None and getattr(_owner, "downed", False):
+                    try:
+                        if not u.get("rescue_bark"):
+                            u["rescue_bark"] = True
+                            self._bark("突击班长", "核心倒了！全员回防，把人拖起来！", 3.8)
+                            self.floating_texts.append(FloatingText(
+                                float(getattr(_owner, "x", u["x"])),
+                                float(getattr(_owner, "y", u["y"])) - 64,
+                                "援军回防救援", color=(150, 230, 190), lifetime=2.0))
+                        _odx = float(_owner.x) - u["x"]
+                        _ody = float(_owner.y) - u["y"]
+                        _od = math.hypot(_odx, _ody)
+                        if _od > 44.0:
+                            _oang = math.atan2(_ody, _odx)
+                            u["angle"] = _oang
+                            _osp = min(float(u.get("speed", 120)) * float(dt) * 1.3, _od - 40.0)
+                            u["x"] += math.cos(_oang) * _osp
+                            u["y"] += math.sin(_oang) * _osp
+                    except Exception:
+                        pass
                 # 敌方投射物命中
                 for _pr in list(getattr(self, "enemy_projectiles", []) or []):
                     try:
@@ -2704,10 +2730,10 @@ class SkillsMixin:
             return False
         lv = max(1, int(sk.current_level))
         facing = math.radians(float(self.player.facing_angle or 0.0)) if angle is None else float(angle)
-        radius = float(110 + 8 * (lv - 1))
-        # 壁垒圆心在玩家前方 0.62R，弧面落在约 1.62R 处；固定后不再跟随。
-        cx = float(self.player.x) + math.cos(facing) * radius * 0.62
-        cy = float(self.player.y) + math.sin(facing) * radius * 0.62
+        radius = float(118 + 9 * (lv - 1))
+        # v2.18.0：360° 环墙——圆心就放在施放者脚下，整圈把人和阵地圈起来
+        cx = float(self.player.x)
+        cy = float(self.player.y)
         hp = float(360 + 190 * lv)
         if not hasattr(self, 'arc_barriers'):
             self.arc_barriers = []
@@ -2723,7 +2749,7 @@ class SkillsMixin:
         })
         self.floating_texts.append(FloatingText(
             self.player.x, self.player.y - 56,
-            "磐石壁垒展开 · 耐久 %d" % int(hp), color=(210, 190, 140), lifetime=1.8))
+            "磐石壁垒展开 360° · 耐久 %d" % int(hp), color=(210, 190, 140), lifetime=1.8))
         self.particles.spawn_explosion(cx, cy, (196, 174, 126), 22)
         self.assets.play_sound_random(["bash", "shield_block", "ui_click"])
         return True
@@ -2788,6 +2814,77 @@ class SkillsMixin:
             return True
         return False
 
+    def _bulwark_contains(self, b, x, y, pad=0.0):
+        try:
+            return math.hypot(float(x) - float(b["x"]), float(y) - float(b["y"])) < \
+                float(b["radius"]) - float(pad)
+        except Exception:
+            return False
+
+    def _bulwark_eject_hostile(self, obj, dt=0.0, is_player=True):
+        """把敌对玩家/敌方支援单位挤出环墙。
+
+        360° 环墙的语义：**进不去**。所以不管是「从外面撞上来」还是
+        「墙立起来时已经在圈里」，一律推到环外；友方（同队）完全不受影响，
+        可以从任意方向自由穿行 —— 包括机动支援的士兵。
+        """
+        try:
+            if obj is None or not isinstance(getattr(self, "arc_barriers", None), list):
+                return
+            _is_dict = isinstance(obj, dict)
+            if _is_dict:
+                _team = int(obj.get("team", obj.get("team_id", 0)) or 0)
+                _x = float(obj.get("x", 0.0))
+                _y = float(obj.get("y", 0.0))
+                _sz = float(obj.get("size", 18) or 18)
+            else:
+                _team = int(getattr(obj, "team_id", getattr(obj, "team", 0)) or 0)
+                _x = float(getattr(obj, "x", 0.0))
+                _y = float(getattr(obj, "y", 0.0))
+                _sz = float(getattr(obj, "size", 18) or 18)
+            for b in list(self.arc_barriers):
+                if int(b.get("team", 0)) == _team:
+                    continue
+                _dx, _dy = _x - float(b["x"]), _y - float(b["y"])
+                _d = math.hypot(_dx, _dy)
+                _min_d = float(b["radius"]) + _sz * 0.5
+                if _d >= _min_d:
+                    continue
+                if _d < 1e-4:
+                    _dx, _dy, _d = 1.0, 0.0, 1.0
+                _nx = float(b["x"]) + _dx / _d * _min_d
+                _ny = float(b["y"]) + _dy / _d * _min_d
+                if _is_dict:
+                    obj["x"], obj["y"] = _nx, _ny
+                else:
+                    obj.x, obj.y = _nx, _ny
+                _x, _y = _nx, _ny
+                b["flash"] = max(float(b.get("flash", 0.0)), 0.1)
+                if is_player:
+                    try:
+                        self.floating_texts.append(FloatingText(
+                            _x, _y - 46, "环墙挡住了去路", color=(210, 190, 140), lifetime=0.8))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _bulwark_block_players(self, dt=0.0):
+        """每帧把所有敌对玩家/敌方支援单位推出环墙（v2.18.0）。"""
+        try:
+            if not getattr(self, "arc_barriers", None):
+                return
+            for _p in self._all_players():
+                if _p is None or not getattr(_p, "alive", True):
+                    continue
+                self._bulwark_eject_hostile(_p, dt, is_player=True)
+            for _u in list(getattr(self, "support_units", []) or []):
+                if not _u.get("alive", True):
+                    continue
+                self._bulwark_eject_hostile(_u, dt, is_player=False)
+        except Exception:
+            pass
+
     def _bulwark_block_enemy(self, enemy, dt):
         """阻挡敌人穿过弧面，并对壁垒造成持续撞击伤害。"""
         try:
@@ -2805,9 +2902,7 @@ class SkillsMixin:
                 margin = min(math.radians(28.0), math.asin(min(0.95, (esz + 12.0) / max(1.0, b["radius"]))))
                 if diff > b["half"] + margin:
                     continue
-                # 只处理贴近弧面的敌人；远处正常接近，内侧（玩家一侧）不推
-                if d < b["radius"] - esz - 8:
-                    continue
+                # v2.18.0：360° 全环——贴外侧的挡在门外，已经钻进圈里的也一并推出去
                 if d > b["radius"] + esz + 20:
                     continue
                 # 推回外侧，并给一点切向滑动，避免卡死

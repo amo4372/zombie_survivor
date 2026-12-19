@@ -1019,6 +1019,11 @@ class InputMixin:
             ("+5000金币", (200, 170, 60), "coins"),
             ("+5000经验", (90, 160, 200), "exp"),
             ("满血满弹", (60, 200, 120), "full_heal"),
+            # v2.18.0 开发者便利项
+            ("全部满级", (120, 230, 190), "max_all_skills"),
+            ("投掷物全满", (200, 200, 110), "fill_throwables"),
+            (f"无限子弹:{'开' if st.infinite_ammo else '关'}", (110, 190, 230), "infinite_ammo"),
+            (f"无开火间隔:{'开' if st.no_fire_delay else '关'}", (230, 150, 110), "no_fire_delay"),
             ("直接下一章", (200, 120, 60), "next_chapter"),
             ("关闭面板", (130, 60, 60), "close"),
         ]
@@ -1061,29 +1066,47 @@ class InputMixin:
                 _out.append(_v)
         return _out
 
-    def _dev_panel_positions(self, index=1):
-        """面板按钮的全局屏幕坐标（分屏时锁在各自视口内，超高自动双列）"""
-        st = self._dev_state(index)
-        n = len(st.buttons)
+    def _dev_layout(self, index=1):
+        """面板布局参数：按钮尺寸 / 顶部 / 可视高度 / 内容总高。
+
+        v2.18.0：按钮已经多到一屏放不下了（旧版会把 24 个按钮硬塞进半屏，
+        手机端直接糊成一片）。现在改成**单列 + 竖向滑动栏**：一屏只放得下几行，
+        手指在左侧滑轨上拖动（或滚轮）就能翻到后面那一截。
+        """
         rect = self._dev_viewport_rect(index)
         rx, ry, rw, rh = rect
-        bw, bh, gap = 150, 36, 6
+        bw, bh, gap = 150, 36, 7
         spacing = bh + gap
         top = ry + self.DEV_PANEL_TOP
-        rows = n
-        if n and (top + rows * spacing > ry + rh):
-            if rw >= bw * 2 + gap + 24:
-                rows = (n + 1) // 2      # 视口够宽 → 双列
-            else:
-                avail = max(bh, rh - self.DEV_PANEL_TOP)
-                spacing = max(bh, avail // max(1, n))
+        avail = max(bh, (ry + rh - 12) - top)
+        st = self._dev_state(index)
+        n = max(1, len(st.buttons))
+        content_h = n * spacing
+        return {"rect": rect, "x": rx + rw - bw - 10, "top": top,
+                "bw": bw, "bh": bh, "gap": gap, "spacing": spacing,
+                "avail": avail, "content_h": content_h,
+                "max_scroll": max(0.0, content_h - avail)}
+
+    def _dev_scroll_to(self, index, value):
+        st = self._dev_state(index)
+        lay = self._dev_layout(index)
+        st.scroll = max(0.0, min(float(lay["max_scroll"]), float(value)))
+        return st.scroll
+
+    def _dev_scroll_rail_rect(self, index=1):
+        lay = self._dev_layout(index)
+        x = lay["x"] - 16
+        return pygame.Rect(int(x), int(lay["top"]), 12, int(lay["avail"]))
+
+    def _dev_panel_positions(self, index=1):
+        """面板按钮的全局屏幕坐标（单列 + 竖向滚动）"""
+        st = self._dev_state(index)
+        lay = self._dev_layout(index)
+        self._dev_scroll_to(index, st.scroll)
         out = []
-        for i in range(n):
-            c = i // rows if rows else 0
-            r = i % rows if rows else 0
-            x = rx + rw - (c + 1) * (bw + gap) + gap
-            y = top + r * spacing
-            out.append((int(x), int(y)))
+        for i in range(len(st.buttons)):
+            y = lay["top"] + i * lay["spacing"] - float(st.scroll)
+            out.append((int(lay["x"]), int(y)))
         return out
 
     def _update_dev_panel(self, mouse_pos, mouse_pressed, touch_events, scale):
@@ -1097,10 +1120,38 @@ class InputMixin:
             if not st.buttons:
                 self._rebuild_dev_buttons(idx)
             pos = self._dev_panel_positions(idx)
+            rect = self._dev_viewport_rect(idx)
+            rail = self._dev_scroll_rail_rect(idx)
+            lay = self._dev_layout(idx)
+            # v2.18.0 滑动栏：滚轮（桌面）或按住滑轨拖动（手机）
+            for te in list(touch_events or []):
+                try:
+                    _ty = str(te.get("type", ""))
+                    _tp = te.get("pos", (-1, -1))
+                    if _ty == "wheel" and rect.collidepoint(_tp):
+                        self._dev_scroll_to(idx, st.scroll - float(te.get("dy", 0) or 0) * 46.0)
+                    elif _ty == "down" and rail.collidepoint(_tp):
+                        st.scroll_drag = te.get("id", -1)
+                        st.scroll_drag_y = _tp[1]
+                        st.scroll_drag_track = float(max(1, rail.height))
+                    elif _ty == "move" and st.scroll_drag is not None and st.scroll_drag == te.get("id", None):
+                        _dy = _tp[1] - st.scroll_drag_y
+                        st.scroll_drag_y = _tp[1]
+                        _ratio = float(lay["content_h"]) / float(max(1, rail.height))
+                        self._dev_scroll_to(idx, st.scroll + _dy * _ratio)
+                    elif _ty == "up" and st.scroll_drag is not None and st.scroll_drag == te.get("id", None):
+                        st.scroll_drag = None
+                except Exception:
+                    continue
+            _top = lay["top"]
+            _bot = lay["top"] + lay["avail"]
             for i, btn in enumerate(st.buttons):
                 if i >= len(pos):
                     break
                 btn.base_x, btn.base_y = pos[i]
+                # 滚出可视区的按钮不参与命中（否则点到的是看不见的按钮）
+                if pos[i][1] < _top - 4 or pos[i][1] + lay["bh"] > _bot + 4:
+                    continue
                 # 注意：坐标已是屏幕像素，Button 内部不再缩放（传 scale=1.0）
                 if btn.update(mouse_pos, mouse_pressed, touch_events, 1.0):
                     self._dev_action(idx, getattr(btn, 'dev_action', ''))
@@ -1284,6 +1335,41 @@ class InputMixin:
                     logger.warning(f"下一章失败: {_e}")
             else:
                 self._dev_notify(idx, "仅故事模式可用", (200, 200, 210))
+        elif action == "max_all_skills":
+            # v2.18.0：把该玩家技能树上所有技能一次点到满级
+            try:
+                _n = 0
+                for _sk in list(getattr(getattr(player, "skill_tree", None), "skills", []) or []):
+                    if int(getattr(_sk, "current_level", 0) or 0) < int(getattr(_sk, "max_level", 1) or 1):
+                        _sk.current_level = int(getattr(_sk, "max_level", 1) or 1)
+                        _n += 1
+                if player is not None and hasattr(player, "_update_stats"):
+                    player._update_stats()
+                self._dev_notify(idx, f"全部技能满级（{_n} 项）", (120, 240, 190))
+            except Exception as _e:
+                logger.log_exception(_e)
+                self._dev_notify(idx, "满级失败", (255, 140, 140))
+        elif action == "fill_throwables":
+            # v2.18.0：投掷物（燃烧/烟雾/集束/EMP/地雷）一次补满
+            try:
+                if player is not None:
+                    _tv = getattr(player, "throwables", None)
+                    if not isinstance(_tv, dict):
+                        _tv = {}
+                        player.throwables = _tv
+                    for _k in ("incendiary", "smoke", "cluster", "emp", "mine"):
+                        _tv[_k] = max(int(_tv.get(_k, 0) or 0), 9)
+                self._dev_notify(idx, "投掷物已补满", (220, 220, 130))
+            except Exception as _e:
+                logger.log_exception(_e)
+        elif action == "infinite_ammo":
+            st.infinite_ammo = not st.infinite_ammo
+            st.apply_to(player)
+            self._dev_notify(idx, f"无限子弹:{'开' if st.infinite_ammo else '关'}", (110, 200, 240))
+        elif action == "no_fire_delay":
+            st.no_fire_delay = not st.no_fire_delay
+            st.apply_to(player)
+            self._dev_notify(idx, f"无开火间隔:{'开' if st.no_fire_delay else '关'}", (235, 160, 110))
         elif action == "close":
             st.panel_open = False
         # 状态文字可能变了 → 重建按钮

@@ -18,7 +18,9 @@ class DevPlayerState:
     """单个玩家的开发者状态（v2.5.8）"""
 
     __slots__ = ("index", "label", "god", "zombie_immune", "panel_open",
-                 "buttons", "tp_target", "disable_zombie_spawn", "skill_pick")
+                 "buttons", "tp_target", "disable_zombie_spawn", "skill_pick",
+                 "infinite_ammo", "no_fire_delay", "scroll", "scroll_drag",
+                 "scroll_drag_y", "scroll_drag_track")
 
     def __init__(self, index=1, label="P1"):
         self.index = index
@@ -30,6 +32,13 @@ class DevPlayerState:
         self.tp_target = 0          # 传送目标玩家序号（0=未选择）
         self.disable_zombie_spawn = False  # v2.6.0：禁用僵尸刷新
         self.skill_pick = 0                # v2.9.32：开发者面板当前选中的待升级技能下标
+        # v2.18.0：开发者开关与滚动栏
+        self.infinite_ammo = False         # 无限子弹（不消耗弹匣、不触发换弹）
+        self.no_fire_delay = False         # 无开火间隔（射速上限打开）
+        self.scroll = 0.0                  # 面板滚动偏移（像素）
+        self.scroll_drag = None            # 正在拖动滚动栏的触控 id
+        self.scroll_drag_y = 0
+        self.scroll_drag_track = 1.0
 
     # ---------- 显示 ----------
     @property
@@ -54,6 +63,9 @@ class DevPlayerState:
         try:
             player.dev_god = bool(self.god)
             player.dev_zombie_immune = bool(self.zombie_immune)
+            # v2.18.0：开发者武器开关（weapons.Weapon.fire 会读这两个字段）
+            player.dev_infinite_ammo = bool(self.infinite_ammo)
+            player.dev_no_fire_delay = bool(self.no_fire_delay)
         except Exception:
             pass
 
@@ -64,6 +76,10 @@ class DevPlayerState:
         self.panel_open = False
         self.tp_target = 0
         self.disable_zombie_spawn = False
+        self.infinite_ammo = False
+        self.no_fire_delay = False
+        self.scroll = 0.0
+        self.scroll_drag = None
         self.buttons = []
 
 

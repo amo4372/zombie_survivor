@@ -52,8 +52,12 @@ g.enemies.append(sold)
 sold.fire_timer = 0.0
 g.enemy_projectiles = []
 g._update_soldier(sold, 0.016, p, p.x - sold.x, p.y - sold.y)
+# v2.17.0 起士兵是"连续快速连发"：一帧一发，靠 burst_gap 拉开间隔，
+# 所以这里按帧推进，统计一整串里的总弹数（旧断言是一次调用喷出一簇）。
+for _i in range(40):
+    g._update_soldier(sold, 0.016, p, p.x - sold.x, p.y - sold.y)
 _shots = list(g.enemy_projectiles)
-check(len(_shots) >= 4, "列兵一次点射打出 4 发以上", len(_shots))
+check(len(_shots) >= 4, "列兵一串点射打出 4 发以上", len(_shots))
 if _shots:
     _spd = math.hypot(_shots[0].vx, _shots[0].vy)
     check(_spd <= 26, "子弹速度是每帧像素量级（不再是 760/帧）", round(_spd, 1))

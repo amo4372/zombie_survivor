@@ -1310,7 +1310,11 @@ class PlayMixin:
                 except Exception:
                     pass
             else:
-                player.draw(self.screen, cam_x, cam_y, self.game.font, scale)
+                # v2.18.0：折光迷彩 —— 只折光，所以人还在，只是几乎看不见
+                if float(getattr(player, "optical_cloak_timer", 0.0) or 0.0) > 0.0:
+                    self._draw_cloaked_player(player, cam_x, cam_y, scale)
+                else:
+                    player.draw(self.screen, cam_x, cam_y, self.game.font, scale)
                 draw_frozen_overlay(self.screen, player, cam_x, cam_y, scale)
                 # v2.9.18：格挡特效统一在函数末尾按「本视口主人」画一次。
                 # 旧版在遍历所有玩家的循环里对每个人都画，循环变量还
@@ -1717,6 +1721,12 @@ class PlayMixin:
             if getattr(self.game, 'falsegod', None):
                 from zombie_pkg.mix_falsegod import draw_falsegod
                 draw_falsegod(self.game, self.screen, player)
+        except Exception:
+            pass
+
+        # v2.18.0：草丛憋闷——只在**当前玩家自己的视口**上加黑，同屏双人各算各的
+        try:
+            self._draw_bush_suffocation(player, viewport_x, _ui_scale)
         except Exception:
             pass
 
@@ -3441,7 +3451,12 @@ class PlayMixin:
             except Exception:
                 pass
         # ---- 导弹视角 HUD ----
-        if isinstance(_gr, dict) and getattr(self.game, "missile_view", None):
+        # v2.18.0：同屏双人时，只有**发射者自己的视口**才显示接管 HUD，
+        # 另一个玩家的屏幕不再跟着出现「猎隼巡航弹 HP…」（导弹本体仍然看得见）
+        _mv_hud = getattr(self.game, "missile_view", None)
+        _hud_owner = getattr(self, '_view_owner', None) or getattr(self.game, "player", None)
+        _mv_owner_hud = _mv_hud.get("owner") if isinstance(_mv_hud, dict) else None
+        if isinstance(_gr, dict) and isinstance(_mv_hud, dict) and _mv_owner_hud is _hud_owner:
             try:
                 _font = _cjk_font(max(14, int(18 * scale)))
                 _hp = max(0, int(_gr.get("hp", 0)))
@@ -3836,9 +3851,15 @@ class PlayMixin:
                                   int(_bw * _pct), max(2, int(4 * scale))))
 
     def _draw_noise_rings(self, cam_x, cam_y, scale=1.0):
-        """噪音波纹：开火/技能/冲刺时地面上扩散的一圈淡白环（给「僵尸听得见」一个可见反馈）"""
+        """噪音波纹：只在**草里**发出动静时才画。
+
+        v2.18.0：开阔地开枪时，子弹和枪口焰已经说明"我很吵"，地面再一直滚波纹太吵；
+        波纹只在草丛里出现，用来提示「你现在正在暴露自己」。
+        """
         _rings = getattr(self.game, "noise_rings", None) or []
         for nr in _rings:
+            if not nr.get("in_bush", False):
+                continue
             _p = min(1.0, float(nr.get("t", 0.0)) / max(0.01, float(nr.get("dur", 0.55))))
             _r = max(6, int(min(float(nr.get("r", 200.0)), 260.0) * (0.45 + 0.55 * _p) * scale))
             _a = int(90 * (1.0 - _p))
@@ -3849,6 +3870,102 @@ class PlayMixin:
             _s = pygame.Surface((_r * 2, _r * 2), pygame.SRCALPHA)
             pygame.draw.circle(_s, (230, 235, 245, _a), (_r, _r), _r, max(1, int(2 * scale)))
             self.screen.blit(_s, (sx - _r, sy - _r))
+
+    # ==================== v2.18.0 折光迷彩 / 草丛憋闷 ====================
+    def _draw_cloaked_player(self, p, cam_x, cam_y, scale=1.0):
+        """光学隐身：本体只留一层会晃的折光轮廓 + 干扰波纹。
+
+        刻意不做"完全透明"：脚边的轻微扭曲和轮廓噪点能让本人知道自己站哪，
+        对手也能隐约看出空气在动 —— 这就是"仅光学隐身"该有的样子。
+        """
+        try:
+            _sx = int((float(p.x) - cam_x) * scale)
+            _sy = int((float(p.y) - cam_y) * scale)
+            _r = int(max(26, float(getattr(p, "radius", 20) or 20) * 2.4 * scale))
+            _sz = _r * 2 + 24
+            surf = pygame.Surface((_sz, _sz), pygame.SRCALPHA)
+            # 把玩家画到临时层：换算一个"让本人落在临时层中心"的相机偏移
+            try:
+                _cx_off = float(p.x) - (_sz / 2.0) / max(0.001, float(scale))
+                _cy_off = float(p.y) - (_sz / 2.0) / max(0.001, float(scale))
+                p.draw(surf, _cx_off, _cy_off, self.game.font, scale)
+            except Exception:
+                pass
+            surf.set_alpha(46)
+            self.screen.blit(surf, (_sx - _sz // 2, _sy - _sz // 2))
+            # 折光轮廓（呼吸式透明圆环）
+            _tk = pygame.time.get_ticks() / 1000.0
+            _a = int(70 + 40 * (0.5 + 0.5 * math.sin(_tk * 6.0)))
+            _ring = pygame.Surface((_r * 2 + 8, _r * 2 + 8), pygame.SRCALPHA)
+            pygame.draw.ellipse(_ring, (150, 235, 210, _a),
+                                (2, 2, _r * 2 + 4, _r * 2 + 4), max(1, int(2 * scale)))
+            pygame.draw.ellipse(_ring, (210, 255, 240, int(_a * 0.5)),
+                                (6, 6, _r * 2 - 4, _r * 2 - 4), 1)
+            self.screen.blit(_ring, (_sx - _r - 4, _sy - _r - 4))
+            # 剩余时间刻度（贴地细条）
+            _tot = max(0.1, float(getattr(p, "optical_cloak_total", 1.0) or 1.0))
+            _left = max(0.0, float(getattr(p, "optical_cloak_timer", 0.0) or 0.0))
+            _bw = int(_r * 1.6)
+            _by = _sy + _r - 2
+            pygame.draw.rect(self.screen, (24, 52, 44),
+                             (_sx - _bw // 2, _by, _bw, max(3, int(4 * scale))))
+            pygame.draw.rect(self.screen, (150, 235, 210),
+                             (_sx - _bw // 2, _by, int(_bw * (_left / _tot)), max(3, int(4 * scale))))
+        except Exception:
+            try:
+                p.draw(self.screen, cam_x, cam_y, self.game.font, scale)
+            except Exception:
+                pass
+
+    def _draw_bush_suffocation(self, owner, viewport_x=0, scale=1.0):
+        """草丛缺氧：视野从四边向内发黑 + 呼吸声提示。
+
+        只看**这个视口的主人**的缺氧值，所以同屏双人时 P1 蹲草蹲到发黑，
+        P2 的屏幕完全正常。
+        """
+        if owner is None:
+            return
+        try:
+            prog = float(self.game.bush_hold_of(owner))
+        except Exception:
+            prog = 0.0
+        if prog <= 0.005:
+            return
+        try:
+            _cam = self.game.camera2 if owner is getattr(self.game, "player2", None) else self.game.camera
+            vw = int(getattr(_cam, "width", self.screen.get_width()) or self.screen.get_width())
+            vh = int(getattr(_cam, "height", self.screen.get_height()) or self.screen.get_height())
+        except Exception:
+            vw, vh = self.screen.get_width(), self.screen.get_height()
+        vx = int(viewport_x)
+        # 边缘黑幕：一层层向内收的同心椭圆
+        _vig = pygame.Surface((max(2, vw), max(2, vh)), pygame.SRCALPHA)
+        _layers = 16
+        for _i in range(_layers):
+            _f = _i / float(_layers - 1)
+            _a = int(10 + 26 * (1.0 - _f))
+            _rw = int(vw * (1.02 - 0.62 * _f))
+            _rh = int(vh * (1.02 - 0.62 * _f))
+            _rc = pygame.Rect((vw - _rw) // 2, (vh - _rh) // 2, max(2, _rw), max(2, _rh))
+            pygame.draw.ellipse(_vig, (0, 0, 0, _a), _rc, max(6, int(26 * (1.0 - _f) + 6)))
+        _vig.set_alpha(int(60 + 190 * prog))
+        self.screen.blit(_vig, (vx, 0))
+        # 呼吸/心跳提示
+        try:
+            _font = getattr(self.game, "font_large", None) or self.game.font
+            _txt = "缺氧" if prog < 0.82 else "视野在收缩"
+            _srf = _font.render(_txt, True, (235, 120, 110))
+            _bob = int(6 * math.sin(pygame.time.get_ticks() * 0.006))
+            self.screen.blit(_srf, (vx + vw // 2 - _srf.get_width() // 2,
+                                    int(vh * 0.16) + _bob))
+            _bar_w = int(vw * 0.42)
+            _bx = vx + vw // 2 - _bar_w // 2
+            _by = int(vh * 0.16) + _srf.get_height() + 8
+            pygame.draw.rect(self.screen, (40, 16, 16), (_bx, _by, _bar_w, 6))
+            pygame.draw.rect(self.screen, (215, 90, 80), (_bx, _by, int(_bar_w * prog), 6))
+        except Exception:
+            pass
+
 
 def compute_zoom_cam(camera, player, zoom, shake_x=0.0, shake_y=0.0):
     """v2.9.20：返回拉远后视口左上角的世界坐标，使**玩家恰好位于视口中心**。

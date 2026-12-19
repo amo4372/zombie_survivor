@@ -272,10 +272,41 @@ class MirrorMixin:
                     _r = float(pl.mirror_radius()) + float(getattr(proj, "size", 4) or 4) * 0.5
                 except Exception:
                     _r = 46.0
-                _dx = float(getattr(proj, "x", 0.0)) - float(pl.x)
-                _dy = float(getattr(proj, "y", 0.0)) - float(pl.y)
+                # v2.18.0：改为**扫掠判定**（上一帧位置 → 本帧位置 的线段与盾圆求交）。
+                # 旧版只看"本帧位置是否落在盾内"，近光速弹丸（弑星者等）一帧就能跨过
+                # 整个盾面，于是玩家看到的是"穿透之后在第二个弧上才被弹回来"。
+                _x0 = float(getattr(proj, "prev_x", getattr(proj, "x", 0.0)))
+                _y0 = float(getattr(proj, "prev_y", getattr(proj, "y", 0.0)))
+                _x1 = float(getattr(proj, "x", 0.0))
+                _y1 = float(getattr(proj, "y", 0.0))
+                _fx, _fy = _x0 - float(pl.x), _y0 - float(pl.y)
+                _segx, _segy = _x1 - _x0, _y1 - _y0
+                _a = _segx * _segx + _segy * _segy
+                _hitx, _hity = _x1, _y1
+                _ok = False
+                if _a > 1e-9:
+                    _bq = 2.0 * (_fx * _segx + _fy * _segy)
+                    _cq = _fx * _fx + _fy * _fy - _r * _r
+                    _disc = _bq * _bq - 4.0 * _a * _cq
+                    if _disc >= 0.0:
+                        _sq = math.sqrt(_disc)
+                        _t0 = (-_bq - _sq) / (2.0 * _a)
+                        _t1 = (-_bq + _sq) / (2.0 * _a)
+                        if _t0 >= 0.0 and _t0 <= 1.0:
+                            _hitx, _hity = _x0 + _segx * _t0, _y0 + _segy * _t0
+                            _ok = True
+                        elif _cq < 0.0 and _t1 >= 0.0 and _t1 <= 1.0:
+                            # 起点已经在盾内（上一帧就贴着盾）→ 用当前点，法线照样从盾心算
+                            _ok = True
+                else:
+                    if _fx * _fx + _fy * _fy <= _r * _r:
+                        _ok = True
+                if not _ok:
+                    continue
+                _dx = _hitx - float(pl.x)
+                _dy = _hity - float(pl.y)
                 _d = math.hypot(_dx, _dy)
-                if _d > _r or _d < 1e-4:
+                if _d < 1e-4:
                     continue
                 # 只弹"正在进来"的弹（离开中的不处理，避免反射弹被自己再弹一次）
                 if _vx * (-_dx) + _vy * (-_dy) <= 0.0:

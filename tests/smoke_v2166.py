@@ -81,7 +81,9 @@ def test_updater_has_netcert_fallback():
 @case
 def test_version_bumped():
     v = open(os.path.join(ROOT, "version.txt")).read().strip()
-    assert v == "2.16.6", "version.txt = %r" % v
+    # 这条只保证"没有被回退"，之后每个版本都会继续往上抬
+    _parts = tuple(int(x) for x in v.split(".")[:3])
+    assert _parts >= (2, 16, 6), "version.txt = %r" % v
 
 
 @case

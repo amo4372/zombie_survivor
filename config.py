@@ -563,6 +563,7 @@ class SkillType(Enum):
     SUICIDE_DRONE = auto()     # 游隼蜂群 - 矩形航线自爆无人机，优先追敌方玩家
     GUIDED_ROCKET = auto()     # 猎隼巡航弹 - 进入导弹视角，手动操舵与主动引爆
     MILITARY_SUPPORT = auto()  # v2.15.1 机动支援 - 呼叫运兵车/直升机/坦克与AI士兵
+    OPTICAL_CLOAK = auto()     # v2.18.0 折光迷彩 - 仅光学隐身：子弹/技能可见、声音照旧招僵尸、仍可被打中
 
 
 # ==================== v2.5.7 技能冷却表（P1/P2 唯一真源） ====================
@@ -598,6 +599,7 @@ SKILL_COOLDOWNS = {
     SkillType.PLASMA_OVERLOAD: 30.0,
     SkillType.VEHICLE_SUMMON: 60.0,
     SkillType.SCAN: 18.0,             # v2.9.31 战术扫描
+    SkillType.OPTICAL_CLOAK: 26.0,    # v2.18.0 折光迷彩（只改视觉，不改声音/受击）
     SkillType.ENERGY_MIRROR: 26.0,    # v2.10.6 能量镜面护盾
     SkillType.BULWARK: 28.0,          # v2.14.0 磐石壁垒
     SkillType.ARTILLERY: 42.0,        # v2.14.0 火炮支援

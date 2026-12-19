@@ -662,6 +662,11 @@ class Weapon:
             return []
 
         self.cooldown_timer = self.fire_rate
+        # v2.18.0 开发者：无开火间隔 / 无限子弹（只作用于被打开开关的那名玩家）
+        _dv_inf = bool(getattr(player, "dev_infinite_ammo", False)) if player is not None else False
+        _dv_fast = bool(getattr(player, "dev_no_fire_delay", False)) if player is not None else False
+        if _dv_fast:
+            self.cooldown_timer = 0.0
         # v2.11.0 弑星者·超新星倾泻：过载期间取消射击间隔（仍走弹匣/换弹）
         try:
             if (player is not None
@@ -688,7 +693,7 @@ class Weapon:
 
         # 投掷物：抛物线轨迹+爆炸
         if getattr(self, "is_throwable", False):
-            if isinstance(self.current_ammo, (int, float)) and self.current_ammo != "∞":
+            if isinstance(self.current_ammo, (int, float)) and self.current_ammo != "∞" and not _dv_inf:
                 self.current_ammo -= 1
                 if self.current_ammo <= 0:
                     self.current_ammo = 0
@@ -718,12 +723,19 @@ class Weapon:
             return [proj]
 
         # 消耗弹药
-        if self.current_ammo != "∞":
+        if self.current_ammo != "∞" and not _dv_inf:
             pellets = getattr(self, "pellets", 1)
             self.current_ammo -= pellets
             if self.current_ammo <= 0:
                 self.current_ammo = 0
                 self.start_reload()
+        elif _dv_inf:
+            # 无限子弹：弹匣永远满着，也不会因为打空进换弹
+            try:
+                if isinstance(self.current_ammo, (int, float)):
+                    self.current_ammo = self.max_ammo
+            except Exception:
+                pass
 
         # 后坐力效果 - 增强
         if player and hasattr(player, 'recoil_offset'):

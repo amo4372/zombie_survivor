@@ -247,6 +247,9 @@ class PlayingMixin:
                 # v2.10.7：PvP 没有倒地机制，这一条只在合作模式成立。
                 if (getattr(_p, 'downed', False) and self.is_multiplayer_active()
                         and not getattr(getattr(self, 'config', None), 'pvp_enabled', False)):
+                    # v2.18.0：机动支援的士兵能把他救起来，所以"阵营还有人"也包括他们
+                    if self._friendly_support_of(_p):
+                        return True
                     return True
             return False
         except Exception:
@@ -304,6 +307,21 @@ class PlayingMixin:
                 pass
         except Exception:
             pass
+
+    def _friendly_support_of(self, p):
+        """该玩家（同阵营）还活着的机动支援单位。"""
+        _out = []
+        try:
+            _team = int(getattr(p, "team_id", 0) or 0)
+            for _u in list(getattr(self, "support_units", []) or []):
+                if not _u.get("alive", True):
+                    continue
+                if int(_u.get("team", _u.get("team_id", 0)) or 0) != _team:
+                    continue
+                _out.append(_u)
+        except Exception:
+            pass
+        return _out
 
     def _update_rescue(self, dt):
         """v2.9.19 救援系统：支持任意数量玩家（含最多 9 个 AI）。
@@ -386,13 +404,34 @@ class PlayingMixin:
                 _cd_ok = (_now - getattr(p, 'last_rescue_time', -999.0)) >= self.RESCUE_COOLDOWN
                 near = (mate is not None and
                         math.hypot(mate.x - p.x, mate.y - p.y) < 120)
-                if near and _cd_ok:
-                    p.rescue_progress += dt
+                # v2.18.0：没有队友在旁边，但机动支援的士兵还活着 → 他们就是救援者。
+                # 士兵会主动扑过来（见 _update_support_units），到位后玩家自己按住救援同理。
+                _su = self._friendly_support_of(p)
+                _su_near = False
+                for _u in _su:
+                    try:
+                        if math.hypot(float(_u.get("x", 0)) - p.x,
+                                      float(_u.get("y", 0)) - p.y) < 92.0:
+                            _su_near = True
+                            break
+                    except Exception:
+                        continue
+                if (near or _su_near) and _cd_ok:
+                    p.rescue_progress += dt * (1.15 if (_su_near and not near) else 1.0)
                     if p.rescue_progress >= 2.5:
                         rescued = True
+                        try:
+                            if _su_near and not near:
+                                self._bark("突击班长", "抬起来！我们带你回去！", 3.0)
+                        except Exception:
+                            pass
                 else:
                     p.rescue_progress = 0.0
-                if p.downed_timer >= self.DOWNED_DEATH_TIME:
+                # v2.18.0：确认「根本没人能来救」时不再干躺 45 秒——
+                # 旧版双倒会一直卡在倒地状态，玩家看到的只是"游戏不结束"。
+                _help_exists = bool(_same) or bool(_su)
+                _limit = self.DOWNED_DEATH_TIME if _help_exists else 6.0
+                if p.downed_timer >= _limit:
                     p.downed = False
                     p.alive = False
                     p.permanently_dead = True
@@ -603,11 +642,87 @@ class PlayingMixin:
                 p.take_damage(damage, damage_type=dtype, from_front=from_front,
                               attack_x=x, attack_y=y, attacker=attacker)
                 hit_any = True
+        # v2.18.0：人形单位必须有碰撞箱 —— 僵尸的近战/践踏/AOE 同样能打到
+        # 机动支援的士兵（旧版只有玩家吃这一圈伤害，援军像影子一样打不掉）。
+        try:
+            for _su in list(getattr(self, "support_units", []) or []):
+                if not _su.get("alive", True) or not _su.get("combat", True):
+                    continue
+                _sd = math.hypot(x - float(_su.get("x", 0.0)), y - float(_su.get("y", 0.0)))
+                if _sd >= float(radius) + float(_su.get("size", 16) or 16):
+                    continue
+                _sdmg = max(1.0, float(damage) * 0.85)
+                _su["hp"] = float(_su.get("hp", 1.0) or 1.0) - _sdmg
+                _su["hurt_fx"] = 0.2
+                try:
+                    self.damage_numbers.append(DamageNumber(
+                        float(_su.get("x", 0.0)), float(_su.get("y", 0.0)), _sdmg,
+                        color=(235, 180, 120)))
+                except Exception:
+                    pass
+                if float(_su.get("hp", 0.0)) <= 0:
+                    self._kill_support_unit(_su)
+        except Exception:
+            pass
         if hit_any and shake_cam:
             cam, intensity, dur = shake_cam
             if cam is not None:
                 cam.shake(intensity, dur)
         return hit_any
+
+    def _humanoid_body_push(self, dt=0.0):
+        """v2.18.0：给"人形单位"补上实体体积。
+
+        公约士兵走的是独立 AI 分支（不走 enemy.update 的贴脸推挤），机动支援的
+        士兵更是纯字典单位 —— 两者在旧版里玩家可以直接站进身体里，视觉上
+        像两个纸片叠在一起。这里统一做一次圆形分离：
+          · 玩家 ↔ 公约士兵：把玩家推开为主，士兵让一点；
+          · 玩家 ↔ 支援士兵：同队互相让开（避免把友军挤进墙里）。
+        """
+        try:
+            _bodies = []
+            for _e in list(getattr(self, "enemies", []) or []):
+                if not getattr(_e, "alive", True) or not getattr(_e, "is_soldier", False):
+                    continue
+                _bodies.append([float(_e.x), float(_e.y), float(getattr(_e, "size", 15) or 15), _e])
+            for _u in list(getattr(self, "support_units", []) or []):
+                if not _u.get("alive", True):
+                    continue
+                _bodies.append([float(_u.get("x", 0.0)), float(_u.get("y", 0.0)),
+                                float(_u.get("size", 16) or 16), _u])
+            if not _bodies:
+                return
+            for _p in self._all_players():
+                if _p is None or not getattr(_p, "alive", True) or getattr(_p, "downed", False):
+                    continue
+                _psz = float(getattr(_p, "size", 20) or 20)
+                for _bd in _bodies:
+                    _bx, _by, _bsz, _obj = _bd
+                    _dx = float(_p.x) - _bx
+                    _dy = float(_p.y) - _by
+                    _min_d = _psz + _bsz * 0.85
+                    _d = math.hypot(_dx, _dy)
+                    if _d >= _min_d:
+                        continue
+                    if _d < 1e-4:
+                        _dx, _dy, _d = 1.0, 0.0, 1.0
+                    _push = (_min_d - _d)
+                    _ux, _uy = _dx / _d, _dy / _d
+                    # 玩家让 60%，人形单位让 40%
+                    _p.x += _ux * _push * 0.6
+                    _p.y += _uy * _push * 0.6
+                    _bx -= _ux * _push * 0.4
+                    _by -= _uy * _push * 0.4
+                    try:
+                        if isinstance(_obj, dict):
+                            _obj["x"], _obj["y"] = _bx, _by
+                        else:
+                            _obj.x, _obj.y = _bx, _by
+                    except Exception:
+                        pass
+                    _bd[0], _bd[1] = _bx, _by
+        except Exception:
+            pass
 
     def _enemy_collide_damage(self, enemy, player, camera):
         """近战伤害（P1/P2… 共用）
@@ -1622,6 +1737,10 @@ class PlayingMixin:
             self._update_mirror(dt)
             # v2.14.0 新技能：固定弧障计时 / 远火炮弹弧线
             self._update_bulwark(dt)
+            # v2.18.0：360° 环墙——敌对玩家/敌方支援单位进不来，友方可自由穿行
+            self._bulwark_block_players(dt)
+            # v2.18.0：人权（人形单位）体积分离
+            self._humanoid_body_push(dt)
             self._update_artillery(dt)
         except Exception:
             pass
@@ -2221,6 +2340,12 @@ class PlayingMixin:
                     pass
                 try:
                     if self.is_in_bush(_pp.x, _pp.y) and not self._player_noisy(_pp, enemy):
+                        continue
+                except Exception:
+                    pass
+                # v2.18.0：折光迷彩只折光——看得见子弹、听得到枪声，没声音时才真的"消失"
+                try:
+                    if self._player_cloaked(_pp) and not self._player_noisy(_pp, enemy):
                         continue
                 except Exception:
                     pass
@@ -3582,6 +3707,34 @@ class PlayingMixin:
                         if self.config.screen_shake:
                             (self.camera if _p is self.player else self.camera2).shake(2, 0.15)
                     break
+            if not hit_any:
+                # v2.18.0：敌方子弹也会打在机动支援的士兵身上（旧版只判玩家，
+                # 援军站在弹道上等于透明，这就是"没有碰撞箱"的观感来源）。
+                for _su in list(getattr(self, "support_units", []) or []):
+                    try:
+                        if not _su.get("alive", True) or not _su.get("combat", True):
+                            continue
+                        _ssz = float(_su.get("size", 16) or 16)
+                        _srect = pygame.Rect(int(float(_su["x"]) - _ssz),
+                                             int(float(_su["y"]) - _ssz),
+                                             int(_ssz * 2), int(_ssz * 2))
+                        if not proj.swept_hit_rect(_srect):
+                            continue
+                        _hit_dmg = float(getattr(proj, "damage", 10) or 10)
+                        _su["hp"] = float(_su.get("hp", 1.0) or 1.0) - _hit_dmg
+                        _su["hurt_fx"] = 0.18
+                        try:
+                            self.damage_numbers.append(DamageNumber(
+                                float(_su["x"]), float(_su["y"]), _hit_dmg, color=(235, 180, 120)))
+                        except Exception:
+                            pass
+                        proj.alive = False
+                        hit_any = True
+                        if float(_su.get("hp", 0.0)) <= 0:
+                            self._kill_support_unit(_su)
+                        break
+                    except Exception:
+                        continue
             if hit_any:
                 continue
 

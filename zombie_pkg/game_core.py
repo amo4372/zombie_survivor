@@ -1587,6 +1587,18 @@ class GameCore:
                 self.mines = []
                 self.noise_rings = []
                 self._bush_state = {}
+            # v2.18.0：折光迷彩 / 草丛缺氧读数（换局不能带着上一局的计时）
+            try:
+                for _p in self._all_players():
+                    if _p is None:
+                        continue
+                    _p.optical_cloak_timer = 0.0
+                    _p.optical_cloak_total = 1.0
+                    _p.optical_cloak_level = 1
+                    _p.dev_infinite_ammo = False
+                    _p.dev_no_fire_delay = False
+            except Exception:
+                pass
 
             self.story_progress = 0
             self.boss_kills = {"long": 0, "xiang": 0}
@@ -1684,6 +1696,9 @@ class GameCore:
             return self._skill_guided_rocket()
         elif skill_type == SkillType.MILITARY_SUPPORT:
             return self._skill_military_support()
+        elif skill_type == SkillType.OPTICAL_CLOAK:
+            # v2.18.0：折光迷彩（仅光学隐身）—— 短按 / P2 复用路径都要能放出来
+            return self._skill_optical_cloak()
         elif skill_type == SkillType.MEDIC_POD:
             # v2.15.3：短按（含 P2 走 acting_as 复用本函数）此前完全没有分支，
             # 落到最后 return False —— "战地医疗舱按了没反应"。

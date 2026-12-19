@@ -15,7 +15,7 @@
 import math
 import random
 
-from config import WHITE
+from config import WHITE, SkillType
 from ui import FloatingText
 
 
@@ -32,10 +32,22 @@ class StealthMixin:
 
     BUSH_SLOW = 0.90          # 草丛里挪速（0.9 = 慢 10%）
 
+    # v2.18.0 草丛缺氧（用户要的恶搞机制）：蹲太久会被自己的呼吸闷死
+    BUSH_HOLD_WARN = 6.0      # 秒：开始视野发黑
+    BUSH_HOLD_DEATH = 17.0    # 秒：窒息倒地（比倒地救援时间短，救不回来）
+    BUSH_HOLD_DECAY = 2.6     # 离开草丛后，缺氧值按这个倍率回退
+
+    # v2.18.0 折光迷彩（仅光学隐身）
+    CLOAK_BASE_TIME = 4.0     # 1 级隐身时长
+    CLOAK_TIME_STEP = 1.0     # 每级 +1 秒
+    CLOAK_NOISE_CUT = 0.15    # 每级额外削掉的噪音比例（Lv5 累计 45%）
+
     # ==================== 初始化 ====================
     def _init_stealth(self):
         self.noise_rings = []
         self._bush_state = {}
+        self._bush_hold = {}
+        self._bush_hint_cd = {}
 
     # ==================== 噪音 ====================
     def _mark_noise(self, p, radius, duration=1.2, kind="gun"):
@@ -43,16 +55,25 @@ class StealthMixin:
         if p is None:
             return
         try:
+            # v2.18.0：折光迷彩只折光不消音，但高等级会把「声音」压小一点
+            # （Lv2~Lv5 每级 -10%，最高 -45%），这是它唯一的实战收益。
+            _cut = self.optical_noise_cut(p)
+            if _cut > 0:
+                radius = float(radius) * max(0.2, 1.0 - _cut)
             p.noise_r = max(float(getattr(p, "noise_r", 0.0) or 0.0), float(radius))
             p.noise_t = max(float(getattr(p, "noise_t", 0.0) or 0.0), float(duration))
             p.noise_kind = kind
             if not isinstance(getattr(self, "noise_rings", None), list):
                 self.noise_rings = []
             if len(self.noise_rings) < 8:
-                self.noise_rings.append({
-                    "x": float(p.x), "y": float(p.y),
-                    "r": float(radius), "t": 0.0, "dur": 0.55,
-                })
+                # v2.18.0：只有「在草里发声」才记录波纹，开阔地不刷这层提示
+                _in_bush = bool(self.is_in_bush(p.x, p.y))
+                if _in_bush:
+                    self.noise_rings.append({
+                        "x": float(p.x), "y": float(p.y),
+                        "r": float(radius), "t": 0.0, "dur": 0.55,
+                        "in_bush": True,
+                    })
         except Exception:
             pass
 
@@ -112,12 +133,161 @@ class StealthMixin:
                 return True
         except Exception:
             pass
+        # v2.18.0：折光迷彩同样只是「看不见」，有噪音就照样被锁定
+        try:
+            if self._player_cloaked(p) and not self._player_noisy(p, enemy):
+                return True
+        except Exception:
+            pass
         return False
+
+    # ==================== v2.18.0 折光迷彩（仅光学隐身） ====================
+    def _player_cloaked(self, p):
+        """是否处于光学隐身：只影响「被看见」，不影响被听见/被打中。"""
+        try:
+            return float(getattr(p, "optical_cloak_timer", 0.0) or 0.0) > 0.0
+        except Exception:
+            return False
+
+    def optical_noise_cut(self, p):
+        """隐身等级带来的噪音衰减比例（0 表示没有）。"""
+        try:
+            if not self._player_cloaked(p):
+                return 0.0
+            _lv = max(1, min(5, int(getattr(p, "optical_cloak_level", 1) or 1)))
+            return max(0.0, (float(_lv) - 1.0) * self.CLOAK_NOISE_CUT)
+        except Exception:
+            return 0.0
+
+    def _skill_optical_cloak(self):
+        """折光迷彩：只折光。开火照旧有枪声、技能照旧有声响、子弹照旧能打中。"""
+        pl = getattr(self, "player", None)
+        if pl is None:
+            return False
+        try:
+            sk = pl.skill_tree.get_skill(SkillType.OPTICAL_CLOAK)
+        except Exception:
+            sk = None
+        if not sk or int(getattr(sk, "current_level", 0) or 0) <= 0:
+            return False
+        lv = max(1, min(5, int(sk.current_level)))
+        _dur = self.CLOAK_BASE_TIME + self.CLOAK_TIME_STEP * (lv - 1)
+        try:
+            pl.optical_cloak_timer = float(_dur)
+            pl.optical_cloak_level = int(lv)
+            pl.optical_cloak_total = float(_dur)
+        except Exception:
+            return False
+        # 视觉：身上一层折光膜 + 手机外屏可读的说明文字
+        try:
+            self.particles.spawn_explosion(pl.x, pl.y, (140, 240, 210), 18)
+        except Exception:
+            pass
+        try:
+            self.floating_texts.append(FloatingText(
+                pl.x, pl.y - 58, f"折光迷彩 {_dur:0.0f}s · 只折光不消音",
+                color=(150, 235, 210), lifetime=1.8))
+            self._bark("林昭", "光绕开了，声音没有。")
+        except Exception:
+            pass
+        return True
+
+    # ==================== v2.18.0 草丛缺氧 ====================
+    def bush_hold_of(self, p):
+        """当前缺氧程度 0~1（1 = 已经闷死）。渲染层读它做黑屏。"""
+        if p is None:
+            return 0.0
+        try:
+            _t = float(self._bush_hold.get(id(p), 0.0) or 0.0)
+        except Exception:
+            _t = 0.0
+        if _t <= self.BUSH_HOLD_WARN:
+            return 0.0
+        _span = max(0.1, self.BUSH_HOLD_DEATH - self.BUSH_HOLD_WARN)
+        return max(0.0, min(1.0, (_t - self.BUSH_HOLD_WARN) / _span))
+
+    def _update_bush_hold(self, dt, p):
+        """草丛里待着 → 缺氧累积；离开 → 慢慢缓回来。超时直接闷死。"""
+        _key = id(p)
+        _inside = False
+        try:
+            _inside = bool(self.is_in_bush(p.x, p.y))
+        except Exception:
+            _inside = False
+        _t = float(self._bush_hold.get(_key, 0.0) or 0.0)
+        if _inside:
+            _t += float(dt)
+        else:
+            _t = max(0.0, _t - float(dt) * self.BUSH_HOLD_DECAY)
+        self._bush_hold[_key] = _t
+        # 提示节奏：4 秒开始给「呼吸发闷」，6 秒起每 2.4 秒催一次
+        _cd = float(self._bush_hint_cd.get(_key, 0.0) or 0.0) - float(dt)
+        self._bush_hint_cd[_key] = _cd
+        if _inside and _cd <= 0.0:
+            if _t >= self.BUSH_HOLD_WARN:
+                self._bush_hint_cd[_key] = 2.4
+                try:
+                    self.floating_texts.append(FloatingText(
+                        p.x, p.y - 54, "缺氧！离开草丛", color=(235, 120, 110), lifetime=1.2))
+                except Exception:
+                    pass
+            elif _t >= self.BUSH_HOLD_WARN * 0.6:
+                self._bush_hint_cd[_key] = 3.0
+                try:
+                    self.floating_texts.append(FloatingText(
+                        p.x, p.y - 50, "草里有股闷味…", color=(200, 210, 160), lifetime=1.2))
+                except Exception:
+                    pass
+        if _inside and _t >= self.BUSH_HOLD_DEATH:
+            # 闷死：走正常受伤链路（开发者无敌仍然拦得住）
+            self._bush_hold[_key] = 0.0
+            try:
+                self.floating_texts.append(FloatingText(
+                    p.x, p.y - 60, "憋死在草丛里了", color=(190, 60, 60), lifetime=3.0))
+            except Exception:
+                pass
+            # 注意：这条链路**不走**普通伤害结算（护甲/减伤/伤害上限会把它削成半血），
+            # 缺氧就是直接躺下：不进入"等救援"的倒地态，队友也拉不回来。
+            try:
+                if getattr(p, "dev_god", False):
+                    return
+                p.hp = 0
+                p.downed = False
+                p.alive = False
+                p.permanently_dead = True
+                p.rescue_progress = 0.0
+                self._spawn_player_death_fx(p, downed=False)
+                try:
+                    self._reset_weapons_reload(p)
+                except Exception:
+                    pass
+                try:
+                    self.assets.play_sound_random(["player_hurt", "hurt"])
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
     # ==================== 主循环 ====================
     def _update_stealth(self, dt):
         # 噪音衰减
         for p in self._alive_players():
+            # v2.18.0 折光迷彩倒计时
+            try:
+                _ct = float(getattr(p, "optical_cloak_timer", 0.0) or 0.0)
+                if _ct > 0.0:
+                    _ct -= float(dt)
+                    p.optical_cloak_timer = _ct if _ct > 0.0 else 0.0
+                    if p.optical_cloak_timer <= 0.0:
+                        self.floating_texts.append(FloatingText(
+                            p.x, p.y - 46, "折光解除", color=(150, 220, 200), lifetime=1.0))
+            except Exception:
+                pass
+            # v2.18.0 草丛缺氧
+            try:
+                self._update_bush_hold(dt, p)
+            except Exception:
+                pass
             _t = float(getattr(p, "noise_t", 0.0) or 0.0)
             if _t > 0.0:
                 _t -= float(dt)

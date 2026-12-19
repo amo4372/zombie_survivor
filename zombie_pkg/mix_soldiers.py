@@ -316,10 +316,13 @@ class SoldierMixin:
             return
         _gap = float(prof.get("burst_gap", 0.085) or 0.085)
         enemy._burst_gap = float(getattr(enemy, "_burst_gap", 0.0) or 0.0) - float(dt)
-        # 一帧最多补 3 发，避免掉帧后一口气倾泻
+        # 正常帧率下**一帧只出一发**（连射该是"突突突"，不是一簇散射）；
+        # 只在掉帧（dt 很大）时允许每帧补 3 发把节奏追回来。
         _guard = 0
+        _guard_limit = 3 if float(dt) > 0.045 else 1
         while int(getattr(enemy, "_burst_left", 0) or 0) > 0 \
-                and float(getattr(enemy, "_burst_gap", 0.0) or 0.0) <= 0.0 and _guard < 3:
+                and float(getattr(enemy, "_burst_gap", 0.0) or 0.0) <= 0.0 \
+                and _guard < _guard_limit:
             _guard += 1
             if self._bullet_budget_left() <= 0:
                 enemy._burst_left = 0
