@@ -65,9 +65,40 @@ def from_file(root=None):
         return False
 
 
+# v2.16.4 性能：enabled() 原来每帧被渲染层调用一次 → 每帧一次 os.path.exists（stat 系统调用）。
+# 在手机上（尤其是 SAF/外部存储）stat 并不便宜。这里做 2 秒 TTL 缓存：
+# 开关文件是人工切换的，2 秒延迟完全无感，但每帧的 syscall 直接消失。
+_ENABLED_CACHE = {"t": -1.0, "v": False, "root": None}
+_ENABLED_TTL = 2.0
+
+
+def refresh():
+    """强制让下次 enabled() 重新取一次（切换开关后立即生效）"""
+    _ENABLED_CACHE["t"] = -1.0
+
+
 def enabled(argv=None, root=None):
     """是否处于数据编辑模式（不触发数据库自动更新）"""
-    return from_argv(argv) or from_env() or from_file(root)
+    if argv is not None:
+        return from_argv(argv) or from_env() or from_file(root)
+    try:
+        if from_argv() or from_env():
+            return True
+    except Exception:
+        pass
+    try:
+        import time as _t
+        now = _t.monotonic()
+        _c = _ENABLED_CACHE
+        if _c["t"] >= 0 and now - _c["t"] < _ENABLED_TTL and _c["root"] == root:
+            return bool(_c["v"])
+        _v = from_file(root)
+        _c["t"] = now
+        _c["v"] = _v
+        _c["root"] = root
+        return _v
+    except Exception:
+        return from_file(root)
 
 
 def source(argv=None, root=None):

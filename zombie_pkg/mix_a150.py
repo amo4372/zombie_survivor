@@ -122,7 +122,7 @@ class A150Mixin:
         st["hooks"].append({
             "owner": enemy, "x": float(enemy.x), "y": float(enemy.y),
             "vx": math.cos(_ang) * 150.0, "vy": math.sin(_ang) * 150.0,
-            "angle": _ang, "life": 1.2, "state": "fly",
+            "angle": _ang, "life": 1.6, "state": "fly",
             "target": _tgt, "damage": float(getattr(enemy, "damage", 46) or 46) * 0.45,
             "range": 0.0,
         })
@@ -221,13 +221,13 @@ class A150Mixin:
                     h["state"] = "hold"
                     h["hold_t"] = 0.0
                     h["broken"] = False
-                elif h["life"] <= 0 or h["range"] > 800:
+                elif h["life"] <= 0 or h["range"] > 1150:
                     st["hooks"].remove(h)
             elif h["state"] == "hold":
                 # 打断窗口：玩家点击绳索扇形 → 打断；超时 → 强制拉过去
                 _tgt = h.get("target")
                 h["hold_t"] = float(h.get("hold_t", 0.0)) + dt
-                h["x"], h["y"] = float(_own.x), float(_own.y)
+                h["x"], h["y"] = float(_tgt.x), float(_tgt.y)
                 if _tgt is None or not getattr(_tgt, "alive", True):
                     st["hooks"].remove(h)
                     continue
@@ -281,7 +281,7 @@ class A150Mixin:
                 # 牵引手感与玩家「钩爪」技能一致：
                 # 55px/帧、距离 >200 时 ×1.5、拉到 90px 停下、最短拉 0.2s
                 h["pull_t"] = float(h.get("pull_t", 0.0)) + dt
-                h["x"], h["y"] = float(_own.x), float(_own.y)
+                h["x"], h["y"] = float(_tgt.x), float(_tgt.y)
                 if _tgt is None or not getattr(_tgt, "alive", True):
                     st["hooks"].remove(h)
                     continue
@@ -512,14 +512,12 @@ class A150Mixin:
             _bx, _by = _sx(h["x"]), _sy(h["y"])
             _taut = h.get("state") in ("pull", "hold")
             try:
-                pygame.draw.line(screen, (70, 76, 84), (_ax, _ay), (_bx, _by), max(2, int(4 * scale)))
-                pygame.draw.line(screen, HOOK_COLOR, (_ax, _ay), (_bx, _by), max(1, int(2 * scale)))
-                _hs = max(4, int((9 if _taut else 7) * scale))
-                _ang = float(h.get("angle", 0.0))
-                _p1 = (_bx + math.cos(_ang) * _hs, _by + math.sin(_ang) * _hs)
-                _p2 = (_bx + math.cos(_ang + 2.4) * _hs * 0.8, _by + math.sin(_ang + 2.4) * _hs * 0.8)
-                _p3 = (_bx + math.cos(_ang - 2.4) * _hs * 0.8, _by + math.sin(_ang - 2.4) * _hs * 0.8)
-                pygame.draw.polygon(screen, HOOK_COLOR, [_p1, _p2, _p3])
-                pygame.draw.circle(screen, EDGE_COLOR, (_bx, _by), max(2, int(3 * scale)), max(1, int(1 * scale)))
+                from renderer_pkg import hook_art
+                # 钩爪头挂在「被勾住的人」身上：绳索从 A-150 手里连到玩家身上，爪尖朝玩家
+                hook_art.draw_hook(screen, _ax, _ay, _bx, _by, scale=scale, taut=_taut,
+                                   size=(17.0 if _taut else 13.0))
+                if _taut:
+                    pygame.draw.circle(screen, EDGE_COLOR, (_bx, _by),
+                                       max(4, int(19 * scale)), max(1, int(1 * scale)))
             except Exception:
                 pass

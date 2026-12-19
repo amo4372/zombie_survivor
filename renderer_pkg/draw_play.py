@@ -1136,7 +1136,9 @@ class PlayMixin:
                     if _rf and _rt:
                         _l1 = (int((_rf[0] - cam_x) * scale), int((_rf[1] - cam_y) * scale))
                         _l2 = (int((_rt[0] - cam_x) * scale), int((_rt[1] - cam_y) * scale))
-                        pygame.draw.line(self.screen, (200, 200, 210), _l1, _l2, max(2, int(2 * scale)))
+                        from renderer_pkg import hook_art
+                        hook_art.draw_hook(self.screen, _l1[0], _l1[1], _l2[0], _l2[1],
+                                           scale=scale, taut=True, size=11.0)
                 except Exception:
                     pass
             # 成功/失败提示
@@ -2620,39 +2622,35 @@ class PlayMixin:
         if effective_trauma <= 0.01 and not self.game.screen_blood:
             return
 
-        # === 1. 缓存边缘渐变（只在trauma变化超过阈值时重建）===
-        # v2.5.2 高伤害卡顿加固：重建节流（trauma 档位变化≥2 才重建，且 0.5s 内至多一次）
-        _now_t = self.game.clock.get_time() if hasattr(self.game, 'clock') else 0
-        if not hasattr(self, '_trauma_rebuild_time'):
-            self._trauma_rebuild_time = 0
-        _rebuild = False
-        cache_key = (int(effective_trauma * 10), sw, sh)
-        if not hasattr(self, '_trauma_cache_key') or self._trauma_cache_key != cache_key:
-            _delta_key = abs((int(effective_trauma * 10) if hasattr(self, '_trauma_cache_key') else 99) - int(effective_trauma * 10))
-            _elapsed = _now_t - self._trauma_rebuild_time
-            if _delta_key >= 2 or not hasattr(self, '_trauma_cache_key'):
-                _rebuild = True
-            elif _elapsed < 0:  # clock 不可用时按需重建
-                _rebuild = True
-        if _rebuild:
-            self._trauma_rebuild_time = _now_t
-            self._trauma_cache_key = cache_key
-            edge_width = max(1, min(60, int(100 * scale * effective_trauma)))
-            alpha = int(200 * effective_trauma)
-            # 一次性创建四边渐变
-            trauma_surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
-            # 用渐变矩形代替逐行绘制
+        # === 1. 边缘渐变：按「创伤档位」整档缓存（v2.16.4 重做）===
+        # 旧实现每当前档位变化 ≥2 就重建整屏 SRCALPHA + 240 次 draw.rect，
+        # 受伤时 trauma 一直在抖 → 每帧重建一次 → 一到受伤就掉帧。
+        # 现在每个档位（0.1 粒度）只构建一次并长期复用，受伤时只剩 1 次 blit。
+        _lvl = max(0, min(10, int(effective_trauma * 10)))
+        if _lvl <= 0 and not self.game.screen_blood:
+            self.game.screen_blood = []
+            return
+        if not hasattr(self, '_trauma_edge_cache'):
+            self._trauma_edge_cache = {}
+        _edge_key = (_lvl, sw, sh)
+        _edge_surf = self._trauma_edge_cache.get(_edge_key)
+        if _edge_surf is None:
+            if len(self._trauma_edge_cache) > 24:
+                self._trauma_edge_cache.clear()
+            _t = _lvl / 10.0
+            edge_width = max(1, min(60, int(100 * scale * _t)))
+            alpha = int(200 * _t)
+            _edge_surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
             for i in range(edge_width):
                 a = int(alpha * (1 - i / edge_width) ** 0.6)
                 c = (180, 10, 10, a)
-                pygame.draw.rect(trauma_surf, c, (0, i, sw, 1))
-                pygame.draw.rect(trauma_surf, c, (0, sh - 1 - i, sw, 1))
-                pygame.draw.rect(trauma_surf, c, (i, 0, 1, sh))
-                pygame.draw.rect(trauma_surf, c, (sw - 1 - i, 0, 1, sh))
-            self._trauma_edge_surf = trauma_surf
-
-        if effective_trauma > 0.01:
-            self.game.screen.blit(self._trauma_edge_surf, (0, 0))
+                pygame.draw.rect(_edge_surf, c, (0, i, sw, 1))
+                pygame.draw.rect(_edge_surf, c, (0, sh - 1 - i, sw, 1))
+                pygame.draw.rect(_edge_surf, c, (i, 0, 1, sh))
+                pygame.draw.rect(_edge_surf, c, (sw - 1 - i, 0, 1, sh))
+            self._trauma_edge_cache[_edge_key] = _edge_surf
+        if _lvl > 0:
+            self.game.screen.blit(_edge_surf, (0, 0))
 
         # === 2. 预渲染血渍模板缓存（按半径分级，避免每帧创建Surface）===
         if not hasattr(self, '_blood_template_cache'):

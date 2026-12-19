@@ -1921,6 +1921,19 @@ class GameCore:
                         dn.x, dn.y = x, y
                         rec[0] = now
                         return dn
+            # v2.16.4 性能：伤害数字总量封顶（连续流血/喷火时不再无限堆叠，
+            # 旧实现受伤久了会攒几十个数字，每个都要 render/blit，手机端明显掉帧）
+            _cap = 24 if getattr(self.config, "graphics_quality", "balanced") != "quality" else 36
+            if len(self.damage_numbers) >= _cap:
+                _old = self.damage_numbers[0]
+                if _old.is_alive() and damage <= getattr(_old, "damage", 0):
+                    _old.add(damage)
+                    _old.x, _old.y = x, y
+                    return _old
+                try:
+                    self.damage_numbers.pop(0)
+                except Exception:
+                    pass
             dn = DamageNumber(x, y, damage, color=color, is_crit=is_crit,
                               damage_type=damage_type)
             dn.merge_key = merge_key

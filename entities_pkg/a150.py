@@ -77,7 +77,8 @@ def a150_behavior(enemy, dt, player_x, player_y, dist, player, hp_ratio, can_exe
         # 贴脸连招：距离近、冷却好
         ("combo", lambda: (74 if (dist < 150 and enemy.a150_combo_cd <= 0) else 0)),
         # 钩爪：中远距离把人拽回来（二阶段更容易触发）
-        ("grapple", lambda: (72 if (dist > 185 and dist < 680 and enemy.a150_grapple_cd <= 0) else 0)),
+        # v2.16.4：钩爪射程大幅拉远（680 → 1080），边缘玩家也会被勾回来
+        ("grapple", lambda: (72 if (dist > 185 and dist < 1080 and enemy.a150_grapple_cd <= 0) else 0)),
         # 处决：残血玩家 + 距离合适
         ("execution", lambda: (70 if (can_execution and dist < 210 and enemy.a150_exec_cd <= 0) else 0)),
         # 突进：中距离切入

@@ -183,25 +183,45 @@ class DamageNumber:
                                 max(4, int(_o[1] * base / self.size_mult))))
             self._surf_cache = text_surf
         text_surf = self._surf_cache
-        # 跳动：脉冲期间放大一点点（小 Surface，开销可忽略）
+        # 跳动：脉冲期间放大一点点（v2.16.4：按脉冲档位缓存缩放结果，
+        # 旧实现每帧对每个数字做一次 rotozoom —— 受伤时十几个数字同时跳动就很贵）
         if self.pulse > 0.01:
-            try:
-                _k = 1.0 + 0.34 * self.pulse
-                text_surf = pygame.transform.rotozoom(text_surf, 0, _k)
-            except Exception:
-                pass
-        text_surf.set_alpha(alpha)
+            _b = int(self.pulse * 8) / 8.0
+            if _b > 0:
+                _pulse_cache = getattr(self, '_pulse_cache', None)
+                if _pulse_cache is None:
+                    _pulse_cache = {}
+                    self._pulse_cache = _pulse_cache
+                _scaled = _pulse_cache.get(_b)
+                if _scaled is None:
+                    try:
+                        _scaled = pygame.transform.rotozoom(text_surf, 0, 1.0 + 0.34 * _b)
+                    except Exception:
+                        _scaled = text_surf
+                    if len(_pulse_cache) > 12:
+                        _pulse_cache.clear()
+                    _pulse_cache[_b] = _scaled
+                # 缩放后的副本可以安全 set_alpha；原始缓存 surface 不能改 alpha，否则串色
+                text_surf = _scaled
+                text_surf.set_alpha(alpha)
+            else:
+                text_surf.set_alpha(alpha)
+        else:
+            text_surf.set_alpha(alpha)
         px = int((self.x - camera_x) * scale)
         py = int((self.y - camera_y) * scale)
         # 居中对齐
         text_rect = text_surf.get_rect(center=(px, py))
-        # buff伤害数字添加描边增强可读性
+        # buff伤害数字添加描边增强可读性（v2.16.4：描边 surface 只建一次并缓存）
         if self.is_dot and self.lifetime > 0.3:
-            import pygame
-            outline = pygame.Surface(text_surf.get_size(), pygame.SRCALPHA)
-            outline.fill((0, 0, 0, 80))
-            outline.blit(text_surf, (0, 0))
-            screen.blit(outline, text_rect)
+            _oc = getattr(self, '_outline_cache', None)
+            if _oc is None or _oc[0] is not text_surf:
+                outline = pygame.Surface(text_surf.get_size(), pygame.SRCALPHA)
+                outline.fill((0, 0, 0, 80))
+                outline.blit(text_surf, (0, 0))
+                self._outline_cache = (text_surf, outline)
+                _oc = self._outline_cache
+            screen.blit(_oc[1], text_rect)
         else:
             screen.blit(text_surf, text_rect)
 

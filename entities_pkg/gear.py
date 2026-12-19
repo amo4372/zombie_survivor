@@ -871,25 +871,13 @@ class RiotGear:
         if self.grapple_active and self.grapple_head_pos:
             hx = int((self.grapple_head_pos[0] - camera_x) * scale)
             hy = int((self.grapple_head_pos[1] - camera_y) * scale)
-            # 绳索（自我拉拽状态画粗一点 + 发光色）
-            if self.grapple_state == "self_pull":
-                pygame.draw.line(screen, (40, 120, 60), (px, py), (hx, hy), max(2, int(4 * scale)))
-                pygame.draw.line(screen, (120, 230, 140), (px, py), (hx, hy), max(1, int(2 * scale)))
-            else:
-                pygame.draw.line(screen, (80, 80, 80), (px, py), (hx, hy), max(2, int(3 * scale)))
-                pygame.draw.line(screen, (160, 160, 160), (px, py), (hx, hy), max(1, int(1 * scale)))
-            # 钩爪头
-            head_size = max(4, int(8 * scale))
-            _hc = (200, 80, 90) if self.grapple_is_scythe else (60, 60, 60)
-            pygame.draw.circle(screen, _hc, (hx, hy), head_size)
-            pygame.draw.circle(screen, (180, 180, 180), (hx, hy), head_size - 2)
-            # 钩子三叉
-            hook_len = int(6 * scale)
-            for ha in (-0.5, 0, 0.5):
-                angle = math.atan2(hy - py, hx - px) + ha
-                ex = hx + math.cos(angle) * hook_len
-                ey = hy + math.sin(angle) * hook_len
-                pygame.draw.line(screen, (200, 200, 200), (hx, hy), (ex, ey), max(1, int(2 * scale)))
+            # v2.16.4：绳索 + 三爪钩头统一走 renderer_pkg.hook_art（和 A-150 猎钩同一套画法）
+            from renderer_pkg import hook_art
+            _taut = self.grapple_state in ("hit", "pulling", "self_pull")
+            _rc = (60, 150, 92) if self.grapple_state == "self_pull" else None
+            hook_art.draw_hook(screen, px, py, hx, hy, scale=scale, taut=_taut,
+                               scythe=bool(getattr(self, "grapple_is_scythe", False)),
+                               size=(14.0 if _taut else 11.0), color=_rc)
             # 命中僵直火花
             if self.grapple_state == "hit":
                 for _ in range(6):
