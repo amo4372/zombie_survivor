@@ -52,6 +52,8 @@ $ZIG cc -target x86_64-windows-gnu -O2 -s -Wl,/subsystem:windows \
   "$ROOT/packaging/win-portable/launcher.c" -o "$PKG/ZombieSurvivor.exe"
 file "$PKG/ZombieSurvivor.exe"
 
+cp "$ROOT/packaging/win-portable/README-运行说明.txt" "$PKG/"
+
 mkdir -p "$OUT"
 ( cd "$WORK" && zip -q -r -9 "$OUT/ZombieSurvivor-windows-x64.zip" ZombieSurvivor-windows-x64 )
 echo "完成：$OUT/ZombieSurvivor-windows-x64.zip"
