@@ -39,6 +39,7 @@ ESSENTIAL_FILES = [
     "weapon_pool.py",   # v2.8.9 武器奖池（gacha 依赖）
     "balance.py",      # v2.9.30：平衡上限表（player 依赖）
     "story_data.py",   # v2.13.0：剧情资料库多视角叙事（config 依赖）
+    "platform_utils.py",  # v2.16.5：平台适配（Android 启动器 / PyInstaller exe / 源码）
     "requirements.txt", "README.md",
 ]
 

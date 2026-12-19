@@ -52,19 +52,35 @@ def try_selfheal(error_text, status_cb=None, progress_cb=None):
 
 
 def restart():
-    """重启游戏（execv 替换当前进程）"""
+    """重启游戏。
+
+    v2.16.5：统一走 updater.restart_game()，由 platform_utils 决定形态：
+      - Android 启动器：写重启标记，Java 看门狗冷启动（同进程二次 Py_Initialize 会崩）
+      - PyInstaller exe：重开 exe 自身（不能再拼 main.py）
+      - 源码：python main.py
+    """
     try:
         import pygame
         try:
             pygame.quit()
         except Exception:
             pass
-        os.execv(sys.executable, [sys.executable] + sys.argv)
     except Exception:
-        try:
-            os.execv(sys.executable, [sys.executable] + sys.argv)
-        except Exception:
-            pass
+        pass
+    try:
+        import updater
+        if updater.restart_game():
+            return
+    except Exception:
+        pass
+    # 兜底：老包/异常情况下仍按源码方式尝试
+    try:
+        import platform_utils as _pf
+        _argv = _pf.restart_command()
+        if _argv:
+            os.execv(_argv[0], _argv)
+    except Exception:
+        pass
 
 
 def main():

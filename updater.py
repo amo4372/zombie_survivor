@@ -17,6 +17,24 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
+# v2.16.5：平台适配（Android 启动器 / PyInstaller exe / 源码）
+try:
+    from platform_utils import (is_android, is_frozen, android_files_dir,
+                                restart_command)
+except Exception:  # 极端情况下（老包残留）降级为源码行为
+    def is_android():
+        return "ANDROID_DATA" in os.environ
+
+    def is_frozen():
+        return bool(getattr(sys, "frozen", False))
+
+    def android_files_dir():
+        return os.environ.get("PA_FILES_DIR") or None
+
+    def restart_command():
+        main_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
+        return [sys.executable, main_script] + list(sys.argv[1:])
+
 # ============ 配置 ============
 GITHUB_USER = "amo4372"
 GITHUB_REPO = "zombie_survivor"  # 仓库名，可根据实际修改
@@ -101,6 +119,8 @@ UPDATE_STATE = {
     "error": None,
     "changelog": "",
     "download_url": "",
+    "restart_note": "",    # v2.16.5 重启提示（Android 冷启动 / exe 重执行）
+    "frozen_notice": False,  # v2.16.5 独立程序版不支持热更新的标记
     "mirror": "",          # v2.2.13 实际选中的下载节点（自动测速）
     "mirror_latency": 0.0, # 测速延迟（秒）
 }
@@ -171,6 +191,15 @@ def check_for_updates(timeout=6):
     global UPDATE_STATE
     UPDATE_STATE["checking"] = True
     UPDATE_STATE["error"] = None
+
+    # v2.16.5：PyInstaller 独立程序版（exe）不能热更新 —— 代码已经打进 exe，
+    # 覆盖 .py 不会生效，反而会把安装目录写坏。这里直接给出可操作提示。
+    if is_frozen():
+        UPDATE_STATE["checking"] = False
+        UPDATE_STATE["update_available"] = False
+        UPDATE_STATE["frozen_notice"] = True
+        UPDATE_STATE["error"] = "独立程序版不支持热更新，请到 GitHub Releases 下载新版 exe"
+        return None
 
     try:
         # v2.5.8：自动测速选最快节点
@@ -855,6 +884,12 @@ def extract_and_apply_update(zip_path, game_dir=None, progress_cb=None):
     - 进度：apply_progress（0-1）+ 阶段文字
     """
     global UPDATE_STATE
+
+    # v2.16.5：独立程序版（exe）拒绝写入自身安装目录
+    if is_frozen():
+        UPDATE_STATE["error"] = "独立程序版不支持热更新（代码已打包进 exe）"
+        return False, "", get_current_version(), None
+
     UPDATE_STATE["extracting"] = True
     UPDATE_STATE["apply_progress"] = 0.0
     UPDATE_STATE["apply_phase"] = "正在解压更新包..."
@@ -1009,25 +1044,56 @@ def cleanup_cache():
         pass
 
 
+def _request_android_restart():
+    """Android：写重启标记，由 Java 侧看门狗冷启动新进程。
+
+    为什么不在 Python 里 execv：Android 上没有独立的 python 可执行文件，
+    而同一进程里二次 Py_Initialize 会直接 SIGABRT（libpython 的已知行为）。
+    所以只能"请父进程（Java）把整个进程重启一遍"。
+    """
+    files_dir = android_files_dir()
+    if not files_dir:
+        return False, "PA_FILES_DIR 未设置"
+    try:
+        marker = os.path.join(files_dir, "restart_requested.txt")
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(str(time.time()))
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+
 def restart_game():
-    """重启游戏以应用更新（热更新）"""
+    """重启游戏以应用更新（热更新）。
+
+    三种形态：
+      - Android：写 restart_requested.txt，Java 看门狗冷启动（不 execv）
+      - PyInstaller exe：重新执行 exe 本身（不能再拼 main.py 参数）
+      - 源码：python main.py
+    返回 True 表示重启请求已发出。
+    """
     global UPDATE_STATE
     UPDATE_STATE["restarting"] = True
 
+    if is_android():
+        ok, err = _request_android_restart()
+        if ok:
+            UPDATE_STATE["restart_note"] = "更新已就绪，正在重启…"
+            return True
+        UPDATE_STATE["error"] = f"重启失败: {err}"
+        UPDATE_STATE["restarting"] = False
+        return False
+
     try:
-        # 找到主入口
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        main_script = os.path.join(script_dir, "main.py")
-
-        if not os.path.exists(main_script):
-            main_script = sys.argv[0]
-
-        # 重启
-        python = sys.executable
-        os.execv(python, [python, main_script] + sys.argv[1:])
+        argv = restart_command()
+        if not argv:
+            raise RuntimeError("无法构造重启命令")
+        os.execv(argv[0], argv)
+        return True
     except Exception as e:
         UPDATE_STATE["error"] = f"重启失败: {str(e)}"
         UPDATE_STATE["restarting"] = False
+        return False
 
 
 # ==================== v2.8.1 增量更新 ====================

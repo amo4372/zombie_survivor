@@ -1,0 +1,98 @@
+name: windows-exe
+
+# 云端出 Windows 独立程序（本机没有 Windows / 没有 wine 时走这条路）
+# 触发：
+#   1. Actions 页面手动 Run workflow
+#   2. push 形如 v2.16.5 的 tag（会自动挂到同名 Release 上）
+on:
+  workflow_dispatch:
+    inputs:
+      attach_to_release:
+        description: "把 zip 挂到同名 Release（仅 tag 触发或手动填 tag 名时有效）"
+        required: false
+        default: "false"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pygame>=2.5" "pyinstaller>=6.0"
+
+      - name: Read version
+        id: ver
+        shell: bash
+        run: |
+          V=$(cat version.txt | tr -d '\r\n')
+          echo "version=$V" >> $GITHUB_OUTPUT
+          echo "版本: $V"
+
+      - name: Build (PyInstaller onedir)
+        run: >
+          python -m PyInstaller packaging/pyinstaller/zombie_survivor.spec
+          --noconfirm --clean --distpath dist --workpath build/pyinstaller
+
+      - name: Smoke check bundle layout
+        shell: bash
+        run: |
+          set -e
+          EXE="dist/ZombieSurvivor/ZombieSurvivor.exe"
+          test -f "$EXE" || { echo "缺少 exe"; exit 1; }
+          # 资源既可能在 exe 旁（PyInstaller 5），也可能在 _internal（6.x）
+          if [ -d "dist/ZombieSurvivor/_internal/assets" ]; then
+            A="dist/ZombieSurvivor/_internal/assets"
+          else
+            A="dist/ZombieSurvivor/assets"
+          fi
+          test -f "$A/manifest.json" || { echo "缺少 assets/manifest.json"; exit 1; }
+          test -f "$A/fonts/custom.ttf" || { echo "缺少中文字体"; exit 1; }
+          test -d "$A/images" || { echo "缺少 images"; exit 1; }
+          echo "资源目录: $A"
+          du -sh dist/ZombieSurvivor
+
+      - name: Package zip
+        shell: bash
+        run: |
+          cd dist
+          powershell -NoProfile -Command "Compress-Archive -Path 'ZombieSurvivor\*' -DestinationPath '..\ZombieSurvivor-windows-x64.zip' -CompressionLevel Optimal"
+          cd ..
+          ls -lh ZombieSurvivor-windows-x64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZombieSurvivor-windows-x64-v${{ steps.ver.outputs.version }}
+          path: ZombieSurvivor-windows-x64.zip
+          retention-days: 30
+
+      - name: Attach to release (tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ZombieSurvivor-windows-x64.zip
+          fail_on_unmatched_files: false
+          body: |
+            Windows 独立程序（解压即玩，无需安装 Python）
+
+            - 解压后双击 `ZombieSurvivor.exe`
+            - 存档在 exe 同级 `data\` 目录，替换 exe 不丢档
+            - 独立程序版不支持游戏内热更新，更新请下载本页新包
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

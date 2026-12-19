@@ -298,6 +298,18 @@ class GameCore:
         else:
             # v2.0.9 包结构：game_core.py 位于 zombie_pkg/ 子包，上溯一级为仓库根
             base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        # v2.16.5：资源根与存档根分开。
+        #  - asset_root：assets/ 所在处（PyInstaller 6 是 _internal/，5.x 是 exe 旁）
+        #  - base_path ：存档/日志/数值库所在处（frozen 固定 exe 同级）
+        asset_root = base_path
+        try:
+            import platform_utils as _platform
+            if _platform.is_frozen():
+                asset_root = _platform.code_root()
+                base_path = _platform.data_root()
+        except Exception:
+            pass
         # v2.0.8：启动时先应用上次更新被占用而延迟替换的文件（字体/音频等），
         # 必须在 FontManager 加载任何字体之前执行，避免 ttf 被旧文件占用导致热更新失败
         try:
@@ -307,7 +319,7 @@ class GameCore:
         except Exception as e:
             logger.warning(f"应用延迟替换失败: {e}")
 
-        FontManager.init(base_path)
+        FontManager.init(asset_root)
 
         self.config = Config()
         logger.info(f"控制模式: {self.config.control_mode.name}")
@@ -603,7 +615,7 @@ class GameCore:
         ]
 
         # 资源管理器
-        self.assets = AssetManager(base_path)
+        self.assets = AssetManager(asset_root)
         self.assets.print_status()
         # 应用配置的音量
         self.assets.set_sound_volume(self.config.sound_volume)

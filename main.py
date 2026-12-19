@@ -19,6 +19,17 @@ def resource_path(relative_path):
         return os.path.join(sys._MEIPASS, relative_path)
     return os.path.join(os.path.abspath("."), relative_path)
 
+
+# v2.16.5：PC exe（PyInstaller onedir）启动时把 cwd 切到 exe 目录。
+# 游戏里大量资源路径是相对 "assets/..." 写的，双击 exe 时 cwd 可能是别处，
+# 不切就会出现"资源全缺失 + 存档写到奇怪的地方"。
+try:
+    import platform_utils as _platform
+    if _platform.apply_frozen_cwd():
+        print("[平台] 已切换到程序目录: " + os.getcwd())
+except Exception as _e:  # 平台适配失败不影响启动
+    print("[平台] frozen cwd 适配失败（忽略）: %s" % _e)
+
 import pygame
 
 # v2.8.5 数据编辑模式（后门）：python main.py --no-db-sync
