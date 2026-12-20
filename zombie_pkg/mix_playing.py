@@ -247,6 +247,9 @@ class PlayingMixin:
                     continue
                 if getattr(_p, 'alive', True) and not getattr(_p, 'downed', False):
                     return True
+                # v2.19.1：PvP 里倒地 + 机动支援兵还在 → 阵营仍在局内（士兵会来拖人）
+                if getattr(_p, 'downed', False) and self._friendly_support_of(_p):
+                    return True
                 # v2.10.5：倒地 ≠ 出局。只要队友还能过来救（没到永久死亡），
                 # 本局就必须继续，不能因为 "downed=True" 直接判团灭。
                 # v2.10.7：PvP 没有倒地机制，这一条只在合作模式成立。
@@ -402,6 +405,10 @@ class PlayingMixin:
             return False
         _su = self._friendly_support_of(_p)
         if not _su:
+            # 兜底：按"召唤者"归属认人（阵营号万一被改过也不会把援军判没）
+            _su = [_u for _u in (getattr(self, "support_units", None) or [])
+                   if _u.get("alive", True) and _u.get("owner") is _p]
+        if not _su:
             return False
         # 已经永久死亡但援军还在：让他们继续打，别结算
         if getattr(_p, "permanently_dead", False):
@@ -495,7 +502,29 @@ class PlayingMixin:
             if getattr(p, 'permanently_dead', False):
                 continue
             if _pvp and p.hp <= 0 and not getattr(p, 'downed', False):
-                # PvP：直接判死（走死亡反应，_begin_death_reaction 由外层调用）
+                # v2.19.1：PvP 也不许"一碰就结算" —— 生前召唤的机动支援兵还在，
+                # 就先倒地给士兵一个拖人的机会（合作模式已验证这套流程没问题）。
+                if self._friendly_support_of(p):
+                    p.downed = True
+                    p.alive = False
+                    p.downed_timer = 0.0
+                    p.rescue_progress = 0.0
+                    p.last_rescue_time = -999.0
+                    p._rescue_mate_last_hp = 0.0
+                    try:
+                        self.floating_texts.append(FloatingText(
+                            p.x, p.y - 40, "倒地！援军正在扑过来...", color=(240, 230, 120),
+                            lifetime=2.2))
+                        self.assets.play_sound_random(["player_hurt", "hurt"])
+                    except Exception:
+                        pass
+                    self._spawn_player_death_fx(p, downed=True)
+                    try:
+                        self._reset_weapons_reload(p)
+                    except Exception:
+                        pass
+                    continue
+                # PvP：没有援军 → 直接判死（走死亡反应，_begin_death_reaction 由外层调用）
                 p.downed = False
                 p.downed_timer = 0.0
                 p.rescue_progress = 0.0

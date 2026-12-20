@@ -149,7 +149,7 @@ g = fresh()
 p = g.player
 give(g, p, SkillType.COMBAT_DOG, 3)
 g.update(0.03)
-check(len(g.dogs) == 2, "3 级双犬", len(g.dogs))
+check(len(g.dogs) == 1, "v2.19.1 起最多一只（3 级也只有一只）", len(g.dogs))
 
 # ================================================================ 3 地雷
 print("[3] 地雷：数值 / 友伤 / 阵营可见性")
@@ -227,8 +227,7 @@ def _occupant_pixels(viewer):
 _own = _occupant_pixels(p)
 _enemy = _occupant_pixels(_FakeEnemyPlayer(p.x, p.y))
 check(_own > 0, "自己视口里能看见草里的自己", _own)
-check(_enemy > 0, "敌方视口里能看见草里的人", _enemy)
-check(_enemy > _own, "敌视口人影更实（更亮）", f"{_own} -> {_enemy}")
+check(_enemy == 0, "v2.19.1 敌方视口里草丛完全隐身", _enemy)
 # 草里没人 → 一笔都不该画
 g.player.x, g.player.y = p.x + 5000, p.y + 5000
 check(_occupant_pixels(_FakeEnemyPlayer(p.x, p.y)) == 0, "草里没人时不会凭空画出人影")
@@ -262,12 +261,10 @@ g.screen.fill((0, 0, 0))
 g.renderer._draw_cloaked_player(p, _cam_x, _cam_y, 1.0)
 _alpha_enemy = g.renderer._cloak_body_alpha
 _enemy_px = pygame.surfarray.array3d(g.screen).sum()
-check(_alpha_enemy > _alpha_self, "敌方视口里折光本体更清楚",
-      f"{_alpha_self} -> {_alpha_enemy}")
-check(_alpha_enemy >= 140, "敌方视口不是完全看不见", _alpha_enemy)
+check(_enemy_px == 0, "敌方视口一个像素都不画", _enemy_px)
 check(abs(g.CLOAK_BASE_TIME - 6.0) < 0.01 and abs(g.CLOAK_TIME_STEP - 1.5) < 0.01,
       "折光时长 6s 起、每级 +1.5s", (g.CLOAK_BASE_TIME, g.CLOAK_TIME_STEP))
-check(_enemy_px > _self_px, "敌方视口里的折光人影更亮", f"{_self_px} -> {_enemy_px}")
+check(_enemy_px == 0, "v2.19.1 敌方视口里折光完全隐身", _enemy_px)
 
 # ================================================================ 6 单人援军救援
 print("[6] 单人：士兵还在就不结算（拖行救援）")

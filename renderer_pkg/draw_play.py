@@ -2167,8 +2167,9 @@ class PlayMixin:
             _txt += f"（休整 {max(0, int(_rest[0].get('rest_t', 0)))}s）"
         _surf = _font.render(_txt, True, (214, 224, 202))
         self.screen.blit(_surf, (_x + int(30 * scale), _y + int(5 * scale)))
-        _surf2 = _font.render(f"咬 {int(_d0.get('damage', 0))} · 嗅 {int(_d0.get('sense', 0))}",
-                              True, (150, 170, 148))
+        _surf2 = _font.render(
+            f"咬 {int(_d0.get('damage', 0))} · 血 {int(max(0.0, float(_d0.get('hp', 0))))}/"
+            f"{int(_d0.get('max_hp', 0) or 0)}", True, (150, 170, 148))
         self.screen.blit(_surf2, (_x + int(30 * scale), _y + int(17 * scale)))
 
     def _draw_hud(self):
@@ -3865,8 +3866,8 @@ class PlayMixin:
 
         v2.18.0 的问题：草丛整片画在玩家之后，人站进去就被草叶完全盖住 ——
         对**同为玩家的对手**也等于隐身（草丛只该骗感染者）。
-        现在草丛里的人会被重新画一遍：同阵营浅一点（自己知道站哪），
-        敌对阵营更清楚（能看见草在动、看见轮廓），但都看得出"草里有人"。
+        v2.19.1：草丛对**敌对阵营完全隐身** —— 敌方视口里草就是草，什么都不补画；
+        只有自己/同阵营能看到草里的自己（否则连站位都看不见）。
         """
         g = self.game
         try:
@@ -3892,9 +3893,12 @@ class PlayMixin:
                 _same = int(getattr(p, "team_id", 0) or 0) == _vteam
             except Exception:
                 _same = True
-            _alpha = 132 if _same else 198
+            # v2.19.1：草丛对敌对阵营**完全隐身**（草层就是他们的遮挡）
+            if not _same:
+                continue
+            _alpha = 132
             if float(getattr(p, "optical_cloak_timer", 0.0) or 0.0) > 0.0:
-                _alpha = 76 if _same else 214
+                _alpha = 76
             _sx = int((float(p.x) - cam_x) * scale)
             _sy = int((float(p.y) - cam_y) * scale)
             _sz = int(max(56, 52 * scale))
@@ -3922,31 +3926,15 @@ class PlayMixin:
                 pass
 
     def _draw_dogs(self, cam_x, cam_y, scale=1.0):
-        """军犬：本体走预渲染贴图（一次 blit），外加血条 / 休整读数 / 感知波。"""
+        """军犬：本体走预渲染贴图（一次 blit），外加血条 / 休整读数。"""
         g = self.game
         _ds = getattr(g, "dogs", None) or []
-        _pings = getattr(g, "dog_pings", None) or []
-        if not _ds and not _pings:
+        if not _ds:
             return
         try:
             from zombie_pkg.unit_art_dog import draw_dog
         except Exception:
             draw_dog = None
-        # ---- 感知波（很淡的同心圈，提示"它在闻"）----
-        for pg in _pings:
-            try:
-                _p = min(1.0, float(pg.get("t", 0.0)) / max(0.05, float(pg.get("dur", 1.1))))
-                _rr = int(float(pg.get("r", 300.0)) * (0.25 + 0.75 * _p) * scale)
-                _a = int(38 * (1.0 - _p))
-                if _rr <= 0 or _rr > 900 or _a <= 0:
-                    continue
-                _cx = int((float(pg["x"]) - cam_x) * scale)
-                _cy = int((float(pg["y"]) - cam_y) * scale)
-                _srf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
-                pygame.draw.circle(_srf, (196, 230, 190, _a), (_rr, _rr), _rr, max(1, int(2 * scale)))
-                self.screen.blit(_srf, (_cx - _rr, _cy - _rr))
-            except Exception:
-                continue
         # ---- 犬本体 ----
         for d in _ds:
             try:
@@ -3985,27 +3973,6 @@ class PlayMixin:
                     pygame.draw.circle(self.screen, (255, 170, 140), (_sx, _sy), int(_sz * 0.9), 1)
             except Exception:
                 continue
-        # ---- 被犬标记的目标：四角括号（信息）----
-        try:
-            for _e in list(getattr(g, "enemies", []) or [])[:80]:
-                _mk = float(getattr(_e, "dog_marked", 0.0) or 0.0)
-                if _mk <= 0.0 or not getattr(_e, "alive", True):
-                    continue
-                _ex = int((float(_e.x) - cam_x) * scale)
-                _ey = int((float(_e.y) - cam_y) * scale)
-                _er = int(max(10, float(getattr(_e, "size", 16) or 16) * scale * 1.6))
-                _a = int(110 * min(1.0, _mk))
-                _col = (200, 236, 190, _a)
-                _srf = pygame.Surface((_er * 2 + 4, _er * 2 + 4), pygame.SRCALPHA)
-                _L = max(3, int(_er * 0.42))
-                for _cx2, _cy2, _sx2, _sy2 in ((0, 0, 1, 1), (1, 0, -1, 1), (0, 1, 1, -1), (1, 1, -1, -1)):
-                    _px = _cx2 * (_er * 2 + 2)
-                    _py = _cy2 * (_er * 2 + 2)
-                    pygame.draw.line(_srf, _col, (_px, _py), (_px + _sx2 * _L, _py), 2)
-                    pygame.draw.line(_srf, _col, (_px, _py), (_px, _py + _sy2 * _L), 2)
-                self.screen.blit(_srf, (_ex - _er - 2, _ey - _er - 2))
-        except Exception:
-            pass
 
     def _draw_mines(self, cam_x, cam_y, scale=1.0):
         """反步兵地雷。
@@ -4103,9 +4070,8 @@ class PlayMixin:
     def _draw_cloaked_player(self, p, cam_x, cam_y, scale=1.0):
         """光学隐身：本体只留一层会晃的折光轮廓 + 干扰波纹。
 
-        v2.19.0：只对**感染者（AI）**算隐身。同为玩家的对手靠眼睛看：
-        在敌方视口里，折光的人是一团明显的扭曲人影（alpha 高得多），
-        不再"敌方玩家完全看不见"。
+        v2.19.1：对任何敌对视角（感染者 AI 与敌方玩家）都是**完全隐身**；
+        只有自己/同阵营还能看到一层淡淡的折光轮廓（否则连自己站哪都不知道）。
         """
         try:
             _viewer = getattr(self, "_view_owner", None) or getattr(self.game, "player", None)
@@ -4113,7 +4079,10 @@ class PlayMixin:
                      or int(getattr(p, "team_id", 0) or 0) == int(getattr(_viewer, "team_id", 0) or 0))
         except Exception:
             _same = True
-        self._cloak_body_alpha = 50 if _same else 168
+        # v2.19.1：对敌对阵营**完全隐身** —— 一笔都不画（连折光环都不给）
+        if not _same:
+            return
+        self._cloak_body_alpha = 50
         try:
             _sx = int((float(p.x) - cam_x) * scale)
             _sy = int((float(p.y) - cam_y) * scale)

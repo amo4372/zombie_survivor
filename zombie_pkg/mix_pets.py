@@ -25,10 +25,11 @@ GREEN = (150, 220, 160)
 class PetsMixin:
 
     # 等级表（下标 = 等级 - 1）
-    # v2.19.0：被动技能统一 3 级（skills._apply_tuning 会把被动压到 3 级），
-    # 所以等级表也只做 3 档：3 级就是"双犬"。
+    # 被动技能统一 3 级（skills._apply_tuning 会把被动压到 3 级），所以只做 3 档。
+    # v2.19.1：任何等级都只有**一只**犬（用户口径），等级只提升咬合/血量/休整。
     DOG_HP = (120.0, 190.0, 260.0)
-    DOG_DAMAGE = (26.0, 54.0, 82.0)
+    # v2.19.1：咬合中幅下调（26/54/82 → 18/34/50），它现在是"陪打"不是"第二把枪"
+    DOG_DAMAGE = (18.0, 34.0, 50.0)
     DOG_SENSE = (300.0, 380.0, 460.0)
     DOG_REST = (14.0, 10.0, 6.0)
     DOG_SPEED = 215.0
@@ -36,12 +37,11 @@ class PetsMixin:
     DOG_BITE_RANGE = 34.0
     DOG_SIZE = 13.0
     DOG_FOLLOW_R = 74.0
-    DOG_MAX = 2
+    DOG_MAX = 1
 
     # ==================== 初始化 ====================
     def _init_pets(self):
         self.dogs = []
-        self.dog_pings = []
 
     # ==================== 工具 ====================
     def _dog_level(self, p):
@@ -83,7 +83,7 @@ class PetsMixin:
             return
         if not isinstance(getattr(self, "dogs", None), list):
             self.dogs = []
-        _want = 2 if lv >= 3 else 1
+        _want = 1   # v2.19.1：军犬最多一只，不再有"双犬"
         _have = self._dogs_of(owner)
         if len(_have) >= _want:
             return
@@ -102,7 +102,7 @@ class PetsMixin:
                 "state": "active", "rest_t": 0.0,
                 "bite_t": 0.0, "acquire": 0.0, "target": None,
                 "angle": _ang, "gait": 0.0, "gait_t": 0.0,
-                "ping_t": 0.6, "bark_t": 0.0, "hurt_fx": 0.0,
+                "bark_t": 0.0, "hurt_fx": 0.0,
                 "trail_t": 0.0, "size": self.DOG_SIZE, "alive": True,
                 "level": lv,
             }
@@ -117,35 +117,12 @@ class PetsMixin:
     def _release_dogs(self):
         """换局 / 换角色时清空（由 game_core 每局重置调用）。"""
         self.dogs = []
-        self.dog_pings = []
 
     # ==================== 每帧推进 ====================
     def _update_dogs(self, dt):
         _ds = getattr(self, "dogs", None)
         if not isinstance(_ds, list):
             self.dogs = _ds = []
-        # 感知波计时（绘制用）——
-        for _pg in list(getattr(self, "dog_pings", None) or []):
-            _pg["t"] = float(_pg.get("t", 0.0)) + float(dt)
-            if _pg["t"] >= float(_pg.get("dur", 1.1)):
-                try:
-                    self.dog_pings.remove(_pg)
-                except Exception:
-                    pass
-        # 犬标记衰减（渲染层画括号用）
-        try:
-            for _e in list(getattr(self, "enemies", None) or [])[:180]:
-                _mk = float(getattr(_e, "dog_marked", 0.0) or 0.0)
-                if _mk > 0.0:
-                    _e.dog_marked = max(0.0, _mk - float(dt))
-            for _pp in self._all_players():
-                if _pp is None:
-                    continue
-                _mk = float(getattr(_pp, "dog_marked", 0.0) or 0.0)
-                if _mk > 0.0:
-                    _pp.dog_marked = max(0.0, _mk - float(dt))
-        except Exception:
-            pass
         # v2.15.4 同款：房客端不本地推进
         if getattr(self, "_net_is_client", None) and self._net_is_client():
             return
@@ -264,45 +241,6 @@ class PetsMixin:
                     # 主人倒地：守在旁边（不挡救援，也不乱跑）
                     d["angle"] = math.atan2(float(owner.y) - d["y"], float(owner.x) - d["x"])
 
-            # ---------- 感知波（信息） ----------
-            d["ping_t"] = float(d.get("ping_t", 0.0)) - float(dt)
-            if d["ping_t"] <= 0.0:
-                d["ping_t"] = 1.35
-                _sense = float(d.get("sense", 300.0))
-                if not isinstance(getattr(self, "dog_pings", None), list):
-                    self.dog_pings = []
-                if len(self.dog_pings) < 6:
-                    self.dog_pings.append({
-                        "x": d["x"], "y": d["y"], "r": _sense,
-                        "t": 0.0, "dur": 1.1, "team": int(d.get("team", 0)),
-                    })
-                # 把范围内目标标出来（渲染层画括号）
-                _n = 0
-                for _e in _enemies:
-                    try:
-                        if math.hypot(_e.x - d["x"], _e.y - d["y"]) <= _sense:
-                            _e.dog_marked = 1.3
-                            _n += 1
-                    except Exception:
-                        continue
-                if _pvp:
-                    for _p in self._all_players():
-                        if int(getattr(_p, "team_id", 0) or 0) == int(d.get("team", 0)):
-                            continue
-                        if math.hypot(_p.x - d["x"], _p.y - d["y"]) <= _sense:
-                            try:
-                                _p.dog_marked = 1.3
-                            except Exception:
-                                pass
-                if _n and float(d.get("bark_t", 0.0)) <= 0.0:
-                    d["bark_t"] = 4.0
-                    try:
-                        self.floating_texts.append(FloatingText(
-                            d["x"], d["y"] - 30, f"嗅到 {_n} 个目标", color=(220, 226, 200),
-                            lifetime=1.4))
-                    except Exception:
-                        pass
-
             # ---------- 挨打：僵尸近身撕咬 ----------
             d["bite_t2"] = float(d.get("bite_t2", 0.0)) - float(dt)
             if d["bite_t2"] <= 0.0:
@@ -321,12 +259,26 @@ class PetsMixin:
                     d["hurt_fx"] = 0.25
                     d["bite_t2"] = 0.6
             # ---------- 挨打：敌方子弹 ----------
+            # v2.19.1：PvP 里对手玩家的子弹走的是 self.projectiles（带 owner 归属），
+            # 旧版只查 enemy_projectiles，所以"敌方玩家打不中军犬"。这里一并收。
             if float(d.get("hp", 1.0)) > 0.0:
-                for _pr in _bullets:
+                _pvp_bullets = []
+                try:
+                    _dteam = int(d.get("team", 0) or 0)
+                    for _pr in list(getattr(self, "projectiles", None) or []):
+                        _own = getattr(_pr, "owner", None)
+                        if _own is None or _own is owner:
+                            continue
+                        if int(getattr(_own, "team_id", -1) if getattr(_own, "team_id", -1) is not None else -1) == _dteam:
+                            continue
+                        _pvp_bullets.append(_pr)
+                except Exception:
+                    _pvp_bullets = []
+                for _pr in _bullets + _pvp_bullets:
                     try:
                         if not getattr(_pr, "alive", True):
                             continue
-                        if math.hypot(_pr.x - d["x"], _pr.y - d["y"]) > float(d.get("size", 13)) + 6:
+                        if math.hypot(_pr.x - d["x"], _pr.y - d["y"]) > float(d.get("size", 13)) + 11:
                             continue
                         d["hp"] = float(d.get("hp", 1.0)) - float(getattr(_pr, "damage", 8) or 8)
                         d["hurt_fx"] = 0.25

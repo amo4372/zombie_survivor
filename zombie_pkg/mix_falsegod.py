@@ -1140,8 +1140,14 @@ def _kill_executed(game, st, p, reason):
         pass
     st.setdefault("fx", []).append(_fx)
 
-    if _same_team_survivor(game, p):
-        # → 倒地（可被队友救起；45 秒无人救援才彻底死亡）
+    # v2.19.1：生前召唤的机动支援兵还在 → 处决也只是把人打成倒地，交给士兵去拖
+    _su_alive = []
+    try:
+        _su_alive = game._friendly_support_of(p)
+    except Exception:
+        _su_alive = []
+    if _same_team_survivor(game, p) or _su_alive:
+        # → 倒地（可被队友/支援兵救起；45 秒无人救援才彻底死亡）
         try:
             p.alive = False
             p.downed = True
