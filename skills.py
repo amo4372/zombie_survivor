@@ -402,13 +402,26 @@ class SkillTree:
                   base_radius=0, radius_per_level=0,
                   max_level_bonus="静默行军：隐身期间移动不再额外扬尘，脚步声更轻",
                   level_descriptions={
-                      1: "折光膜：光学隐身 4 秒，开火不破隐",
-                      2: "相位错位：隐身 5 秒，开火与技能的噪音半径 -15%",
-                      3: "光路折叠：隐身 6 秒，噪音半径 -25%",
-                      4: "镜面皮肤：隐身 7 秒，噪音半径 -35%",
-                      5: "静默行军：隐身 8 秒，噪音半径 -45%，移动不再扬起尘迹"},
+                      1: "折光膜：光学隐身 6 秒，开火不破隐",
+                      2: "相位错位：隐身 7.5 秒，开火与技能的噪音半径 -15%",
+                      3: "光路折叠：隐身 9 秒，噪音半径 -25%",
+                      4: "镜面皮肤：隐身 10.5 秒，噪音半径 -35%",
+                      5: "静默行军：隐身 12 秒，噪音半径 -45%，移动不再扬起尘迹"},
                   lore="归民管它叫「折光」：把光绕开身体，人就没了影子。"
                        "但它只骗眼睛 —— 那些东西本来就不用眼睛。"),
+            # v2.19.0：军犬（被动召唤物）
+            Skill(SkillType.COMBAT_DOG, "军犬",
+                  "归民营地里跟着你走的黑背：会扑咬最近的感染者（或敌对玩家），"
+                  "也会用鼻子替你探出藏在角落里的东西；它能被咬伤，撑不住就夹着尾巴回你脚边养伤",
+                  3, icon_color=(196, 158, 96),
+                  requires=[(SkillType.SPEED_UP, 1)], is_active=False, weight=1.6,
+                  base_damage=26, damage_per_level=28, base_radius=300, radius_per_level=80,
+                  level_descriptions={
+                      1: "随行犬：咬合 26，感知半径 300，血量 120，倒下后休整 14 秒",
+                      2: "训练犬：咬合 54，感知 380，血量 190，休整 10 秒",
+                      3: "双犬：两条黑背同时出战，咬合 82，感知 460，血量 260，休整 6 秒"},
+                  lore="岚川的哨位上总趴着一条狗。它不懂什么叫静默档案，"
+                       "只知道有东西靠近的时候要叫、要咬，然后回到人的脚边。"),
             # v2.14.0：火炮支援（远方弧线炮弹，无落点预警圈）
             Skill(SkillType.ARTILLERY, "远火支援", "呼叫后方火炮群：多枚炮弹沿弧线从远方飞来，随机覆盖目标区域；不显示落点预警圈",
                   # v2.16.2：远火不再要求先点空袭，权重上调 —— 炮术分支能早点起手
@@ -478,8 +491,9 @@ class SkillTree:
             Skill(SkillType.RIOT_GEAR, "防爆套装", "解锁防爆盾牌、肘击系统（钩爪已独立）", 1, icon_color=BLUE,
                   requires=[(SkillType.HEALTH_UP, 2)], is_active=True,
                   level_descriptions={1: "警用遗产：举盾正面挡弹、近身肘击破防；观察窗可被重击打碎"}),
+            # v2.19.0：钢铁意志是被动，以前误标成主动 → 占了一个技能槽还放不出来
             Skill(SkillType.STEEL_WILL, "钢铁意志", "生命值低于30%时获得大幅减伤", 5, icon_color=CRIMSON,
-                  requires=[(SkillType.HEALTH_UP, 3)], is_active=True,
+                  requires=[(SkillType.HEALTH_UP, 3)], is_active=False,
                   level_descriptions={1: "坚韧：生命低于30%时受伤-40%", 2: "不屈：低于30%时受伤-50%",
                                       3: "钢铁：低于30%时受伤-60%", 4: "不灭：低于30%时受伤-70%",
                                       5: "泰坦之躯：低于30%时受伤-80%"}),
@@ -694,7 +708,8 @@ class SkillTree:
                  "PICKUP_RANGE", "FEARLESS_CHARGE", "OPTICAL_CLOAK"},
         "战术": {"TURRET", "SCAN", "TIME_SLOW", "COOLDOWN_REDUCTION", "KILL_CD_SLASH",
                  "EXP_BOOST", "LIFE_STEAL", "BLOODLUST", "ELEMENTAL_MASTERY",
-                 "VEHICLE_SUMMON", "MELEE_LIFESTEAL", "MELEE_RANGE", "ADRENALINE"},
+                 "VEHICLE_SUMMON", "MELEE_LIFESTEAL", "MELEE_RANGE", "ADRENALINE",
+                 "COMBAT_DOG"},
     }
 
     def skill_category_of(self, skill_type):
@@ -860,6 +875,7 @@ SKILL_LORE = {
     "OVERLOAD": "过载核心一直在尖叫。操作员的耳膜早就破了，所以听不见。",
     "RIOT_GEAR": "防爆套装是旧警察局的遗产：盾面上全是弹痕，肘击位磨得发亮。",
     "STEEL_WILL": "钢铁意志不是不怕死，是怕死得不够体面。",
+    "COMBAT_DOG": "它不问你为什么开枪，只问你还回不回家。",
     "BLINK": "眨眼之间挪开三米。有人说是幻觉，活下来的人不解释。",
     "BLACK_HOLE": "把一小块「无」扔在地上，敌人会自己走进去。伪神管这个叫亵渎。",
     "ICE_NOVA": "冰环炸开的那一瞬，世界安静得像停电。碎冰声之后，才是尖叫。",

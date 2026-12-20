@@ -1587,6 +1587,12 @@ class GameCore:
                 self.mines = []
                 self.noise_rings = []
                 self._bush_state = {}
+            # v2.19.0：军犬（被动召唤物，每局清空后由技能等级重新补员）
+            try:
+                self._init_pets()
+            except Exception:
+                self.dogs = []
+                self.dog_pings = []
             # v2.18.0：折光迷彩 / 草丛缺氧读数（换局不能带着上一局的计时）
             try:
                 for _p in self._all_players():
@@ -2642,6 +2648,8 @@ class GameCore:
         # v2.17.0：地雷起爆/排雷/被子弹击毁 + 噪音衰减与草丛判定
         self._update_mines(dt)
         self._update_stealth(dt)
+        # v2.19.0：军犬（被动召唤物）
+        self._update_dogs(dt)
         self._update_player_vel_cache(dt)
         self._update_enemy_throwables(dt)
         self._update_fire_zones(dt)

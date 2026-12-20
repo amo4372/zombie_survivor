@@ -38,8 +38,8 @@ class StealthMixin:
     BUSH_HOLD_DECAY = 2.6     # 离开草丛后，缺氧值按这个倍率回退
 
     # v2.18.0 折光迷彩（仅光学隐身）
-    CLOAK_BASE_TIME = 4.0     # 1 级隐身时长
-    CLOAK_TIME_STEP = 1.0     # 每级 +1 秒
+    CLOAK_BASE_TIME = 6.0     # v2.19.0 1 级隐身时长（4 → 6 秒，用户要求"可以延长"）
+    CLOAK_TIME_STEP = 1.5     # v2.19.0 每级 +1.5 秒 → 6 / 7.5 / 9 / 10.5 / 12
     CLOAK_NOISE_CUT = 0.15    # 每级额外削掉的噪音比例（Lv5 累计 45%）
 
     # ==================== 初始化 ====================

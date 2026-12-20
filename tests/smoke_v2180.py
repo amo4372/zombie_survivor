@@ -380,7 +380,7 @@ try:
     _ver = open("version.txt", encoding="utf-8").read().strip()
 except Exception:
     _ver = ""
-check(_ver == "2.18.0", "version.txt 已升到 2.18.0", _ver)
+check(_ver >= "2.18.0", "version.txt 不低于 2.18.0", _ver)
 
 print("")
 print(f"{PASS}/{PASS + FAIL} passed")

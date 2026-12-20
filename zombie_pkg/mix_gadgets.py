@@ -25,10 +25,10 @@ class GadgetsMixin:
     MINE_MAX_PER_TEAM = 8
     MINE_ARM_TIME = 1.1          # 落地到可触发的展开时间
     MINE_LIFE = 180.0
-    MINE_RADIUS = 108.0          # 爆炸杀伤半径
-    MINE_TRIGGER_RADIUS = 30.0   # 踩发判定半径
+    MINE_RADIUS = 152.0          # v2.19.0 爆炸杀伤半径（中幅上调：108 → 152）
+    MINE_TRIGGER_RADIUS = 46.0   # v2.19.0 踩发判定半径（30 → 46）
     MINE_FUSE = 0.16             # 踩上到起爆的短引信
-    MINE_DAMAGE = 115.0
+    MINE_DAMAGE = 195.0          # v2.19.0 伤害中幅上调：115 → 195
     MINE_DEFUSE_TIME = 2.4
 
     # ==================== 初始化 ====================
@@ -159,11 +159,17 @@ class GadgetsMixin:
                     _triggered = True
                     break
             if not _triggered:
+                # v2.19.0：不再按阵营豁免 —— 自己埋的雷自己也会踩响、也会被炸
                 for p in self._alive_players():
-                    if int(getattr(p, "team_id", 0) or 0) == int(m.get("team", 0)):
+                    if getattr(p, "downed", False) or not getattr(p, "alive", True):
                         continue
                     if math.hypot(p.x - m["x"], p.y - m["y"]) <= _tr + 8.0:
                         _triggered = True
+                        try:
+                            self.floating_texts.append(FloatingText(
+                                p.x, p.y - 34, "自己人的雷！", color=(255, 170, 120), lifetime=1.0))
+                        except Exception:
+                            pass
                         break
             if _triggered:
                 m["fuse"] = float(self.MINE_FUSE)
@@ -208,14 +214,15 @@ class GadgetsMixin:
                     self._on_enemy_death(e)
             except Exception:
                 continue
-        # 对敌对玩家结算（PvP：自己人不会踩自己雷）
+        # 对玩家结算：v2.19.0 起**同阵营也吃**（自己的雷炸自己）
         for p in self._alive_players():
-            if int(getattr(p, "team_id", 0) or 0) == int(m.get("team", 0)):
+            if getattr(p, "permanently_dead", False):
                 continue
+            _same = int(getattr(p, "team_id", 0) or 0) == int(m.get("team", 0))
             _d = math.hypot(p.x - _x, p.y - _y)
             if _d > _r:
                 continue
-            _hurt = _dmg * max(0.3, 1.0 - _d / max(1.0, _r)) * 0.85
+            _hurt = _dmg * max(0.3, 1.0 - _d / max(1.0, _r)) * (0.9 if _same else 0.85)
             try:
                 p.take_damage(_hurt, damage_type="explosion", from_front=False,
                               attack_x=_x, attack_y=_y, attacker=m.get("owner"),

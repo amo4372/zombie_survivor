@@ -1310,7 +1310,7 @@ class PlayMixin:
                 except Exception:
                     pass
             else:
-                # v2.18.0：折光迷彩 —— 只折光，所以人还在，只是几乎看不见
+                # v2.18.0：折光迷彩 —— 只折光；v2.19.0：对敌阵营玩家不再"完全隐身"
                 if float(getattr(player, "optical_cloak_timer", 0.0) or 0.0) > 0.0:
                     self._draw_cloaked_player(player, cam_x, cam_y, scale)
                 else:
@@ -1520,6 +1520,11 @@ class PlayMixin:
         try:
             if getattr(self.game, "world", None) is not None:
                 self.game.world.draw_bushes(self.screen, cam_x, cam_y, scale)
+        except Exception:
+            pass
+        # v2.19.0：草丛只对感染者隐身 —— 草里的人影要能被（尤其是敌方）玩家看见
+        try:
+            self._draw_bush_occupants(cam_x, cam_y, scale)
         except Exception:
             pass
         self._draw_noise_rings(cam_x, cam_y, scale)
@@ -2128,6 +2133,44 @@ class PlayMixin:
         except Exception:
             pass
 
+    def _draw_dog_status(self, scale=1.0):
+        """左下角的军犬小条：图标 + 数量 + 咬合/感知 + 休整倒计时。"""
+        g = self.game
+        _ds = [d for d in (getattr(g, "dogs", None) or []) if d.get("alive", True)]
+        if not _ds:
+            return
+        _panel_w = int(150 * scale)
+        _panel_h = int(30 * scale)
+        _x = int(12 * scale)
+        _y = int(g.scaled_height - 168 * scale) if getattr(g, "scaled_height", 0) else 12
+        try:
+            _bg = pygame.Surface((_panel_w, _panel_h), pygame.SRCALPHA)
+            pygame.draw.rect(_bg, (18, 22, 20, 150), _bg.get_rect(), border_radius=max(3, int(6 * scale)))
+            pygame.draw.rect(_bg, (96, 120, 96, 190), _bg.get_rect(), 1,
+                             border_radius=max(3, int(6 * scale)))
+            self.screen.blit(_bg, (_x, _y))
+        except Exception:
+            pass
+        try:
+            from zombie_pkg.unit_art_dog import dog_hud_icon
+            _icon = dog_hud_icon(int(18 * scale))
+            if _icon is not None:
+                self.screen.blit(_icon, (_x + int(6 * scale), _y + int(6 * scale)))
+        except Exception:
+            pass
+        _font = getattr(g, "font_small", None) or g.font
+        _active = [d for d in _ds if d.get("state") != "rest"]
+        _rest = [d for d in _ds if d.get("state") == "rest"]
+        _d0 = (_active or _ds)[0]
+        _txt = f"军犬 ×{len(_active)}"
+        if _rest:
+            _txt += f"（休整 {max(0, int(_rest[0].get('rest_t', 0)))}s）"
+        _surf = _font.render(_txt, True, (214, 224, 202))
+        self.screen.blit(_surf, (_x + int(30 * scale), _y + int(5 * scale)))
+        _surf2 = _font.render(f"咬 {int(_d0.get('damage', 0))} · 嗅 {int(_d0.get('sense', 0))}",
+                              True, (150, 170, 148))
+        self.screen.blit(_surf2, (_x + int(30 * scale), _y + int(17 * scale)))
+
     def _draw_hud(self):
         scale = self.game.scale
         # v2.9.13：格挡摇杆（触控）——同屏双人时 P1/P2 各一份
@@ -2170,6 +2213,11 @@ class PlayMixin:
 
         # === Buff状态栏（右上角）===
         self._draw_buff_bar()
+        # === v2.19.0 军犬状态（左下角小条）===
+        try:
+            self._draw_dog_status(scale)
+        except Exception:
+            pass
         # === v2.16.0 战场事件横幅（左上，带倒计时）===
         try:
             self._draw_world_event_banner(scale)
@@ -3268,6 +3316,11 @@ class PlayMixin:
                     pygame.draw.rect(self.screen, (255, 180, 80), (_dx - _bw // 2, _dy - int(_sz * 1.6), int(_bw * _hp / _mhp), _bh))
             except Exception:
                 continue
+        # ---- v2.19.0 军犬（被动召唤物）：走预渲染贴图 ----
+        try:
+            self._draw_dogs(cam_x, cam_y, scale)
+        except Exception:
+            pass
         # ---- 机动支援：士兵 / 运兵车 / 坦克 / 直升机 ----
         for _u in list(getattr(self.game, "support_units", []) or []):
             try:
@@ -3797,14 +3850,184 @@ class PlayMixin:
             self.screen.blit(_clip, (_x + 8, _y + 5))
 
     # ==================== v2.17.0 地雷 / 草丛 反馈 ====================
+    def _scratch_surface(self, w, h):
+        """复用的临时透明画布（同尺寸不再每帧新建 Surface）。"""
+        _s = getattr(self, "_scratch_srf", None)
+        if _s is None or _s.get_width() < w or _s.get_height() < h:
+            _s = pygame.Surface((max(w, 64), max(h, 64)), pygame.SRCALPHA)
+            self._scratch_srf = _s
+        _s.fill((0, 0, 0, 0))
+        return _s
+
+    # ==================== v2.19.0 草丛人影 / 军犬 ====================
+    def _draw_bush_occupants(self, cam_x, cam_y, scale=1.0):
+        """草丛里的玩家：草层之上补一层半透明人影。
+
+        v2.18.0 的问题：草丛整片画在玩家之后，人站进去就被草叶完全盖住 ——
+        对**同为玩家的对手**也等于隐身（草丛只该骗感染者）。
+        现在草丛里的人会被重新画一遍：同阵营浅一点（自己知道站哪），
+        敌对阵营更清楚（能看见草在动、看见轮廓），但都看得出"草里有人"。
+        """
+        g = self.game
+        try:
+            players = [p for p in g.registered_players() if p is not None]
+        except Exception:
+            players = [p for p in (getattr(g, "player", None), getattr(g, "player2", None)) if p is not None]
+        if not players:
+            return
+        viewer = getattr(self, "_view_owner", None) or getattr(g, "player", None)
+        try:
+            _vteam = int(getattr(viewer, "team_id", 0) or 0) if viewer is not None else 0
+        except Exception:
+            _vteam = 0
+        for p in players:
+            if not getattr(p, "alive", True) or getattr(p, "downed", False):
+                continue
+            try:
+                if not g.is_in_bush(p.x, p.y, pad=-2.0):
+                    continue
+            except Exception:
+                continue
+            try:
+                _same = int(getattr(p, "team_id", 0) or 0) == _vteam
+            except Exception:
+                _same = True
+            _alpha = 132 if _same else 198
+            if float(getattr(p, "optical_cloak_timer", 0.0) or 0.0) > 0.0:
+                _alpha = 76 if _same else 214
+            _sx = int((float(p.x) - cam_x) * scale)
+            _sy = int((float(p.y) - cam_y) * scale)
+            _sz = int(max(56, 52 * scale))
+            try:
+                surf = self._scratch_surface(_sz, _sz)
+                _cx_off = float(p.x) - (_sz / 2.0) / max(0.001, float(scale))
+                _cy_off = float(p.y) - (_sz / 2.0) / max(0.001, float(scale))
+                p.draw(surf, _cx_off, _cy_off, g.font, scale)
+                surf.set_alpha(int(_alpha))
+                self.screen.blit(surf.subsurface((0, 0, _sz, _sz)),
+                                 (_sx - _sz // 2, _sy - _sz // 2))
+            except Exception:
+                pass
+            # 草叶抖动的两三笔，便宜但足够提示"有人"
+            try:
+                _t = pygame.time.get_ticks() * 0.004
+                for _k in (-1, 1):
+                    _ox = int(_k * (10 + 3 * math.sin(_t + _k)) * scale)
+                    _oy = int((-16 + 4 * math.cos(_t * 1.3 + _k)) * scale)
+                    pygame.draw.line(self.screen, (86, 116, 78),
+                                     (_sx + _ox, _sy + _oy),
+                                     (_sx + _ox + int(_k * 7 * scale), _sy + _oy - int(7 * scale)),
+                                     max(1, int(2 * scale)))
+            except Exception:
+                pass
+
+    def _draw_dogs(self, cam_x, cam_y, scale=1.0):
+        """军犬：本体走预渲染贴图（一次 blit），外加血条 / 休整读数 / 感知波。"""
+        g = self.game
+        _ds = getattr(g, "dogs", None) or []
+        _pings = getattr(g, "dog_pings", None) or []
+        if not _ds and not _pings:
+            return
+        try:
+            from zombie_pkg.unit_art_dog import draw_dog
+        except Exception:
+            draw_dog = None
+        # ---- 感知波（很淡的同心圈，提示"它在闻"）----
+        for pg in _pings:
+            try:
+                _p = min(1.0, float(pg.get("t", 0.0)) / max(0.05, float(pg.get("dur", 1.1))))
+                _rr = int(float(pg.get("r", 300.0)) * (0.25 + 0.75 * _p) * scale)
+                _a = int(38 * (1.0 - _p))
+                if _rr <= 0 or _rr > 900 or _a <= 0:
+                    continue
+                _cx = int((float(pg["x"]) - cam_x) * scale)
+                _cy = int((float(pg["y"]) - cam_y) * scale)
+                _srf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                pygame.draw.circle(_srf, (196, 230, 190, _a), (_rr, _rr), _rr, max(1, int(2 * scale)))
+                self.screen.blit(_srf, (_cx - _rr, _cy - _rr))
+            except Exception:
+                continue
+        # ---- 犬本体 ----
+        for d in _ds:
+            try:
+                if not d.get("alive", True):
+                    continue
+                _sx = int((float(d["x"]) - cam_x) * scale)
+                _sy = int((float(d["y"]) - cam_y) * scale)
+                if _sx < -60 or _sy < -60 or _sx > self.screen.get_width() + 60 \
+                        or _sy > self.screen.get_height() + 60:
+                    continue
+                _rest = d.get("state") == "rest"
+                _hp = float(d.get("hp", 1.0))
+                _mhp = max(1.0, float(d.get("max_hp", 1.0)))
+                _sz = max(6.0, float(d.get("size", 13)) * scale)
+                _col = (196, 158, 96) if not _rest else (170, 146, 108)
+                if draw_dog is not None:
+                    draw_dog(self.screen, _sx, _sy, float(d.get("angle", 0.0)), _sz, _col,
+                             bool(d.get("gait", False)), _rest or _hp < _mhp * 0.4)
+                else:
+                    pygame.draw.circle(self.screen, _col, (_sx, _sy), max(3, int(_sz * 0.6)))
+                # 血条
+                if _hp < _mhp:
+                    _bw = int(30 * scale)
+                    _bx = _sx - _bw // 2
+                    _by = _sy - int(20 * scale)
+                    pygame.draw.rect(self.screen, (48, 30, 26), (_bx, _by, _bw, max(2, int(3 * scale))))
+                    pygame.draw.rect(self.screen, (150, 220, 160),
+                                     (_bx, _by, int(_bw * max(0.0, _hp) / _mhp), max(2, int(3 * scale))))
+                # 休整读数
+                if _rest:
+                    _font = getattr(g, "font_small", None) or g.font
+                    _txt = _font.render(f"休整 {max(0, int(d.get('rest_t', 0)))}s", True, (232, 196, 150))
+                    self.screen.blit(_txt, (_sx - _txt.get_width() // 2, _sy - int(34 * scale)))
+                # 咬合瞬间的小闪光
+                if float(d.get("hurt_fx", 0.0) or 0.0) > 0.0:
+                    pygame.draw.circle(self.screen, (255, 170, 140), (_sx, _sy), int(_sz * 0.9), 1)
+            except Exception:
+                continue
+        # ---- 被犬标记的目标：四角括号（信息）----
+        try:
+            for _e in list(getattr(g, "enemies", []) or [])[:80]:
+                _mk = float(getattr(_e, "dog_marked", 0.0) or 0.0)
+                if _mk <= 0.0 or not getattr(_e, "alive", True):
+                    continue
+                _ex = int((float(_e.x) - cam_x) * scale)
+                _ey = int((float(_e.y) - cam_y) * scale)
+                _er = int(max(10, float(getattr(_e, "size", 16) or 16) * scale * 1.6))
+                _a = int(110 * min(1.0, _mk))
+                _col = (200, 236, 190, _a)
+                _srf = pygame.Surface((_er * 2 + 4, _er * 2 + 4), pygame.SRCALPHA)
+                _L = max(3, int(_er * 0.42))
+                for _cx2, _cy2, _sx2, _sy2 in ((0, 0, 1, 1), (1, 0, -1, 1), (0, 1, 1, -1), (1, 1, -1, -1)):
+                    _px = _cx2 * (_er * 2 + 2)
+                    _py = _cy2 * (_er * 2 + 2)
+                    pygame.draw.line(_srf, _col, (_px, _py), (_px + _sx2 * _L, _py), 2)
+                    pygame.draw.line(_srf, _col, (_px, _py), (_px, _py + _sy2 * _L), 2)
+                self.screen.blit(_srf, (_ex - _er - 2, _ey - _er - 2))
+        except Exception:
+            pass
+
     def _draw_mines(self, cam_x, cam_y, scale=1.0):
-        """反步兵地雷：展开期琥珀闪烁，待发期红灯慢闪，触发瞬间白闪一圈。"""
+        """反步兵地雷。
+
+        v2.19.0：
+        * **只画本视口阵营自己的雷** —— 敌方玩家看不到你埋的雷（自己人看得见）；
+        * 盘体与杀伤圈都走预渲染贴图（unit_art_dog.mine_sprite），每帧只 blit。
+        """
         _ms = getattr(self.game, "mines", None) or []
         if not _ms:
             return
         _t = getattr(self.game, "play_time", 0.0)
+        _viewer = getattr(self, "_view_owner", None) or getattr(self.game, "player", None)
+        try:
+            _vteam = int(getattr(_viewer, "team_id", 0) or 0) if _viewer is not None else None
+        except Exception:
+            _vteam = None
         for m in _ms:
             if not m.get("alive", True):
+                continue
+            # 阵营过滤：敌方玩家完全看不到
+            if _vteam is not None and int(m.get("team", 0) or 0) != _vteam:
                 continue
             sx = int((m["x"] - cam_x) * scale)
             sy = int((m["y"] - cam_y) * scale)
@@ -3814,30 +4037,35 @@ class PlayMixin:
             _r = max(3, int(9 * scale))
             _arming = float(m.get("arm", 0.0) or 0.0) > 0.0
             _fuse = float(m.get("fuse", -1.0) or -1.0) >= 0.0
-            # 阴影 + 盘体
-            pygame.draw.ellipse(self.screen, (18, 18, 16),
-                                (sx - _r, sy + int(_r * 0.5), _r * 2, max(2, int(_r * 0.9))))
-            pygame.draw.circle(self.screen, (58, 64, 54), (sx, sy), _r)
-            pygame.draw.circle(self.screen, (96, 104, 88), (sx, sy), _r, max(1, int(2 * scale)))
-            pygame.draw.circle(self.screen, (140, 150, 120), (sx, sy), max(1, int(_r * 0.32)))
-            # 指示灯
-            if _fuse:
-                _c = (255, 255, 235)
-            elif _arming:
-                _c = (255, 190, 70)
-            else:
-                _c = (255, 70, 55) if (int(_t * 2.2) % 2 == 0) else (110, 40, 35)
-            pygame.draw.circle(self.screen, _c, (sx, sy - max(1, int(_r * 0.45))),
-                               max(1, int(_r * 0.28)))
-            # 已展开：淡淡的杀伤圈提示（只在触发瞬间画满，平时很淡）
+            _blink = (int(_t * 2.2) % 2 == 0)
+            try:
+                from zombie_pkg.unit_art_dog import mine_sprite
+                _spr = mine_sprite(_r, arming=_arming, fuse=_fuse, blink_on=_blink)
+                if _spr is not None:
+                    self.screen.blit(_spr, (sx - _spr.get_width() // 2, sy - _spr.get_height() // 2))
+                else:
+                    pygame.draw.circle(self.screen, (58, 64, 54), (sx, sy), _r)
+            except Exception:
+                pygame.draw.circle(self.screen, (58, 64, 54), (sx, sy), _r)
+            # 已展开：淡淡的杀伤圈（贴图缓存，避免每帧新建 Surface）
             if not _arming:
                 _alpha = 46 if not _fuse else 110
-                _rr = int(float(getattr(self.game, "MINE_RADIUS", 108)) * scale)
+                _rr = int(float(getattr(self.game, "MINE_RADIUS", 152)) * scale)
                 if 0 < _rr < 400:
-                    _ring = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
-                    pygame.draw.circle(_ring, (255, 170, 90, _alpha), (_rr, _rr), _rr,
-                                       max(1, int(2 * scale)))
-                    self.screen.blit(_ring, (sx - _rr, sy - _rr))
+                    _key = ("mine_ring", _rr, _alpha, max(1, int(2 * scale)))
+                    try:
+                        from zombie_pkg.sprite_cache import SpriteCache
+
+                        def _mk(_rr=_rr, _alpha=_alpha):
+                            _surf = pygame.Surface((_rr * 2, _rr * 2), pygame.SRCALPHA)
+                            pygame.draw.circle(_surf, (255, 170, 90, _alpha), (_rr, _rr), _rr,
+                                               max(1, int(2 * scale)))
+                            return _surf
+                        _ring = SpriteCache.surface(_key, _mk)
+                    except Exception:
+                        _ring = None
+                    if _ring is not None:
+                        self.screen.blit(_ring, (sx - _rr, sy - _rr))
             # 排雷进度
             _df = float(m.get("defuse", 0.0) or 0.0)
             if _df > 0.05:
@@ -3875,9 +4103,17 @@ class PlayMixin:
     def _draw_cloaked_player(self, p, cam_x, cam_y, scale=1.0):
         """光学隐身：本体只留一层会晃的折光轮廓 + 干扰波纹。
 
-        刻意不做"完全透明"：脚边的轻微扭曲和轮廓噪点能让本人知道自己站哪，
-        对手也能隐约看出空气在动 —— 这就是"仅光学隐身"该有的样子。
+        v2.19.0：只对**感染者（AI）**算隐身。同为玩家的对手靠眼睛看：
+        在敌方视口里，折光的人是一团明显的扭曲人影（alpha 高得多），
+        不再"敌方玩家完全看不见"。
         """
+        try:
+            _viewer = getattr(self, "_view_owner", None) or getattr(self.game, "player", None)
+            _same = (_viewer is None
+                     or int(getattr(p, "team_id", 0) or 0) == int(getattr(_viewer, "team_id", 0) or 0))
+        except Exception:
+            _same = True
+        self._cloak_body_alpha = 50 if _same else 168
         try:
             _sx = int((float(p.x) - cam_x) * scale)
             _sy = int((float(p.y) - cam_y) * scale)
@@ -3891,7 +4127,7 @@ class PlayMixin:
                 p.draw(surf, _cx_off, _cy_off, self.game.font, scale)
             except Exception:
                 pass
-            surf.set_alpha(46)
+            surf.set_alpha(int(getattr(self, "_cloak_body_alpha", 50)))
             self.screen.blit(surf, (_sx - _sz // 2, _sy - _sz // 2))
             # 折光轮廓（呼吸式透明圆环）
             _tk = pygame.time.get_ticks() / 1000.0

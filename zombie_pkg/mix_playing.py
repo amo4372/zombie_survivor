@@ -236,9 +236,14 @@ class PlayingMixin:
             if team_id is None:
                 team_id = int(getattr(getattr(self, 'player', None), 'team_id', 0) or 0)
             for _p in self._all_players():
-                if _p is None or getattr(_p, 'permanently_dead', False):
+                if _p is None:
                     continue
                 if int(getattr(_p, 'team_id', 0) or 0) != int(team_id):
+                    continue
+                # v2.19.0：人死透了、但生前召唤的机动支援兵还在替他打 —— 本局不结束
+                if getattr(_p, 'permanently_dead', False):
+                    if self._friendly_support_of(_p):
+                        return True
                     continue
                 if getattr(_p, 'alive', True) and not getattr(_p, 'downed', False):
                     return True
@@ -323,6 +328,144 @@ class PlayingMixin:
             pass
         return _out
 
+    # ==================== v2.19.0 援军救援 / 拖行 ====================
+    def _drag_downed_player(self, p, supports, dt):
+        """支援兵拖着倒地的玩家撤退（边拖边救）。
+
+        旧版 v2.18.0 的救援只是"士兵站到 44px 内、进度条自己涨"——
+        人躺着不动，尸群照样围上来把人撕了。现在士兵会**拖**：朝远离最近威胁的
+        方向缓慢平移（约 62px/s），同时保留救援进度。
+        """
+        try:
+            _threats = []
+            for _e in list(getattr(self, "enemies", []) or [])[:120]:
+                if not getattr(_e, "alive", True):
+                    continue
+                _dx = float(_e.x) - float(p.x)
+                _dy = float(_e.y) - float(p.y)
+                if _dx * _dx + _dy * _dy <= 260.0 * 260.0:
+                    _threats.append((_dx, _dy))
+            _vx = _vy = 0.0
+            for _dx, _dy in _threats:
+                _d = math.hypot(_dx, _dy) or 1.0
+                _vx -= _dx / _d
+                _vy -= _dy / _d
+            if _threats:
+                _n = math.hypot(_vx, _vy)
+                if _n < 1e-3:
+                    _vx, _vy = 0.0, 0.0
+                else:
+                    _vx, _vy = _vx / _n, _vy / _n
+            else:
+                # 没有威胁：往最近的士兵方向被拽（看上去就是"被人架着走"）
+                _best = None
+                _bd = 1e9
+                for _u in supports:
+                    _dd = math.hypot(float(_u.get("x", 0)) - p.x, float(_u.get("y", 0)) - p.y)
+                    if _dd < _bd:
+                        _bd = _dd
+                        _best = _u
+                if _best is not None and _bd > 34.0:
+                    _dx = float(_best.get("x", 0)) - p.x
+                    _dy = float(_best.get("y", 0)) - p.y
+                    _d = math.hypot(_dx, _dy) or 1.0
+                    _vx, _vy = _dx / _d, _dy / _d
+            _spd = 62.0
+            p.x += _vx * _spd * dt
+            p.y += _vy * _spd * dt
+            p._dragged_by_support = True
+            p._drag_dir = (_vx, _vy)
+            # 拖痕（少量尘土，别把粒子池打满）
+            if not hasattr(self, "_drag_dust_t"):
+                self._drag_dust_t = 0.0
+            self._drag_dust_t += dt
+            if self._drag_dust_t >= 0.22:
+                self._drag_dust_t = 0.0
+                try:
+                    self.particles.spawn(float(p.x), float(p.y) + 10, (150, 140, 120),
+                                         2, speed=26, lifetime=0.45, size=2)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _last_stand_rescue(self, dt):
+        """单人模式的援军救援。返回 True = 还在救（本局继续），False = 该判死了。
+
+        口径（用户定的）：
+          * 阵营生前召唤的机动支援兵还在 → 不立刻结束，士兵优先过来拖人；
+          * 士兵全灭而你仍倒地 → 结束；
+          * 人已死透但士兵还在 → 让他们打（返回 True，由他们在场上顶着，不结算）。
+        """
+        _p = getattr(self, "player", None)
+        if _p is None:
+            return False
+        _su = self._friendly_support_of(_p)
+        if not _su:
+            return False
+        # 已经永久死亡但援军还在：让他们继续打，别结算
+        if getattr(_p, "permanently_dead", False):
+            return True
+        if not getattr(_p, "downed", False):
+            _p.downed = True
+            _p.alive = False
+            _p.downed_timer = 0.0
+            _p.rescue_progress = 0.0
+            _p.last_rescue_time = -999.0
+            try:
+                self.floating_texts.append(FloatingText(
+                    _p.x, _p.y - 42, "倒地！援军正在扑过来...", color=(240, 230, 120), lifetime=2.2))
+                self.assets.play_sound_random(["player_hurt", "hurt"])
+            except Exception:
+                pass
+            try:
+                self._spawn_player_death_fx(_p, downed=True)
+            except Exception:
+                pass
+        _p.downed_timer += dt
+        _near = False
+        for _u in _su:
+            try:
+                if math.hypot(float(_u.get("x", 0)) - _p.x, float(_u.get("y", 0)) - _p.y) < 96.0:
+                    _near = True
+                    break
+            except Exception:
+                continue
+        if _near:
+            _p.rescue_progress += dt * 1.15
+            self._drag_downed_player(_p, _su, dt)
+        else:
+            _p.rescue_progress = max(0.0, _p.rescue_progress - dt * 0.35)
+        # 拖行中也算体力流失，但比"没人管"慢得多
+        if _p.downed_timer >= self.DOWNED_DEATH_TIME:
+            _p.downed = False
+            _p.alive = False
+            _p.permanently_dead = True
+            try:
+                self.floating_texts.append(FloatingText(
+                    _p.x, _p.y - 42, "拖不回来了...", color=(200, 60, 60), lifetime=2.5))
+            except Exception:
+                pass
+            return True     # 士兵还在，让他们继续打
+        if _p.rescue_progress >= 2.5:
+            _p.downed = False
+            _p.alive = True
+            _p.permanently_dead = False
+            _p.hp = int(_p.max_hp * 0.5)
+            _p.rescue_progress = 0.0
+            _p.last_rescue_time = time.monotonic()
+            try:
+                self._apply_rescue_buff(_p)
+            except Exception:
+                pass
+            try:
+                self.floating_texts.append(FloatingText(
+                    _p.x, _p.y - 44, "援军把你就地拖起来了！", color=(150, 230, 160), lifetime=2.2))
+                self._bark("突击班长", "架起来！接着打！", 3.0)
+            except Exception:
+                pass
+        return True
+
     def _update_rescue(self, dt):
         """v2.9.19 救援系统：支持任意数量玩家（含最多 9 个 AI）。
 
@@ -336,7 +479,10 @@ class PlayingMixin:
         self._watch_player_deaths()
         players = self._all_players()
         if len(players) < 2:
-            return False
+            # v2.19.0：单人也能被"援军"拖起来 —— 只要有自己阵营的机动支援兵活着，
+            # 救援流程就必须跑（详见 _last_stand_rescue）。
+            if not any(self._friendly_support_of(_pp) for _pp in players if _pp is not None):
+                return False
         _now = time.monotonic()
         _human_team = int(getattr(getattr(self, 'player', None), 'team_id', 0) or 0)
         # v2.10.7：PvP 下没有「倒地等待救援」 —— 打死就是打死。
@@ -418,6 +564,9 @@ class PlayingMixin:
                         continue
                 if (near or _su_near) and _cd_ok:
                     p.rescue_progress += dt * (1.15 if (_su_near and not near) else 1.0)
+                    # v2.19.0：支援兵不只是蹲在旁边 —— 边拖边救（把人往安全方向拽）
+                    if _su_near:
+                        self._drag_downed_player(p, _su, dt)
                     if p.rescue_progress >= 2.5:
                         rescued = True
                         try:
@@ -3946,7 +4095,10 @@ class PlayingMixin:
                     pass
         elif self.player.hp <= 0:
             if getattr(self, "net_role", None) != "client":
-                self._begin_death_reaction()
+                # v2.19.0：单人同样有「最后一搏」—— 生前召唤的机动支援兵还在，
+                # 他们会扑过来把你从地上拖起来；士兵全没了才真正判死。
+                if not self._last_stand_rescue(dt):
+                    self._begin_death_reaction()
         # v2.2.0 争分夺秒：倒计时耗尽 → 挑战结算（非死亡）
         # v2.10.5：客户端不本地判定，否则它自己跑够 60s 就弹结算，
         # 主机却还在打（两边状态分叉）。
@@ -4048,6 +4200,9 @@ class PlayingMixin:
             # 倒地的人能不能续命取决于有没有活着的队友（有队友 → 队友 alive
             # 已经让该阵营留在局内，能被救）；1v1 单人倒地没人能救 → 立即出局。
             if getattr(_pp, 'alive', False) and not getattr(_pp, 'downed', False):
+                _alive_teams.add(getattr(_pp, 'team_id', 0))
+            elif self._friendly_support_of(_pp):
+                # v2.19.0：机动支援兵还在场上 → 该阵营没被清空
                 _alive_teams.add(getattr(_pp, 'team_id', 0))
         if self.config.game_mode == GameMode.TIMED:
             if not getattr(self, '_team_race_inited', False):
