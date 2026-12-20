@@ -120,7 +120,14 @@ class StealthMixin:
             return False
 
     def _player_hidden(self, p, enemy=None):
-        """是否对这只僵尸隐身：烟雾 / 草丛（草丛里制造噪音则不隐身）"""
+        """v2.19.2 是否对这只敌人「真的隐身」——口径与烟雾完全一致。
+
+        草丛 / 折光迷彩 / 烟雾三者在感知层是等价的：敌人**看不到**、
+        不会锁定、不会追击、不会开火。声音不再夺回视野（以前开一枪
+        就把草丛里的自己「点亮」给全图僵尸，这是用户连续feedback里
+        「还是没有完全隐身」的根因）。听觉仍然存在，但只表现为
+        「循声过来看」——见 `_player_heard` 与 `_enemy_investigate`。
+        """
         if p is None:
             return False
         try:
@@ -129,17 +136,65 @@ class StealthMixin:
         except Exception:
             pass
         try:
-            if self.is_in_bush(p.x, p.y) and not self._player_noisy(p, enemy):
+            if self.is_in_bush(p.x, p.y):
                 return True
         except Exception:
             pass
-        # v2.18.0：折光迷彩同样只是「看不见」，有噪音就照样被锁定
         try:
-            if self._player_cloaked(p) and not self._player_noisy(p, enemy):
+            if self._player_cloaked(p):
                 return True
         except Exception:
             pass
         return False
+
+    def _player_heard(self, p, enemy=None):
+        """v2.19.2 这名玩家此刻是否「被听见」（只引导寻声，不授予视野）。"""
+        return bool(self._player_noisy(p, enemy))
+
+    # ==================== v2.19.2 寻声（听得见、看不见） ====================
+    def _enemy_investigate(self, enemy, pt, dt, speed_scale=0.55):
+        """让敌人朝「声音来源」慢慢摸过去：不锁定、不攻击、不获得视野。
+
+        这是「僵尸有听觉」在真隐身时代的唯一表现：你在草里开枪，
+        它们会朝枪声围过来，但看不见你、也打不到你 —— 直到你自己
+        走出草丛 / 解除折光，或者被这帮家伙挤得没处躲。
+        """
+        if enemy is None or pt is None:
+            return False
+        try:
+            _tx, _ty = float(pt[0]), float(pt[1])
+        except Exception:
+            return False
+        _dx, _dy = _tx - float(enemy.x), _ty - float(enemy.y)
+        _d = math.hypot(_dx, _dy)
+        if _d <= 26.0:
+            enemy._invest_pt = None
+            return False
+        # enemy.speed 的口径是「每帧像素 @60fps」，与 Enemy.update 内部一致
+        _sp = float(getattr(enemy, "speed", 1.8) or 1.8) * float(speed_scale)
+        _step = _sp * float(dt) * 60.0
+        if _step <= 0:
+            return False
+        _nx, _ny = _dx / _d, _dy / _d
+        _x = float(enemy.x) + _nx * _step
+        _y = float(enemy.y) + _ny * _step
+        try:
+            _x, _y = self.world.clamp_position(_x, _y, 18)
+        except Exception:
+            pass
+        enemy.x, enemy.y = _x, _y
+        try:
+            enemy.angle = math.atan2(_ny, _nx)
+            enemy.gait = getattr(enemy, "gait", 0.0) + _step * 0.05
+        except Exception:
+            pass
+        _t = float(getattr(enemy, "_invest_t", 0.0) or 0.0) + float(dt)
+        enemy._invest_t = _t
+        if _t > 8.0:
+            enemy._invest_pt = None
+            enemy._invest_t = 0.0
+            return False
+        return True
 
     # ==================== v2.18.0 折光迷彩（仅光学隐身） ====================
     def _player_cloaked(self, p):

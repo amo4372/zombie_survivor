@@ -203,7 +203,9 @@ _z2 = Enemy(p.x + 120.0, p.y, EnemyType.ZOMBIE_NORMAL, 1, "普通")
 check(g._player_hidden(p, _z2), "草里的玩家对附近的僵尸隐身")
 p.noise_t = 0.0
 g._mark_noise(p, 600.0, 1.5, kind="gun")
-check(not g._player_hidden(p, _z2), "开枪后草丛失效（僵尸听得见）")
+# v2.19.2 口径：枪声只让人「听得见」（循声过来张望），不再夺回视野
+check(g._player_hidden(p, _z2), "开枪后草丛依然隐身（敌人看不到）")
+check(g._player_heard(p, _z2), "但枪声被听见（循声寻来）")
 _z3 = Enemy(p.x + 900.0, p.y, EnemyType.ZOMBIE_NORMAL, 1, "普通")
 check(g._player_hidden(p, _z3), "噪音范围之外的僵尸依然失去目标")
 for _ in range(int(2.0 * 60)):

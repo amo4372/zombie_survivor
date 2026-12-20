@@ -150,11 +150,16 @@ COL_DASH_EXEC = (168, 12, 34)
 
 def _players(game):
     try:
-        return [p for p in game.registered_players()
+        _out = [p for p in game.registered_players()
                 if p is not None and getattr(p, 'alive', True)
                 and not getattr(p, 'permanently_dead', False)]
     except Exception:
         return []
+    # v2.19.2：伪神 / 使徒 也看不见草丛、折光、烟雾里的目标
+    try:
+        return [p for p in _out if not game._player_hidden(p)]
+    except Exception:
+        return _out
 
 
 def _dist2(ax, ay, bx, by):

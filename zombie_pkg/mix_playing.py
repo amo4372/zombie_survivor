@@ -2503,27 +2503,19 @@ class PlayingMixin:
             target_x = target_y = None
             target_obj = None
             _best_d = 1e18
+            _heard_pt = None      # v2.19.2：只听见、看不见的玩家的声音落点
             for _pp in self._all_players():
                 # v2.5.6：升级选卡保护改为限时（见 _player_is_protected），
                 # 超时后玩家会重新被怪物锁定，不再"停在升级界面永久无敌"
                 _pf = self._player_is_protected(_pp)
                 if _pf:
                     continue
-                # v2.17.0：烟雾 / 草丛里的玩家对僵尸"隐身"（丧尸失去目标）。
-                # 但僵尸有听觉 —— 刚开过枪、放过技能、在草丛里狂奔的人会被声音暴露。
+                # v2.17.0 / v2.19.2：烟雾、草丛、折光迷彩 = 感知层「看不见」。
+                # 声音不再夺回视野，只留下一个声音落点，让附近的感染者循声过来张望。
                 try:
-                    if self.is_in_smoke(_pp.x, _pp.y):
-                        continue
-                except Exception:
-                    pass
-                try:
-                    if self.is_in_bush(_pp.x, _pp.y) and not self._player_noisy(_pp, enemy):
-                        continue
-                except Exception:
-                    pass
-                # v2.18.0：折光迷彩只折光——看得见子弹、听得到枪声，没声音时才真的"消失"
-                try:
-                    if self._player_cloaked(_pp) and not self._player_noisy(_pp, enemy):
+                    if self._player_hidden(_pp, enemy):
+                        if self._player_heard(_pp, enemy):
+                            _heard_pt = (float(_pp.x), float(_pp.y))
                         continue
                 except Exception:
                     pass
@@ -2547,9 +2539,28 @@ class PlayingMixin:
                         target_x, target_y, target_obj = _su["x"], _su["y"], _SupportTarget(_su)
                 except Exception:
                     continue
+            # v2.19.2：目标全隐身时，清理上一帧残留的战术目标，避免"看得见"的假象
+            try:
+                _tt = getattr(enemy, "_tactical_target", None)
+                if _tt is not None and self._player_hidden(_tt, enemy):
+                    enemy._tactical_target = None
+            except Exception:
+                pass
             if target_obj is None:
-                # 全员都在烟雾里：僵尸原地失去目标，不再追击/攻击
+                # 全员隐身：本次不再锁定任何人。若刚才听见了声音，就循声摸过去张望
+                # （听得见 ≠ 看得见：走近了也不攻击，直到对方自己暴露）。
+                if _heard_pt is not None:
+                    try:
+                        if self._enemy_investigate(enemy, _heard_pt, dt):
+                            continue
+                    except Exception:
+                        pass
                 continue
+            try:
+                enemy._invest_pt = None
+                enemy._invest_t = 0.0
+            except Exception:
+                pass
             # v2.17.0：先推进这只敌人的连发队列（远程僵尸的名额）
             try:
                 self._tick_enemy_shot_queue(enemy, dt)

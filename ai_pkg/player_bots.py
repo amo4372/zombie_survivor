@@ -123,6 +123,14 @@ class BotPerception:
 
     def visible(self, ent, max_dist=1400.0):
         p = self.bot.player
+        # v2.19.2：敌对阵营玩家蹲草 / 开折光 / 进烟雾时，AI 对手同样看不见
+        try:
+            _g = getattr(self.bot, "game", None)
+            if _g is not None and hasattr(ent, "skill_tree"):
+                if getattr(ent, "team_id", None) != getattr(p, "team_id", None)                         and _g._player_hidden(ent):
+                    return False
+        except Exception:
+            pass
         d = math.hypot(getattr(ent, 'x', 0) - p.x, getattr(ent, 'y', 0) - p.y)
         _react, _err, _lead, _skill, _xray, _lock, _allmech = self.bot.diff.params
         if not _xray and d > max_dist:

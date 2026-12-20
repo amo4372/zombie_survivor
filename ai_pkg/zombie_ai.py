@@ -98,6 +98,15 @@ class ZombieTreeAI:
                 _g = getattr(world, "game", None)
                 if _g is not None and hasattr(_g, "_all_players"):
                     _players = _g._all_players()
+            # v2.19.2：感知层真隐身 —— 草丛 / 折光 / 烟雾里的玩家直接不进目标池，
+            # 决策树与战术层都拿不到他（以前这个问题在 _tactical_target 里"复活"）。
+            if _players:
+                try:
+                    _g = getattr(world, "game", None) or _owner
+                    _players = [p for p in _players
+                                if not _g._player_hidden(p)]
+                except Exception:
+                    pass
             if _players:
                 _sup = getattr(_owner, "support_units", None)
                 if _sup:

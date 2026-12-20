@@ -448,6 +448,12 @@ class A150Mixin:
         _best = None
         _bd = 1e9
         for p in self._alive_players():
+            # v2.19.2：草丛 / 折光 / 烟雾里的目标，A-150 同样看不见
+            try:
+                if self._player_hidden(p, enemy):
+                    continue
+            except Exception:
+                pass
             _d = math.hypot(p.x - enemy.x, p.y - enemy.y)
             if _d < _bd:
                 _bd = _d

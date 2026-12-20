@@ -137,7 +137,8 @@ g._mark_noise(p, 600.0, 1.4)
 check(g._player_noisy(p), "开火挂上了噪音")
 _eh = Enemy(p.x + 200, p.y, EnemyType.ZOMBIE_NORMAL, 1)
 check(g._player_noisy(p, _eh), "有噪音时僵尸能听见（隐身照样被追）")
-check(not g._player_hidden(p, _eh), "有噪音时索敌不再跳过这名玩家")
+# v2.19.2 口径：折光 = 真隐身，噪音只提供「声音落点」，不授予视野
+check(g._player_hidden(p, _eh), "有噪音时依然完全隐身")
 _hp0 = p.hp
 p.take_damage(30, damage_type="ranged", source="player", bypass_dodge=True)
 check(p.hp < _hp0, "隐身期间仍然吃伤害", (p.hp, _hp0))
