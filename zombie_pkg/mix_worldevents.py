@@ -323,12 +323,17 @@ class WorldEventMixin:
                 sc = getattr(self, "player", None)
             if sc is None:
                 continue
-            x = float(sc.x) + math.cos(ang) * dist
-            y = float(sc.y) + math.sin(ang) * dist
+            # v2.19.3：事件刷怪同样走地形/毒圈校验
             try:
-                x, y = self.world.clamp_position(x, y, 20)
+                x, y = self.spawn_ring_point(float(sc.x), float(sc.y), dist, dist + 60,
+                                             size=26.0, min_gap=280.0, tries=1)
             except Exception:
-                pass
+                x = float(sc.x) + math.cos(ang) * dist
+                y = float(sc.y) + math.sin(ang) * dist
+                try:
+                    x, y = self.world.clamp_position(x, y, 20)
+                except Exception:
+                    pass
             try:
                 e = Enemy(x, y, random.choice(pool), 1, self.config.difficulty)
                 if getattr(self, "ai_controller", None) is not None:

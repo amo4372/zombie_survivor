@@ -140,10 +140,15 @@ class SoldierMixin:
             _dist = random.uniform(430, 640)
             _x = _c[0] + math.cos(_ang) * _dist
             _y = _c[1] + math.sin(_ang) * _dist
+            # v2.19.3：小队出生点过地形/毒圈校验（原来只 clamp 边界，会站进墙里）
             try:
-                _x, _y = self.world.clamp_position(_x, _y, 22)
+                _x, _y = self.spawn_ring_point(_c[0], _c[1], _dist, _dist + 40,
+                                               size=24.0, min_gap=260.0, tries=1)
             except Exception:
-                pass
+                try:
+                    _x, _y = self.world.clamp_position(_x, _y, 22)
+                except Exception:
+                    pass
             try:
                 _e = Enemy(_x, _y, _et, 1, self.config.difficulty)
             except Exception:

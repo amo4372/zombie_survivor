@@ -2413,9 +2413,15 @@ class PlayingMixin:
             dist = random.randint(400, 700)
             # v2.5.3 多人刷怪：随机一个活跃玩家为中心（每个玩家周围都会刷新，不再只围最近者）
             _sc = self._random_spawn_center()
-            spawn_x = _sc.x + math.cos(angle) * dist
-            spawn_y = _sc.y + math.sin(angle) * dist
-            spawn_x, spawn_y = self.world.clamp_position(spawn_x, spawn_y, 20)
+            # v2.19.3：环上取点后过地形/毒圈校验（旧版只 clamp 到地图边界，
+            # 会刷进墙里、刷到房间内死角，甚至刷到毒圈外）
+            try:
+                spawn_x, spawn_y = self.spawn_ring_point(
+                    _sc.x, _sc.y, dist, dist + 60, size=26.0, min_gap=300.0)
+            except Exception:
+                spawn_x = _sc.x + math.cos(angle) * dist
+                spawn_y = _sc.y + math.sin(angle) * dist
+                spawn_x, spawn_y = self.world.clamp_position(spawn_x, spawn_y, 20)
             enemy = Enemy(spawn_x, spawn_y, spawn_type, 1, self.config.difficulty)
             # v2.16.0：血月/其它战场事件期间生成的新敌人同样吃增益
             try:
@@ -2767,6 +2773,10 @@ class PlayingMixin:
                     angle = random.uniform(0, math.pi * 2)
                     sx = enemy.x + math.cos(angle) * 80
                     sy = enemy.y + math.sin(angle) * 80
+                    try:
+                        sx, sy = self.safe_spawn_point(sx, sy, size=24.0, tries=3)
+                    except Exception:
+                        pass
                     _e = Enemy(sx, sy, EnemyType.ZOMBIE_NORMAL, 1, self.config.difficulty)
                     if getattr(self, "ai_controller", None) is not None:
                         _e.ai_rl = self.ai_controller
@@ -2781,6 +2791,10 @@ class PlayingMixin:
                     angle = random.uniform(0, math.pi * 2)
                     sx = enemy.x + math.cos(angle) * 80
                     sy = enemy.y + math.sin(angle) * 80
+                    try:
+                        sx, sy = self.safe_spawn_point(sx, sy, size=24.0, tries=3)
+                    except Exception:
+                        pass
                     self.enemies.append(Enemy(sx, sy, EnemyType.ZOMBIE_NORMAL, 1, self.config.difficulty))
                 self.particles.spawn_explosion(enemy.x, enemy.y, DARK_GREEN, 30)
 
@@ -2790,6 +2804,10 @@ class PlayingMixin:
                     angle = random.uniform(0, math.pi * 2)
                     sx = enemy.x + math.cos(angle) * 80
                     sy = enemy.y + math.sin(angle) * 80
+                    try:
+                        sx, sy = self.safe_spawn_point(sx, sy, size=24.0, tries=3)
+                    except Exception:
+                        pass
                     self.enemies.append(Enemy(sx, sy, EnemyType.ZOMBIE_RANGED, 1, self.config.difficulty))
                 self.assets.play_sound("boss_queen_summon")
                 self.particles.spawn_explosion(enemy.x, enemy.y, PURPLE, 30)

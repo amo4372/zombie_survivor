@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# v2.19.3 一键发布：更新包 + 源代码 + Windows 绿色版 + 安卓 APK，四个产物一起上传。
+#
+# 用法（仓库根目录）：
+#   bash packaging/release_all.sh 2.19.3
+# 可选环境变量：
+#   LAUNCHER=../zombie_launcher     启动器工程目录（默认同级）
+#   SKIP_PUBLISH=1                  只出包不发布
+#   SKIP_APK=1 / SKIP_WIN=1         跳过某个平台（调试用）
+set -euo pipefail
+
+V="${1:?用法: bash packaging/release_all.sh <version，例如 2.19.3>}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+LAUNCHER="${LAUNCHER:-$ROOT/../zombie_launcher}"
+OUT="$ROOT/releases"
+mkdir -p "$OUT"
+
+echo "== 1/4 更新包（build_release.py） =="
+echo "$V" > version.txt
+python3 build_release.py --version "$V"
+# build_release 会改动清单/日志文件，回滚掉避免脏工作区
+git checkout -- assets/manifest.json assets/music/*.mid game_log.txt.old codex_unlocks.json 2>/dev/null || true
+UPDATE="$OUT/zombie_survivor_v${V}_update.zip"
+
+echo "== 2/4 源代码包 =="
+SOURCE="$OUT/zombie_survivor_v${V}_source.zip"
+git archive --format=zip --prefix="zombie_survivor_v${V}/" -o "$SOURCE" HEAD
+echo "   $SOURCE"
+
+WIN_ZIP=""
+if [ "${SKIP_WIN:-0}" != "1" ]; then
+  echo "== 3/4 Windows 绿色版 =="
+  bash packaging/win-portable/build_portable.sh "/tmp/winbuild${V}"
+  WIN_ZIP="/tmp/winbuild${V}/ZombieSurvivor-windows-x64.zip"
+  echo "   $WIN_ZIP"
+fi
+
+APK=""
+if [ "${SKIP_APK:-0}" != "1" ] && [ -d "$LAUNCHER" ]; then
+  echo "== 4/4 安卓 APK =="
+  VC="$(echo "$V" | tr -d '.')"
+  sed -i "s/versionCode [0-9]\+/versionCode ${VC}/; s/versionName \"[0-9.]*\"/versionName \"${V}\"/" \
+      "$LAUNCHER/app/build.gradle"
+  rm -rf "$LAUNCHER/app/src/main/assets/project"
+  mkdir -p "$LAUNCHER/app/src/main/assets/project"
+  rm -rf "/tmp/v${V}_x" && mkdir -p "/tmp/v${V}_x"
+  unzip -q "$UPDATE" -d "/tmp/v${V}_x"
+  cp -a "/tmp/v${V}_x/zombie_survivor_v${V}/." "$LAUNCHER/app/src/main/assets/project/"
+  ( cd "$LAUNCHER" && \
+    export JAVA_HOME="${JAVA_HOME:-/home/user/Doubao/chats/38443834799694082/.tmp-tool-results/jdk-17.0.20.1+1}" && \
+    export ANDROID_HOME="${ANDROID_HOME:-/home/user/Doubao/chats/38443834799694082/.tmp-tool-results/sdk}" && \
+    export ANDROID_SDK_ROOT="$ANDROID_HOME" && \
+    "${GRADLE_BIN:-/home/user/Doubao/chats/38443834799694082/.tmp-tool-results/gradle-8.9/bin/gradle}" \
+        --no-daemon -q assembleDebug )
+  APK="$OUT/zombie_survivor_android_v${V}.apk"
+  cp "$LAUNCHER/app/build/outputs/apk/debug/app-debug.apk" "$APK"
+  echo "   $APK"
+fi
+
+if [ "${SKIP_PUBLISH:-0}" = "1" ]; then
+  echo "跳过发布（SKIP_PUBLISH=1）。产物在 $OUT"
+  exit 0
+fi
+
+echo "== 发布到 GitHub Release（源码 + 更新包 + APK + EXE） =="
+FILES=("$UPDATE" "$SOURCE")
+[ -n "$WIN_ZIP" ] && FILES+=("$WIN_ZIP")
+[ -n "$APK" ] && FILES+=("$APK")
+python3 packaging/upload_release.py --version "$V" \
+    --changelog "changelog_v${V}.md" \
+    --files "${FILES[@]}"

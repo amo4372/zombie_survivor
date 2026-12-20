@@ -1341,24 +1341,39 @@ class GameCore:
                         logger.info(f"[ZMAP] 地图损坏({_mf})，已回退默认地图")
             logger.info(f"世界创建完成，地图: {self.map_config['name']}")
 
-            # v2.4.0 有限地图：出生点左下角安全区（无限随机模式保持 0,0）
+            # v2.19.3：出生点从"左下角"改为"地图中心附近的空地"
+            # （用户反馈：开局被刷在角落、或直接刷在圈外）
             _sx, _sy = 0, 0
             if getattr(self.world, 'limited', False):
-                _sx, _sy = 400.0, float(self.world.map_size - 400)
+                try:
+                    _sx, _sy = self.pick_player_spawn()
+                except Exception:
+                    _sx, _sy = float(self.world.map_size) * 0.5, float(self.world.map_size) * 0.5
             # v2.6.0：PvP 模式下出生点必须在毒圈内（毒圈中心是地图中心，初始半径 6200）
             if getattr(self.config, 'pvp_enabled', False) and getattr(self, 'pvp_zone', None):
                 _zone_cx = self.pvp_zone.get('cx', 6000.0)
                 _zone_cy = self.pvp_zone.get('cy', 6000.0)
-                _zone_r = self.pvp_zone.get('r', 6200.0)
-                # 出生点设为毒圈中心偏左下（距离中心 1000，确保在圈内）
-                _sx = _zone_cx - 1000.0
-                _sy = _zone_cy + 1000.0
+                # v2.19.3：毒圈内偏移加点随机，并在建人前先夹一次圈（缩圈后也不会在圈外）
+                _ang = random.uniform(0, math.pi * 2)
+                _r0 = random.uniform(600.0, 1200.0)
+                try:
+                    _sx, _sy = self.safe_spawn_point(
+                        _zone_cx + math.cos(_ang) * _r0,
+                        _zone_cy + math.sin(_ang) * _r0,
+                        size=40.0, avoid_bush=True)
+                except Exception:
+                    _sx, _sy = _zone_cx - 1000.0, _zone_cy + 1000.0
             self.player = Player(_sx, _sy, start_weapon=self.selected_weapon, start_weapon_level=self.selected_weapon_level)
             # v2.0.14：加载 .zmap 时玩家出生对齐地图出生点（默认 0,0）
             # v2.6.0：PvP 模式下不使用 spawn_points（确保在毒圈内）
             _psp = getattr(self.world, "spawn_points", {}).get("player", [])
             if _psp and not (getattr(self.config, 'pvp_enabled', False) and getattr(self, 'pvp_zone', None)):
-                self.player.x, self.player.y = float(_psp[0][0]), float(_psp[0][1])
+                # v2.19.3：.zmap 自带的出生点也要过一遍地形/圈校验
+                try:
+                    self.player.x, self.player.y = self.safe_spawn_point(
+                        float(_psp[0][0]), float(_psp[0][1]), size=40.0, avoid_bush=True)
+                except Exception:
+                    self.player.x, self.player.y = float(_psp[0][0]), float(_psp[0][1])
             # 双人模式：P1 实际武器/角色来自第一轮选择
             if self.multiplayer_mode == "same_screen":
                 if getattr(self, 'selected_weapon_p1', None):
@@ -1366,7 +1381,11 @@ class GameCore:
                                          start_weapon_level=self.selected_weapon_level)
                     # v2.6.0：PvP 模式下不使用 spawn_points
                     if _psp and not (getattr(self.config, 'pvp_enabled', False) and getattr(self, 'pvp_zone', None)):
-                        self.player.x, self.player.y = float(_psp[0][0]), float(_psp[0][1])
+                        try:
+                            self.player.x, self.player.y = self.safe_spawn_point(
+                                float(_psp[0][0]), float(_psp[0][1]), size=40.0, avoid_bush=True)
+                        except Exception:
+                            self.player.x, self.player.y = float(_psp[0][0]), float(_psp[0][1])
                 if getattr(self, 'selected_char_p1', None):
                     self.selected_character = self.selected_char_p1
             # 加载跨局永久符文(可升级)到本局符文管理器
@@ -1432,7 +1451,11 @@ class GameCore:
                 p2_char = getattr(self, 'selected_char_p2', None)
                 try:
                     # v2.2.9 多人出生点分散（有限地图概念：各玩家独立出生位，避免贴脸出生）
-                    self.player2 = Player(self.player.x + 140, self.player.y, start_weapon=p2_w,
+                    # v2.19.3：P2 出生点同样过地形校验（原来 +140 直接可能落进墙里）
+                    _p2x, _p2y = self.safe_spawn_point(
+                        self.player.x + 140, self.player.y, size=40.0) \
+                        if hasattr(self, "safe_spawn_point") else (self.player.x + 140, self.player.y)
+                    self.player2 = Player(_p2x, _p2y, start_weapon=p2_w,
                                           start_weapon_level=getattr(self, 'selected_weapon_p2_level', 1))
                     if p2_char:
                         self.selected_character2 = p2_char
@@ -1496,12 +1519,24 @@ class GameCore:
                                 _ms = getattr(getattr(self, 'world', None), 'map_size', 12000) or 12000
                                 _margin = 640
                                 if not hasattr(self, '_pvp_spawn_pool'):
+                                    # v2.19.3：候选点改成「毒圈内 + 地形可站」，不再全图随机
+                                    # （旧版在 640 边距里随便撒点，会撒到圈外和墙角）
                                     self._pvp_spawn_pool = []
-                                    _trials = 600
-                                    for _ in range(_trials):
-                                        self._pvp_spawn_pool.append(
-                                            (random.uniform(_margin, _ms - _margin),
-                                             random.uniform(_margin, _ms - _margin)))
+                                    _zc = getattr(self, 'pvp_zone', None) or {}
+                                    _pcx = float(_zc.get('cx', _ms * 0.5))
+                                    _pcy = float(_zc.get('cy', _ms * 0.5))
+                                    _pr = float(_zc.get('r', _ms * 0.52)) * 0.72
+                                    for _ in range(80):
+                                        _ang = random.uniform(0, math.pi * 2)
+                                        _rad = random.uniform(0.0, max(0.0, _pr))
+                                        try:
+                                            _px, _py = self.safe_spawn_point(
+                                                _pcx + math.cos(_ang) * _rad,
+                                                _pcy + math.sin(_ang) * _rad,
+                                                size=40.0, avoid_bush=True, tries=3)
+                                        except Exception:
+                                            _px, _py = _pcx + math.cos(_ang) * _rad, _pcy + math.sin(_ang) * _rad
+                                        self._pvp_spawn_pool.append((_px, _py))
                                 _assigned = [(getattr(getattr(self, _pxn, None), 'team_id', 0) if getattr(self, _pxn, None) else None,
                                               getattr(getattr(self, _pxn, None), 'x', None),
                                               getattr(getattr(self, _pxn, None), 'y', None))
@@ -2099,7 +2134,10 @@ class GameCore:
 
     # ==================== v2.9.20 出生点 / 圈内夹取 ====================
     def _zone_safe_point(self, x, y, pad=0.72):
-        """把坐标夹进当前毒圈与地图边界；复活/出生/章节切换都走这里。"""
+        """把坐标夹进当前毒圈与地图边界，并推离障碍物；复活/出生/章节切换都走这里。
+
+        v2.19.3：旧版只做几何夹取，复活点可能正好落在墙里/房间里出不来。
+        """
         try:
             _bd = getattr(getattr(self, 'world', None), 'bounds', None)
             _lo, _hi = (float(_bd[0]), float(_bd[1])) if _bd and len(_bd) == 2 else (0.0, 12000.0)
@@ -2115,6 +2153,12 @@ class GameCore:
                 if _d > _r:
                     x = _cx + _dx / _d * _r
                     y = _cy + _dy / _d * _r
+            # v2.19.3：地形复核（复活/章节切换不能站在墙里）
+            try:
+                if hasattr(self, "safe_spawn_point"):
+                    x, y = self.safe_spawn_point(x, y, size=38.0, tries=2, zone_pad=40.0)
+            except Exception:
+                pass
             return x, y
         except Exception:
             return x, y
@@ -2149,8 +2193,18 @@ class GameCore:
             for _i, _p in enumerate(_group):
                 _a = _base_a + (_i - (len(_group) - 1) / 2.0) * 0.85
                 _rad = 150.0 + (_i % 3) * 75.0 + _rnd.uniform(0.0, 70.0)
-                _p.x, _p.y = self._zone_safe_point(
+                # v2.19.3：散点也要过地形校验。
+                # 旧版只夹圈（_zone_safe_point 不看障碍物），而它跑在出生之后，
+                # 会把刚校验好的出生点又推力到墙里 —— 这就是"出生点异常"的真正来源。
+                _try_p = self._zone_safe_point(
                     _tx + _m.cos(_a) * _rad, _ty + _m.sin(_a) * _rad)
+                try:
+                    _p.x, _p.y = self.safe_spawn_point(
+                        _try_p[0], _try_p[1],
+                        size=max(18.0, float(getattr(_p, 'size', 16))) + 22.0,
+                        avoid_bush=True)
+                except Exception:
+                    _p.x, _p.y = _try_p
                 _p.downed = False
                 _p.permanently_dead = False
                 _p.rescue_progress = 0.0

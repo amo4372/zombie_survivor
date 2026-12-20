@@ -314,10 +314,14 @@ def summon_falsegod(game, x=None, y=None):
         if p is None:
             return None
         x, y = p.x + 760, p.y + 120
+    # v2.19.3：伪神登场点过地形校验，避免本体卡在墙里
     try:
-        x, y = game.world.clamp_position(x, y, 40)
+        x, y = game.safe_spawn_point(x, y, size=48.0, tries=4)
     except Exception:
-        pass
+        try:
+            x, y = game.world.clamp_position(x, y, 40)
+        except Exception:
+            pass
     god = Enemy(x, y, EnemyType.BOSS_FALSEGOD, 1, game.config.difficulty)
     game.enemies.append(god)
     return spawn_falsegod_encounter(game, god)

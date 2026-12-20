@@ -348,9 +348,16 @@ class StoryMixin:
         """在玩家附近刷新一名幸存者 NPC"""
         angle = random.uniform(0, math.pi * 2)
         dist = random.uniform(250, 420)
+        _nx = self.player.x + math.cos(angle) * dist
+        _ny = self.player.y + math.sin(angle) * dist
+        try:
+            # v2.19.3：幸存者不能刷在墙里（否则对话触发点永远走不到）
+            _nx, _ny = self.safe_spawn_point(_nx, _ny, size=26.0, tries=4)
+        except Exception:
+            pass
         self.survivor_npc = {
-            "x": self.player.x + math.cos(angle) * dist,
-            "y": self.player.y + math.sin(angle) * dist,
+            "x": _nx,
+            "y": _ny,
             "name": "幸存者",
             "active": True,
         }
