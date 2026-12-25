@@ -6,31 +6,40 @@
 # pygame 轮子装进一个文件夹，再用 zig cc 交叉编译一个 GUI 启动器。
 #
 # 依赖：bash、curl、unzip、zip、python3 + pip（zig 用 pip 装）
-# 用法：bash packaging/win-portable/build_portable.sh [输出目录]
+# 用法：bash packaging/win-portable/build_portable.sh [输出目录] [版本号]
+#   版本号省略时读仓库根 version.txt，用来写启动器 exe 的版本信息。
+#
+# 内部资料（设计文档 / 更新日志 / 开发脚本）统一由 clean_payload.py 剔除：
+# 玩家拿到的包里只留运行期必需文件 + 运行说明 + 独立地图编辑器。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${1:-$ROOT/releases/portable}"
-WORK="$(mktemp -d)"
+VER="${2:-$(cat "$ROOT/version.txt" 2>/dev/null || echo 0.0.0)}"
+VC="$(echo "$VER" | awk -F. '{printf "%d,%d,%d,0", $1, $2, $3}')"
+# 绿色版目录固定放在输出目录下的 work/，安装程序那一步直接拿这个目录做输入
+WORK="$OUT/work"
+rm -rf "$WORK"
+mkdir -p "$WORK"
 PKG="$WORK/ZombieSurvivor-windows-x64"
 PY_VER="3.12.10"       # 与 pygame 轮子的 cp312 对齐
 PYGAME_VER="2.6.1"
 
-echo "== 1/6 准备工具链（zig）=="
+echo "== 1/7 准备工具链（zig）=="
 python3 -m pip install --quiet ziglang
 ZIG="python3 -m ziglang"
 
-echo "== 2/6 下载官方 Windows 版 CPython（NuGet 发行版，比 python.org 快很多）=="
+echo "== 2/7 下载官方 Windows 版 CPython（NuGet 发行版，比 python.org 快很多）=="
 curl -sL -o "$WORK/py.zip" "https://www.nuget.org/api/v2/package/python/${PY_VER}"
 unzip -q -o "$WORK/py.zip" -d "$WORK/py"
 
-echo "== 3/6 下载 pygame 的 Windows 轮子 =="
+echo "== 3/7 下载 pygame 的 Windows 轮子 =="
 python3 -m pip download pygame=="${PYGAME_VER}" --platform win_amd64 \
   --python-version 312 --implementation cp --abi cp312 --only-binary=:all: \
   --no-deps -d "$WORK/wheels" -q
 unzip -q -o "$WORK/wheels"/pygame-*.whl -d "$WORK/pygame_whl"
 
-echo "== 4/6 铺游戏本体 =="
+echo "== 4/7 铺游戏本体 =="
 mkdir -p "$PKG"
 (cd "$ROOT" && tar \
   --exclude=.git --exclude=releases --exclude=fluidsynth_portable \
@@ -38,7 +47,10 @@ mkdir -p "$PKG"
   --exclude=replays --exclude=_update_cache --exclude='game_log*' \
   -cf - .) | tar -xf - -C "$PKG"
 
-echo "== 5/6 装随身 Python + pygame =="
+echo "== 5/7 剔除内部资料（设计文档 / 更新日志 / 开发脚本）=="
+python3 "$ROOT/packaging/win-portable/clean_payload.py" prune "$PKG" | tail -1
+
+echo "== 6/7 装随身 Python + pygame =="
 cp -r "$WORK/py/tools" "$PKG/python"
 rm -rf "$PKG/python/include" "$PKG/python/libs" \
        "$PKG/python/Lib/test" "$PKG/python/Lib/idlelib" \
@@ -47,9 +59,12 @@ rm -rf "$PKG/python/include" "$PKG/python/libs" \
 mkdir -p "$PKG/python/Lib/site-packages"
 cp -r "$WORK/pygame_whl/pygame" "$PKG/python/Lib/site-packages/"
 
-echo "== 6/6 交叉编译启动器并打包 =="
+echo "== 7/7 交叉编译启动器（内嵌图标 + 版本 $VER）并打包 =="
+$ZIG rc "/fo" "$WORK/launcher.res" "/d" "APP_VER=\"$VER\"" "/d" "APP_VER_COMMA=$VC" \
+  "$ROOT/packaging/win-portable/launcher.rc"
 $ZIG cc -target x86_64-windows-gnu -O2 -s -Wl,/subsystem:windows \
-  "$ROOT/packaging/win-portable/launcher.c" -o "$PKG/ZombieSurvivor.exe"
+  "$ROOT/packaging/win-portable/launcher.c" "$WORK/launcher.res" \
+  -o "$PKG/ZombieSurvivor.exe"
 file "$PKG/ZombieSurvivor.exe"
 
 cp "$ROOT/packaging/win-portable/README-运行说明.txt" "$PKG/"
@@ -57,4 +72,4 @@ cp "$ROOT/packaging/win-portable/README-运行说明.txt" "$PKG/"
 mkdir -p "$OUT"
 ( cd "$WORK" && zip -q -r -9 "$OUT/ZombieSurvivor-windows-x64.zip" ZombieSurvivor-windows-x64 )
 echo "完成：$OUT/ZombieSurvivor-windows-x64.zip"
-echo "（$WORK 为临时目录，可自行删除）"
+echo "PAYLOAD=$PKG"
