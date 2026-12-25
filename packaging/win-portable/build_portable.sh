@@ -79,7 +79,7 @@ rm -f "$OUT/ZombieSurvivor-windows-x64.zip"   # zip -r 会往旧包里追加，�
 ( cd "$WORK" && zip -q -r -9 "$OUT/ZombieSurvivor-windows-x64.zip" ZombieSurvivor-windows-x64 )
 # 出包即自检：包内不允许残留内部资料
 LEFT="$(python3 "$ROOT/packaging/win-portable/clean_payload.py" list \
-        "$OUT/ZombieSurvivor-windows-x64.zip" | grep -v '^#' | wc -l)"
+        "$OUT/ZombieSurvivor-windows-x64.zip" | awk '!/^#/' | wc -l)"
 if [ "$LEFT" != "0" ]; then
   echo "!! 绿色版里还残留 $LEFT 项内部文件" >&2
   python3 "$ROOT/packaging/win-portable/clean_payload.py" list \
