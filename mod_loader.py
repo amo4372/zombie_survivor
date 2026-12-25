@@ -295,6 +295,200 @@ def trigger_hook(hook_name: str, *args, **kwargs) -> List[Any]:
     return mod_hooks.trigger(hook_name, *args, **kwargs)
 
 
+# ======================================================================
+# v2.20.0：Mod 数据面板（HUD 数据槽）+ 外部数据总线 + 本地数据桥
+# ----------------------------------------------------------------------
+# 以前的 mod 想在屏幕上显示一个数字（心率、海拔、Up主跑车数据…）只能自己
+# 在 on_render_hud 里手画，字体/位置/缩放全靠猜，多 mod 还会互相重叠。
+# 现在提供官方承载方式：
+#   mod_loader.hud_set("hr", "78 BPM", label="心率", order=0)
+#       → 游戏内置的「MOD 数据板」自动排版显示（右上角，随缩放适配）
+#   mod_loader.bus_set("hr", 78)  /  bus_get("hr")
+#       → 跨 mod / 跨线程的实时数据总线（心跳线程写、渲染帧读）
+#   mod_loader.start_data_bridge(8765)
+#       → 起一个只监听 127.0.0.1 的小 HTTP 口，外部程序（手机/手表推送脚本、
+#         Tasker、宿主机上的 BLE 读表脚本）POST {"key":"hr","value":78} 即可
+#         把数据灌进游戏内显示 —— 手机端 pygame 拿不到 BLE 也能用。
+# ======================================================================
+import threading as _threading
+import time as _time
+
+_MOD_DATA_LOCK = _threading.RLock()
+MOD_HUD = {}       # key -> {text,label,color,order,ts}
+MOD_BUS = {}       # key -> value
+MOD_HUD_MAX = 8    # 数据板最多显示 8 行，避免糊满屏幕
+
+
+def hud_set(key, text, label=None, color=None, order=0):
+    """把一个显示项交给游戏内置数据板。
+    key: 唯一键（同一 key 覆盖更新）；text: 显示文本（数字/字符串都行）；
+    label: 前缀文字（如「心率」）；color: 文字颜色；order: 排序（小的在上）。
+    """
+    if key is None:
+        return
+    if isinstance(color, (list, tuple)):
+        try:
+            color = tuple(int(c) for c in color[:3])
+        except Exception:
+            color = None
+    with _MOD_DATA_LOCK:
+        MOD_HUD[str(key)] = {"text": "" if text is None else str(text),
+                             "label": None if label is None else str(label),
+                             "color": color,
+                             "order": float(order or 0),
+                             "ts": _time.time()}
+        # 超出上限时丢掉最旧的一项
+        if len(MOD_HUD) > MOD_HUD_MAX:
+            _old = min(MOD_HUD.items(), key=lambda kv: kv[1].get("ts", 0))[0]
+            MOD_HUD.pop(_old, None)
+
+
+def hud_clear(key=None):
+    """移除数据板条目；不传 key 则清空"""
+    with _MOD_DATA_LOCK:
+        if key is None:
+            MOD_HUD.clear()
+        else:
+            MOD_HUD.pop(str(key), None)
+
+
+def hud_snapshot():
+    """返回按 order 排好序的数据板内容（渲染层用）"""
+    with _MOD_DATA_LOCK:
+        _items = [(str(k), dict(v)) for k, v in MOD_HUD.items()]
+    _items.sort(key=lambda kv: (kv[1].get("order", 0.0), kv[1].get("ts", 0.0)))
+    return _items
+
+
+def bus_set(key, value):
+    """写入数据总线（线程安全）"""
+    with _MOD_DATA_LOCK:
+        MOD_BUS[str(key)] = value
+
+
+def bus_get(key, default=None):
+    with _MOD_DATA_LOCK:
+        return MOD_BUS.get(str(key), default)
+
+
+def bus_snapshot():
+    with _MOD_DATA_LOCK:
+        return dict(MOD_BUS)
+
+
+class _BridgeHandler:
+    """本地数据桥的请求处理器（工厂函数见 start_data_bridge）"""
+
+    @staticmethod
+    def make():
+        from http.server import BaseHTTPRequestHandler
+        import json as _json
+        from urllib.parse import urlparse, parse_qs
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "ZombieSurvivorModBridge/1.0"
+
+            def log_message(self, fmt, *args):   # 静默：不污染控制台
+                return
+
+            def _send(self, code, payload):
+                _body = _json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(_body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(_body)
+                except Exception:
+                    pass
+
+            def do_GET(self):
+                _u = urlparse(self.path)
+                if _u.path in ("/", "/help"):
+                    self._send(200, {
+                        "ok": True,
+                        "usage": "POST /push {\"key\":\"hr\",\"value\":78} "
+                                 "或 GET /push?key=hr&value=78",
+                        "bus": bus_snapshot(),
+                        "hud": {k: v.get("text") for k, v in hud_snapshot()},
+                    })
+                    return
+                if _u.path == "/push":
+                    _q = parse_qs(_u.query)
+                    _key = (_q.get("key") or [None])[0]
+                    _val = (_q.get("value") or [None])[0]
+                    if _key:
+                        try:
+                            _val = float(_val)
+                        except (TypeError, ValueError):
+                            pass
+                        bus_set(_key, _val)
+                    self._send(200, {"ok": bool(_key)})
+                    return
+                if _u.path == "/state":
+                    self._send(200, {"ok": True, "bus": bus_snapshot()})
+                    return
+                self._send(404, {"ok": False, "error": "not found"})
+
+            def do_POST(self):
+                import json as _json
+                _u = urlparse(self.path)
+                if _u.path != "/push":
+                    self._send(404, {"ok": False, "error": "not found"})
+                    return
+                try:
+                    _n = int(self.headers.get("Content-Length", 0) or 0)
+                    _raw = self.rfile.read(_n) if _n else b"{}"
+                    _data = _json.loads(_raw.decode("utf-8") or "{}")
+                except Exception:
+                    self._send(400, {"ok": False, "error": "bad json"})
+                    return
+                if isinstance(_data, dict):
+                    if "key" in _data:
+                        bus_set(_data.get("key"), _data.get("value"))
+                    else:
+                        # 允许直接 {"hr":78,"spo2":98} 一次灌多个
+                        for _k, _v in _data.items():
+                            bus_set(_k, _v)
+                self._send(200, {"ok": True})
+
+        return Handler
+
+
+_BRIDGE = {"server": None, "thread": None, "port": 0}
+
+
+def start_data_bridge(port=8765, host="127.0.0.1"):
+    """起本地数据桥（只监听 127.0.0.1），返回实际端口；失败返回 0"""
+    if _BRIDGE.get("server") is not None:
+        return _BRIDGE.get("port", 0)
+    try:
+        from http.server import ThreadingHTTPServer
+        _handler = _BridgeHandler.make()
+        _srv = ThreadingHTTPServer((host, int(port)), _handler)
+        _srv.daemon_threads = True
+        _t = _threading.Thread(target=_srv.serve_forever, name="mod-data-bridge", daemon=True)
+        _t.start()
+        _BRIDGE.update({"server": _srv, "thread": _t, "port": int(_srv.server_address[1])})
+        print("[Mod] 数据桥已启动: http://%s:%d/push" % (host, _BRIDGE["port"]))
+        return _BRIDGE["port"]
+    except Exception as _e:
+        print("[Mod] 数据桥启动失败: %s" % _e)
+        return 0
+
+
+def stop_data_bridge():
+    _srv = _BRIDGE.get("server")
+    if _srv is None:
+        return
+    try:
+        _srv.shutdown()
+        _srv.server_close()
+    except Exception:
+        pass
+    _BRIDGE.update({"server": None, "thread": None, "port": 0})
+
+
 # 可用钩子名称常量
 HOOK_GAME_START = "on_game_start"
 HOOK_GAME_TICK = "on_game_tick"           # 每帧调用 (game, dt)
@@ -348,7 +542,54 @@ class ModAPI:
     def _bind_game(self, game):
         """内部方法：绑定游戏实例"""
         self._game = game
-    
+
+    # === v2.20.0：Mod 数据板 / 数据总线 / 数据桥 ===
+    def hud_set(self, key, text, label=None, color=None, order=0):
+        """在游戏内置「MOD 数据板」上显示一项（无需自己画字、自动排版）。
+
+        示例（心率 mod）：
+            def on_tick(game, dt):
+                api.hud_set("hr", "%d BPM" % hr, label="心率", order=0)
+        """
+        hud_set(key, text, label=label, color=color, order=order)
+
+    def hud_clear(self, key=None):
+        """移除数据板条目（不传 key 清空全部）"""
+        hud_clear(key)
+
+    def hud_items(self):
+        """读取当前数据板内容 [(key, info), ...]"""
+        return hud_snapshot()
+
+    def bus_set(self, key, value):
+        """写入数据总线：跨 mod / 跨线程（BLE、串口、HTTP 线程）安全"""
+        bus_set(key, value)
+
+    def bus_get(self, key, default=None):
+        return bus_get(key, default)
+
+    def bus_all(self):
+        return bus_snapshot()
+
+    def start_data_bridge(self, port=8765):
+        """启动本地数据桥（仅 127.0.0.1），返回实际端口，失败返回 0
+
+        外部程序 POST http://127.0.0.1:<port>/push
+            {"key":"hr","value":78}
+        或直接 {"hr":78,"spo2":98} 批量灌入；GET /state 可查当前总线。
+        """
+        return start_data_bridge(port)
+
+    def stop_data_bridge(self):
+        stop_data_bridge()
+
+    def log(self, msg):
+        """写日志（mod 调试用）"""
+        try:
+            print("[Mod:%s] %s" % (self._current_mod_id or "-", msg))
+        except Exception:
+            pass
+
     # === 玩家相关 ===
     def get_player(self):
         """获取玩家对象"""

@@ -1517,6 +1517,11 @@ class PlayMixin:
                 tpy = int((g["target_y"] - cam_y) * scale)
                 pygame.draw.circle(self.screen, color + (100,), (tpx, tpy), int(25 * scale), max(1, int(2 * scale)))
 
+        # v2.20.0：黑洞/引力小球（画在燃烧区之前 → 实体仍在其上方可见）
+        try:
+            self._draw_black_holes(cam_x, cam_y, scale)
+        except Exception:
+            pass
         # 绘制燃烧区域
         self._draw_fire_zones(cam_x, cam_y, scale)
         self._draw_frost_zones(cam_x, cam_y, scale, viewport_x)
@@ -1996,6 +2001,54 @@ class PlayMixin:
                 pass
             import mod_loader
             mod_loader.trigger_hook("on_render_hud", self.screen, self.game)
+            # v2.20.0：内置「MOD 数据板」—— mod 用 hud_set() 塞进来的实时数值
+            # （心率、海拔…）在这里统一排版，不再各画各的
+            try:
+                self._draw_mod_data_board()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _draw_mod_data_board(self):
+        """绘制 mod 数据板（右上角，Buff 栏下方；自动避让、超长文本省略）"""
+        import mod_loader
+        _items = mod_loader.hud_snapshot()
+        if not _items:
+            return
+        _scale = getattr(self.game, "scale", 1.0) or 1.0
+        _pad = int(8 * _scale)
+        _font = getattr(self.game, "font_small", None) or self.game.font
+        if _font is None:
+            return
+        _rows = []
+        for _k, _v in _items[:mod_loader.MOD_HUD_MAX]:
+            _label = _v.get("label")
+            _txt = str(_v.get("text", ""))
+            _line = ("%s %s" % (_label, _txt)) if _label else _txt
+            if len(_line) > 28:
+                _line = _line[:27] + "…"
+            _col = _v.get("color") or (140, 230, 255)
+            try:
+                _surf = _font.render(_line, True, tuple(_col))
+            except Exception:
+                continue
+            _rows.append(_surf)
+        if not _rows:
+            return
+        _sw = max(r.get_width() for r in _rows) + _pad * 2
+        _lh = max(r.get_height() for r in _rows) + int(3 * _scale)
+        _sh = _lh * len(_rows) + _pad
+        _x = self.screen.get_width() - _sw - _pad
+        # Buff 栏在右上角最上面：数据板从它下面开始排
+        _y = _pad + int(84 * _scale)
+        try:
+            _bg = pygame.Surface((max(1, _sw), max(1, _sh)), pygame.SRCALPHA)
+            _bg.fill((10, 16, 22, 150))
+            pygame.draw.rect(_bg, (90, 150, 190, 150), _bg.get_rect(), max(1, int(1 * _scale)))
+            self.screen.blit(_bg, (_x, _y))
+            for _i, _r in enumerate(_rows):
+                self.screen.blit(_r, (_x + _pad, _y + _pad // 2 + _i * _lh))
         except Exception:
             pass
 
@@ -3113,61 +3166,187 @@ class PlayMixin:
         except Exception:
             pass
 
+    # ==================== v2.20.0：区域贴图缓存 ====================
+    # 核弹/辐射/烟雾这类区域旧版**每帧**新建 pygame.Surface（半径几百像素，
+    # 一次核爆叠 6 个区 → 每帧几 MB 的 SRCALPHA 分配），这是核爆卡顿的主因。
+    # 现在按 (种类, 半径桶, 透明度桶) 缓存预制好的面，绘制时只做 blit。
+    _ZONE_SURF_CACHE = {}
+    _ZONE_SURF_LIMIT = 96
+
+    def _zone_surface(self, kind, radius_px, alpha, scale, builder):
+        """取缓存的区域贴图；radius_px 按 8px 分桶，alpha 按 8 分桶"""
+        _r = max(4, int(radius_px))
+        _rb = max(4, (int(_r // 8) + 1) * 8)       # 向上取整到 8 的倍数
+        _ab = max(8, min(240, (int(alpha // 8) + 1) * 8))
+        _key = (kind, _rb, _ab, int(float(scale) * 10))
+        _surf = self._ZONE_SURF_CACHE.get(_key)
+        if _surf is None:
+            if len(self._ZONE_SURF_CACHE) > self._ZONE_SURF_LIMIT:
+                self._ZONE_SURF_CACHE.clear()
+            _surf = builder(_rb, _ab)
+            self._ZONE_SURF_CACHE[_key] = _surf
+        return _surf, _rb
+
+    def _draw_black_holes(self, cam_x, cam_y, scale):
+        """v2.20.0：黑洞渲染 —— 纯黑球体 + 引力透镜环 + 旋进的吸积盘
+
+        旧版黑洞在客户端**完全没有绘制**（技能放出来只有一个飘字），
+        这里补上真正的视觉：径向渐变的引力场 + 旋转吸积弧 + 事件视界。
+        """
+        _holes = getattr(self.game, 'black_holes', None) or []
+        _orbs = getattr(self.game, 'gravity_orbs', None) or []
+        # 飞行中的引力小球
+        for orb in _orbs:
+            _sx = int((orb['x'] - cam_x) * scale)
+            _sy = int((orb['y'] - cam_y) * scale)
+            _r = max(5, int(13 * scale))
+            if (_sx < -_r * 4 or _sy < -_r * 4
+                    or _sx > self.screen.get_width() + _r * 4
+                    or _sy > self.screen.get_height() + _r * 4):
+                continue
+            # 拖尾光晕
+            _glow = pygame.Surface((_r * 4, _r * 4), pygame.SRCALPHA)
+            pygame.draw.circle(_glow, (120, 60, 200, 46), (_r * 2, _r * 2), _r * 2)
+            pygame.draw.circle(_glow, (170, 90, 255, 80), (_r * 2, _r * 2), int(_r * 1.5))
+            self.screen.blit(_glow, (_sx - _r * 2, _sy - _r * 2))
+            pygame.draw.circle(self.screen, (28, 8, 44), (_sx, _sy), _r)
+            pygame.draw.circle(self.screen, (196, 150, 255), (_sx, _sy), _r, max(1, int(2 * scale)))
+            pygame.draw.circle(self.screen, (244, 232, 255), (_sx, _sy), max(2, _r // 3))
+        if not _holes:
+            return
+        _t = pygame.time.get_ticks() * 0.001
+        for bh in _holes:
+            _r_world = float(bh.get('radius', 150))
+            _sx = int((bh['x'] - cam_x) * scale)
+            _sy = int((bh['y'] - cam_y) * scale)
+            _r = max(6, int(_r_world * scale))
+            if (_sx < -_r * 2 or _sy < -_r * 2
+                    or _sx > self.screen.get_width() + _r * 2
+                    or _sy > self.screen.get_height() + _r * 2):
+                continue
+            _age = float(bh.get('age', 0.0))
+            _grow = min(1.0, 0.35 + _age / 0.4)          # 生成时的"张开"动画
+
+            def _build_well(_rb, _ab, _g=_grow):
+                _s = pygame.Surface((_rb * 2, _rb * 2), pygame.SRCALPHA)
+                # 引力场：从中心向外的紫色径向层（10 层同心圆，无逐像素运算）
+                _layers = 10
+                for _i in range(_layers, 0, -1):
+                    _lr = int(_rb * (_i / _layers) * _g)
+                    if _lr <= 0:
+                        continue
+                    _a = int(_ab * (0.10 + 0.30 * (1.0 - _i / _layers)))
+                    pygame.draw.circle(_s, (86, 40, 150, min(160, _a)), (_rb, _rb), _lr)
+                return _s
+
+            _surf, _rb = self._zone_surface('bh_well', _r * _grow, 120, scale, _build_well)
+            self.screen.blit(_surf, (_sx - _rb, _sy - _rb))
+            # 事件视界（纯黑）
+            _core = max(4, int(_r * 0.30 * _grow))
+            pygame.draw.circle(self.screen, (4, 2, 8), (_sx, _sy), _core)
+            # 引力透镜环（亮边）
+            _lens = max(_core + 2, int(_r * 0.36 * _grow))
+            _pulse = 0.5 + 0.5 * math.sin(_t * 4.0)
+            pygame.draw.circle(self.screen, (188, 140, 255), (_sx, _sy), _lens,
+                               max(2, int((1.6 + _pulse) * scale)))
+            # 吸积盘：3 条旋转弧（每帧仅 3 次 arc，开销极低）
+            _spin = float(bh.get('spin', 0.0))
+            for _k in range(3):
+                _base = _spin + _k * (2 * math.pi / 3)
+                _rect = pygame.Rect(_sx - _rb, _sy - _rb, _rb * 2, _rb * 2)
+                try:
+                    pygame.draw.arc(self.screen, (150 + 30 * _k, 90, 240),
+                                    _rect, _base, _base + 0.9 + 0.25 * _k,
+                                    max(2, int(2 * scale)))
+                except Exception:
+                    pass
+            # 内旋粒子快速收束（视觉上"被吸进去"）
+            if int(_t * 12) % 2 == 0:
+                for _k in range(4):
+                    _a2 = _spin * 1.7 + _k * (math.pi / 2)
+                    _rr = _r * (0.55 + 0.35 * ((_t * 0.9 + _k * 0.25) % 1.0))
+                    pygame.draw.circle(self.screen, (214, 186, 255),
+                                       (int(_sx + math.cos(_a2) * _rr),
+                                        int(_sy + math.sin(_a2) * _rr)),
+                                       max(1, int(1.6 * scale)))
+
     def _draw_fire_zones(self, cam_x, cam_y, scale):
-        """绘制燃烧区域"""
+        """绘制燃烧区域（v2.20.0：贴图按半径/透明度分桶缓存，不再每帧新建）"""
         import pygame
         if not hasattr(self.game, 'fire_zones') or not self.game.fire_zones:
             return
         for zone in self.game.fire_zones:
             sx = int((zone["x"] - cam_x) * scale)
             sy = int((zone["y"] - cam_y) * scale)
-            r = int(zone["radius"] * scale)
-            # 半透明红色光晕
-            glow = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            r = max(4, int(zone["radius"] * scale))
+            if sx < -r or sy < -r or sx > self.screen.get_width() + r or sy > self.screen.get_height() + r:
+                continue
             alpha = min(120, int(80 + zone["timer"] * 5))
-            pygame.draw.circle(glow, (255, 100, 20, alpha), (r, r), r)
-            pygame.draw.circle(glow, (255, 200, 50, alpha // 2), (r, r), int(r * 0.7))
-            self.screen.blit(glow, (sx - r, sy - r))
-            # 边缘火焰圈
+
+            def _build(_rb, _ab):
+                glow = pygame.Surface((_rb * 2, _rb * 2), pygame.SRCALPHA)
+                pygame.draw.circle(glow, (255, 100, 20, _ab), (_rb, _rb), _rb)
+                pygame.draw.circle(glow, (255, 200, 50, _ab // 2), (_rb, _rb), int(_rb * 0.7))
+                return glow
+
+            surf, rb = self._zone_surface('fire', r, alpha, scale, _build)
+            self.screen.blit(surf, (sx - rb, sy - rb))
             pygame.draw.circle(self.screen, (255, 140, 30), (sx, sy), r, max(2, int(3 * scale)))
 
     def _draw_smoke_zones(self, cam_x, cam_y, scale):
-        """绘制烟雾区域"""
+        """绘制烟雾区域（v2.20.0：贴图缓存；烟雾半径很大时最吃 CPU）"""
         import pygame
         if not hasattr(self.game, 'smoke_zones') or not self.game.smoke_zones:
             return
         for zone in self.game.smoke_zones:
             sx = int((zone["x"] - cam_x) * scale)
             sy = int((zone["y"] - cam_y) * scale)
-            r = int(zone["radius"] * scale)
-            # 半透明灰色烟雾
-            smoke = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            r = max(4, int(zone["radius"] * scale))
+            if sx < -r or sy < -r or sx > self.screen.get_width() + r or sy > self.screen.get_height() + r:
+                continue
             # v2.9.34：烟雾内实体不渲染，烟体本身加浓以遮住地面
             alpha = min(225, int(150 + zone["timer"] * 5))
-            pygame.draw.circle(smoke, (150, 150, 150, alpha), (r, r), r)
-            pygame.draw.circle(smoke, (180, 180, 180, alpha // 2), (r, r), int(r * 0.6))
-            self.screen.blit(smoke, (sx - r, sy - r))
+
+            def _build(_rb, _ab):
+                smoke = pygame.Surface((_rb * 2, _rb * 2), pygame.SRCALPHA)
+                pygame.draw.circle(smoke, (150, 150, 150, _ab), (_rb, _rb), _rb)
+                pygame.draw.circle(smoke, (180, 180, 180, _ab // 2), (_rb, _rb), int(_rb * 0.6))
+                return smoke
+
+            surf, rb = self._zone_surface('smoke', r, alpha, scale, _build)
+            self.screen.blit(surf, (sx - rb, sy - rb))
 
     def _draw_radiation_zones(self, cam_x, cam_y, scale):
-        """v2.9.34：核辐射区域——荧光绿地面 + 辐射三叶标记 + 边缘脉冲。"""
+        """v2.9.34：核辐射区域——荧光绿地面 + 辐射三叶标记 + 边缘脉冲。
+
+        v2.20.0：贴图缓存。核爆半径 = 爆炸半径 × 0.75，满级核弹单个区就上千米像素，
+        旧版每帧新建 Surface 是核爆掉帧的主因。
+        """
         _zs = getattr(self.game, 'radiation_zones', None) or []
+        if not _zs:
+            return
         for z in _zs:
             _sx = int((z["x"] - cam_x) * scale)
             _sy = int((z["y"] - cam_y) * scale)
             _r = max(4, int(z["radius"] * scale))
             if _sx < -_r or _sy < -_r or _sx > self.screen.get_width() + _r or _sy > self.screen.get_height() + _r:
                 continue
-            _surf = pygame.Surface((_r * 2, _r * 2), pygame.SRCALPHA)
-            pygame.draw.circle(_surf, (120, 220, 60, 42), (_r, _r), _r)
-            pygame.draw.circle(_surf, (170, 255, 90, 110), (_r, _r), _r, max(2, int(2 * scale)))
-            _cr = max(6, int(_r * 0.13))
-            pygame.draw.circle(_surf, (200, 255, 120, 200), (_r, _r), _cr)
-            for _k in range(3):
-                _a = -math.pi / 2 + _k * (2 * math.pi / 3)
-                pygame.draw.circle(_surf, (90, 200, 50, 210),
-                                   (int(_r + math.cos(_a) * _cr * 1.7),
-                                    int(_r + math.sin(_a) * _cr * 1.7)), max(3, _cr // 2))
-            self.screen.blit(_surf, (_sx - _r, _sy - _r))
+
+            def _build(_rb, _ab, _sc=scale):
+                _s = pygame.Surface((_rb * 2, _rb * 2), pygame.SRCALPHA)
+                pygame.draw.circle(_s, (120, 220, 60, 42), (_rb, _rb), _rb)
+                pygame.draw.circle(_s, (170, 255, 90, 110), (_rb, _rb), _rb, max(2, int(2 * _sc)))
+                _cr = max(6, int(_rb * 0.13))
+                pygame.draw.circle(_s, (200, 255, 120, 200), (_rb, _rb), _cr)
+                for _k in range(3):
+                    _a = -math.pi / 2 + _k * (2 * math.pi / 3)
+                    pygame.draw.circle(_s, (90, 200, 50, 210),
+                                       (int(_rb + math.cos(_a) * _cr * 1.7),
+                                        int(_rb + math.sin(_a) * _cr * 1.7)), max(3, _cr // 2))
+                return _s
+
+            _surf, _rb = self._zone_surface('radiation', _r, 110, scale, _build)
+            self.screen.blit(_surf, (_sx - _rb, _sy - _rb))
 
     def _draw_airstrike_planes(self, cam_x, cam_y, scale):
         """绘制空袭飞机

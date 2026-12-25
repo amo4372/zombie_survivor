@@ -543,6 +543,58 @@ Mod 的启用/禁用状态保存在游戏目录的 `mods_config.json` 中：
 
 ---
 
+## 6.5 实时数据：HUD 数据板 / 数据总线 / 本地数据桥（v2.20.0）
+
+Mod 想在屏幕上显示一个不断变化的数字（心率、海拔、温度、直播间人数……），
+旧做法是自己在 `on_render_hud` 里手画字，位置/字号/缩放全靠猜，多个 mod 还会重叠。
+v2.20.0 起提供三层官方接口：
+
+### 6.5.1 HUD 数据板
+
+```python
+def on_game_tick(game, dt):
+    api.hud_set("hr", "%d BPM" % bpm, label="心率", color=(255, 180, 120), order=0)
+
+api.register("on_game_tick", on_game_tick)
+```
+
+* `hud_set(key, text, label=None, color=None, order=0)`：右上角「MOD 数据板」自动排版，
+  同一 `key` 覆盖更新，最多 8 项，`order` 小的在上。
+* `hud_clear(key=None)`：移除一项（不传 key 清空）。
+* `hud_items()`：读取当前数据板内容。
+
+### 6.5.2 数据总线（跨线程/跨 mod）
+
+蓝牙、串口、HTTP 读到的值可能来自别的线程，直接画会撕裂；先写总线：
+
+```python
+api.bus_set("hr", 78)      # 任意线程可写
+bpm = api.bus_get("hr", 0) # 渲染/主循环读
+api.bus_all()              # 读全部
+```
+
+### 6.5.3 本地数据桥（外部程序推数据）
+
+手机端 pygame 通常拿不到 BLE，所以提供了一个只监听 `127.0.0.1` 的小 HTTP 口：
+
+```python
+port = api.start_data_bridge(8765)   # 返回实际端口，失败返回 0
+api.stop_data_bridge()
+```
+
+外部推送：
+
+```bash
+curl -X POST http://127.0.0.1:8765/push -d '{"key":"hr","value":78}'
+curl -X POST http://127.0.0.1:8765/push -d '{"hr":78,"spo2":98}'   # 批量
+curl http://127.0.0.1:8765/state                                    # 查当前总线
+```
+
+现成示例：`mods/heart_rate.py`（读小米手环心率广播）+ `tools/hr_push.py`（外部推送器，
+`--sim` 可先模拟验证链路）。
+
+---
+
 ## 附录：可用常量导入
 
 ```python

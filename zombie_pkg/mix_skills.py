@@ -1392,27 +1392,90 @@ class SkillsMixin:
             self.player.x, self.player.y - 40, label, color=BLUE, lifetime=1.5))
         return True
 
-    def _skill_black_hole(self, x, y):
-        """黑洞技能 - 半径随技能等级缩放"""
-        bh_skill = self.player.skill_tree.get_skill(SkillType.BLACK_HOLE) if self.player else None
+    # ==================== 黑洞 v2.20.0：引力小球 ====================
+    # 旧版是"落点直接生成静态黑洞"。新版改成**可看见的飞行弹体**：
+    #   短按 → 沿当前朝向直接射出一颗引力小球；
+    #   长按 → 朝瞄准方向（含距离比例）射出小球。
+    # 小球碰到任何实体（僵尸/敌阵营玩家/掩体）或飞到射程极限时炸开，
+    # 在原地生成真黑洞（引力牵引 + 持续伤害）。
+    # 结构字段（供 mix_effects / 渲染层消费）：
+    #   x, y, vx, vy, owner, travel, max_travel, radius, damage, is_max
+    GRAVITY_ORB_SPEED = 620.0
+
+    def _bh_skill_params(self, player=None):
+        """黑洞等级参数（半径/伤害/是否满级）"""
+        pl = player or self.player
+        bh_skill = pl.skill_tree.get_skill(SkillType.BLACK_HOLE) if pl else None
         if bh_skill and bh_skill.current_level > 0:
-            bh_radius = int(bh_skill.get_effective_radius())
-            bh_damage = int(bh_skill.get_effective_damage())
-            is_max = bh_skill.is_maxed()
-        else:
-            bh_radius = 150
-            bh_damage = 30
-            is_max = False
+            return (int(bh_skill.get_effective_radius()),
+                    int(bh_skill.get_effective_damage()),
+                    bool(bh_skill.is_maxed()))
+        return (150, 30, False)
+
+    def _launch_gravity_orb(self, angle, distance):
+        """射出引力小球。angle=弧度，distance=允许飞行的最大距离"""
+        if not self.player:
+            return False
+        _radius, _damage, _is_max = self._bh_skill_params()
+        if not hasattr(self, "gravity_orbs"):
+            self.gravity_orbs = []
+        _max = max(60.0, float(distance or self._get_skill_max_distance(SkillType.BLACK_HOLE)))
+        self.gravity_orbs.append({
+            "x": float(self.player.x), "y": float(self.player.y),
+            "vx": math.cos(angle) * self.GRAVITY_ORB_SPEED,
+            "vy": math.sin(angle) * self.GRAVITY_ORB_SPEED,
+            "owner": self.player,
+            "travel": 0.0, "max_travel": _max,
+            "radius": _radius, "damage": _damage, "is_max": _is_max,
+            "life": 0.0, "spin": 0.0,
+        })
+        try:
+            self.particles.spawn_explosion(self.player.x, self.player.y, PURPLE, 12)
+            self.camera.shake(3, 0.12)
+        except Exception:
+            pass
+        return True
+
+    def _skill_black_hole_launch(self):
+        """短按：沿当前朝向直接发射引力小球"""
+        _ang = math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0))
+        return self._launch_gravity_orb(_ang, self._get_skill_max_distance(SkillType.BLACK_HOLE))
+
+    def _skill_black_hole(self, x, y):
+        """长按/带瞄准：朝 (x, y) 方向按比例射出引力小球（P1..Pn 通用）"""
+        if not self.player:
+            return False
+        try:
+            dx, dy = float(x) - self.player.x, float(y) - self.player.y
+            dist = math.hypot(dx, dy)
+        except Exception:
+            return False
+        if dist < 1e-3:
+            return self._skill_black_hole_launch()
+        return self._launch_gravity_orb(math.atan2(dy, dx), dist)
+
+    def _spawn_black_hole(self, x, y, radius=None, damage=None, is_max=None, owner=None):
+        """引力小球炸开 → 生成真黑洞（引力/伤害/时长按等级）"""
+        if radius is None or damage is None or is_max is None:
+            _r, _d, _m = self._bh_skill_params()
+            radius = _r if radius is None else radius
+            damage = _d if damage is None else damage
+            is_max = _m if is_max is None else is_max
         if not hasattr(self, 'black_holes'):
             self.black_holes = []
         self.black_holes.append({"x": x, "y": y, "timer": 10.0 if is_max else 5.0,
-                                "radius": bh_radius, "damage": bh_damage,
+                                "radius": radius, "damage": damage,
                                 # v2.11.0：自己的黑洞不吸/不伤自己
-                                "owner": getattr(self, "player", None)})
+                                "owner": owner or getattr(self, "player", None),
+                                "age": 0.0, "spin": 0.0})
         label = "奇点生成!" if is_max else "黑洞生成!"
-        self.floating_texts.append(FloatingText(
-            x, y - 30, label, color=PURPLE, lifetime=1.5
-        ))
+        try:
+            self.floating_texts.append(FloatingText(
+                x, y - 30, label, color=PURPLE, lifetime=1.5))
+            self.particles.spawn_explosion(x, y, PURPLE, 26)
+            self.camera.shake(7, 0.25)
+        except Exception:
+            pass
         return True
 
     def _skill_chain_lightning(self, angle):
@@ -1436,10 +1499,18 @@ class SkillsMixin:
         target_x = start_x + math.cos(angle) * _srch
         target_y = start_y + math.sin(angle) * _srch
 
+        # v2.20.0：连锁闪电的候选目标 = 僵尸 + 敌阵营玩家（PvP 下此前完全不含玩家，
+        # 所以 P2 的连锁闪电对敌玩家"看起来没伤害"）。
+        _cands = []
+        for _e in getattr(self, "enemies", [])[:]:
+            if getattr(_e, "alive", False):
+                _cands.append(_e)
+        for _pl in self.pvp_targets(self.player):
+            if getattr(_pl, "alive", True) and not getattr(_pl, "downed", False):
+                _cands.append(_pl)
+
         closest, closest_dist = None, _srch
-        for enemy in getattr(self, "enemies", [])[:]:
-            if not getattr(enemy, "alive", False):
-                continue
+        for enemy in _cands:
             d = math.hypot(enemy.x - target_x, enemy.y - target_y)
             if d < closest_dist:
                 closest_dist, closest = d, enemy
@@ -1450,7 +1521,7 @@ class SkillsMixin:
         current = closest
         for _ in range(_bounces - 1):
             nxt, nd = None, _range
-            for enemy in getattr(self, "enemies", [])[:]:
+            for enemy in _cands:
                 if enemy in hit_enemies or not getattr(enemy, "alive", False):
                     continue
                 d = math.hypot(enemy.x - current.x, enemy.y - current.y)
@@ -1465,6 +1536,34 @@ class SkillsMixin:
             damage = _dmg * (0.90 ** i)
             if _crit:
                 damage *= 1.5
+            _is_pl = hasattr(enemy, "skill_tree") and enemy is not self.player
+            if _is_pl:
+                # 对玩家走独立 PvP 倍率 + 技能抗性（与 apply_area_damage 同口径）
+                try:
+                    _pdmg = self._pvp_dmg_to_player(damage, None, kind="skill")
+                except Exception:
+                    _pdmg = damage * 0.75
+                try:
+                    from zombie_pkg.mix_targets import SOURCE_RESIST_SCALE
+                except Exception:
+                    SOURCE_RESIST_SCALE = {}
+                try:
+                    enemy.take_damage(_pdmg, damage_type="lightning", from_front=False,
+                                      bypass_dodge=True, source="player",
+                                      resist_scale=SOURCE_RESIST_SCALE.get("skill", 0.45))
+                except Exception:
+                    pass
+                if _stun > 0:
+                    try:
+                        enemy.buff_manager.add_buff(BuffType.STUN, duration=_stun)
+                    except Exception:
+                        pass
+                try:
+                    self.damage_numbers.append(DamageNumber(
+                        enemy.x, enemy.y, int(_pdmg), color=YELLOW, is_crit=_crit))
+                except Exception:
+                    pass
+                continue
             try:
                 enemy.take_damage(damage)
                 enemy.apply_buff(BuffType.STUN, duration=_stun) if _stun > 0 else None

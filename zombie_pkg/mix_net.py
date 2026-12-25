@@ -1261,6 +1261,99 @@ class NetMixin:
                 _w["sh"] = _sh
         except Exception:
             pass
+        # ---- v2.20.0：草丛（房客原先自己 random 生成 → 两端草丛布局完全不同）----
+        # 草丛数量可达数百，逐帧全量下发太废带宽：只在"布局变了 / 换了世界 /
+        # 距上次下发超过 2 秒"时发全量，其余帧只发一个 bushok 心跳。
+        try:
+            _wd = getattr(self, "world", None)
+            _bush = []
+            for b in list(getattr(_wd, "bushes", []) or [])[:600]:
+                _bush.append([round(float(b.get("x", 0.0)), 1),
+                              round(float(b.get("y", 0.0)), 1),
+                              int(b.get("r", 70) or 70),
+                              round(float(b.get("seed", 0.0)), 3)])
+            _sig = (id(_wd), len(_bush),
+                    round(_bush[0][0], 1) if _bush else 0.0,
+                    round(_bush[-1][1], 1) if _bush else 0.0)
+            _now = time.time()
+            _last_t = float(getattr(self, "_net_bush_t", 0.0) or 0.0)
+            if (getattr(self, "_net_bush_sig", None) != _sig) or (_now - _last_t >= 2.0):
+                self._net_bush_sig = _sig
+                self._net_bush_t = _now
+                _w["bush"] = _bush          # 空列表也发：房客据此清掉自己的随机草
+            else:
+                _w["bushok"] = 1
+        except Exception:
+            pass
+        # ---- v2.20.0：掉落道具 + 经验球（房客此前一个都看不到）----
+        try:
+            _it = []
+            _wd = getattr(self, "world", None)
+            for it in list(getattr(_wd, "items", []) or [])[:60]:
+                _ty = getattr(it, "item_type", None)
+                if _ty is None or not getattr(it, "alive", True):
+                    continue
+                _it.append([round(float(it.x), 1), round(float(it.y), 1),
+                            str(getattr(_ty, "name", _ty))])
+            if _it:
+                _w["it"] = _it
+            _orbs = []
+            for o in list(getattr(self, "exp_orbs", []) or [])[:160]:
+                _orbs.append([round(float(o.x), 1), round(float(o.y), 1),
+                              int(getattr(o, "value", 10) or 10)])
+            if _orbs:
+                _w["orb"] = _orbs
+        except Exception:
+            pass
+        # ---- v2.20.0：黑洞 / 飞行中的引力小球 ----
+        try:
+            _bh = []
+            for b in list(getattr(self, "black_holes", []) or [])[:8]:
+                _bh.append({"x": round(float(b.get("x", 0.0)), 1),
+                            "y": round(float(b.get("y", 0.0)), 1),
+                            "r": round(float(b.get("radius", 150.0)), 1),
+                            "t": round(float(b.get("timer", 0.0)), 2),
+                            "age": round(float(b.get("age", 0.0)), 2),
+                            "spin": round(float(b.get("spin", 0.0)), 2)})
+            if _bh:
+                _w["bh"] = _bh
+            _gob = []
+            for o in list(getattr(self, "gravity_orbs", []) or [])[:6]:
+                _gob.append({"x": round(float(o.get("x", 0.0)), 1),
+                             "y": round(float(o.get("y", 0.0)), 1),
+                             "vx": round(float(o.get("vx", 0.0)), 1),
+                             "vy": round(float(o.get("vy", 0.0)), 1)})
+            if _gob:
+                _w["gob"] = _gob
+        except Exception:
+            pass
+        # ---- v2.20.0：技能地面区域（火/烟/辐射/冰冻）----
+        try:
+            def _pack_zone(z):
+                return {"x": round(float(z.get("x", 0.0)), 1),
+                        "y": round(float(z.get("y", 0.0)), 1),
+                        "radius": round(float(z.get("radius", 80.0)), 1),
+                        "timer": round(float(z.get("timer", 0.0)), 2),
+                        "duration": round(float(z.get("duration", 4.6) or 4.6), 2)}
+            for _key, _attr in (("fz", "fire_zones"), ("sz", "smoke_zones"),
+                                ("rz", "radiation_zones"), ("izz", "frost_zones")):
+                _lst = [_pack_zone(z) for z in list(getattr(self, _attr, []) or [])[:10]
+                        if isinstance(z, dict)]
+                if _lst:
+                    _w[_key] = _lst
+        except Exception:
+            pass
+        # ---- v2.20.0：飞行中的手雷/燃烧瓶 ----
+        try:
+            _gr = []
+            for g in list(getattr(self, "grenades_in_flight", []) or [])[:12]:
+                _gr.append({"x": round(float(g.get("x", 0.0)), 1),
+                            "y": round(float(g.get("y", 0.0)), 1),
+                            "type": str(g.get("type", "frag"))})
+            if _gr:
+                _w["gren"] = _gr
+        except Exception:
+            pass
         return _w
 
     def net_build_snapshot(self):
@@ -1308,6 +1401,15 @@ class NetMixin:
         _enemies = []
         for e in self.enemies[:400]:
             try:
+                # v2.20.0：技能前摇预警（房客此前完全看不到红色危险圈）
+                _tg = 0.0
+                try:
+                    _tg = max(float(getattr(e, "skill_telegraph", 0) or 0),
+                              float(getattr(e, "skill_windup", 0) or 0),
+                              float(getattr(e, "special_windup_timer", 0) or 0),
+                              1.0 if getattr(e, "boss_is_executing", False) else 0.0)
+                except Exception:
+                    _tg = 0.0
                 _enemies.append({
                     "i": id(e),
                     "t": getattr(getattr(e, "enemy_type", None), "name", "ZOMBIE_NORMAL"),
@@ -1316,6 +1418,8 @@ class NetMixin:
                     "mhp": int(getattr(e, "max_hp", 100) or 100),
                     "s": int(getattr(e, "size", 16) or 16),
                     "w": int(getattr(e, "wave", 1) or 1),
+                    "tg": round(min(2.0, _tg), 2),
+                    "fz": 1 if float(getattr(e, "frozen_timer", 0) or 0) > 0 else 0,
                 })
             except Exception:
                 continue
@@ -1613,6 +1717,24 @@ class NetMixin:
                 obj.hp = int(e.get("hp", 0) or 0)
                 obj.max_hp = int(e.get("mhp", 100) or 100)
                 obj.alive = True
+                # v2.20.0：体型 / 技能预警 / 冰冻状态 —— 房客视角此前完全没有
+                try:
+                    _sz = int(e.get("s", getattr(obj, "size", 16)) or 16)
+                    if _sz > 0:
+                        obj.size = _sz
+                except Exception:
+                    pass
+                try:
+                    _tg = float(e.get("tg", 0.0) or 0.0)
+                    obj.skill_telegraph = _tg
+                    obj.skill_windup = 0.0
+                    obj.boss_is_executing = bool(_tg > 0.9)
+                except Exception:
+                    pass
+                try:
+                    obj.frozen_timer = 0.25 if int(e.get("fz", 0) or 0) else 0.0
+                except Exception:
+                    pass
                 _cur[_id] = obj
             except Exception:
                 continue
@@ -1782,6 +1904,119 @@ class NetMixin:
         # ---- 远火支援的飞行炮弹 ----
         try:
             self.artillery_shells = [dict(a) for a in (w.get("sh") or []) if isinstance(a, dict)]
+        except Exception:
+            pass
+        # ---- v2.20.0：草丛（用主机的坐标/半径/随机种子重建，两端完全一致）----
+        try:
+            if "bush" in w:
+                _wd = getattr(self, "world", None)
+                if _wd is not None:
+                    _wd.bushes = []
+                    _wd._bush_grid = {}
+                    for _b in (w.get("bush") or []):
+                        try:
+                            _wd._add_bush(_b[0], _b[1], _b[2], seed=_b[3] if len(_b) > 3 else None)
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+        # ---- v2.20.0：掉落道具 ----
+        try:
+            if "it" in w:
+                _wd = getattr(self, "world", None)
+                if _wd is not None:
+                    try:
+                        from world import SpecialItem
+                        from config import ItemType
+                    except Exception:
+                        SpecialItem = None
+                    _items = []
+                    if SpecialItem is not None:
+                        for _rec in (w.get("it") or []):
+                            try:
+                                _ty = getattr(ItemType, str(_rec[2]), None)
+                                if _ty is None:
+                                    continue
+                                _it = SpecialItem(_rec[0], _rec[1], _ty)
+                                _items.append(_it)
+                            except Exception:
+                                continue
+                    _wd.items = _items
+        except Exception:
+            pass
+        # ---- v2.20.0：经验球 ----
+        try:
+            if "orb" in w:
+                try:
+                    from entities_pkg.pickups import ExpOrb
+                except Exception:
+                    from pickups import ExpOrb
+                _orbs = []
+                for _rec in (w.get("orb") or []):
+                    try:
+                        _orbs.append(ExpOrb(_rec[0], _rec[1], _rec[2]))
+                    except Exception:
+                        continue
+                self.exp_orbs = _orbs
+        except Exception:
+            pass
+        # ---- v2.20.0：黑洞 / 引力小球（房客也要看得见）----
+        try:
+            if "bh" in w:
+                _bh = []
+                for _rec in (w.get("bh") or []):
+                    if not isinstance(_rec, dict):
+                        continue
+                    _bh.append({"x": float(_rec.get("x", 0.0)),
+                                "y": float(_rec.get("y", 0.0)),
+                                "radius": float(_rec.get("r", 150.0)),
+                                "timer": float(_rec.get("t", 0.0)),
+                                "age": float(_rec.get("age", 1.0)),
+                                "spin": float(_rec.get("spin", 0.0)),
+                                "damage": 0.0,
+                                "owner": None, "net_mirror": True})
+                self.black_holes = _bh
+            if "gob" in w:
+                _gob = []
+                for _rec in (w.get("gob") or []):
+                    if not isinstance(_rec, dict):
+                        continue
+                    _gob.append({"x": float(_rec.get("x", 0.0)),
+                                 "y": float(_rec.get("y", 0.0)),
+                                 "vx": float(_rec.get("vx", 0.0)),
+                                 "vy": float(_rec.get("vy", 0.0)),
+                                 "owner": None, "net_mirror": True})
+                self.gravity_orbs = _gob
+        except Exception:
+            pass
+        # ---- v2.20.0：技能地面区域（火/烟/辐射/冰冻）----
+        try:
+            for _key, _attr in (("fz", "fire_zones"), ("sz", "smoke_zones"),
+                                ("rz", "radiation_zones"), ("izz", "frost_zones")):
+                if _key in w:
+                    setattr(self, _attr, [dict(z) for z in (w.get(_key) or [])
+                                          if isinstance(z, dict)])
+        except Exception:
+            pass
+        # ---- v2.20.0：飞行中的手雷 ----
+        try:
+            if "gren" in w:
+                _gg = []
+                for _g in (w.get("gren") or []):
+                    if not isinstance(_g, dict):
+                        continue
+                    _ng = dict(_g)
+                    _ng.setdefault("vx", 0.0)
+                    _ng.setdefault("vy", 0.0)
+                    _ng.setdefault("timer", 99.0)
+                    _ng.setdefault("type", "frag")
+                    # 渲染层还要画"落点圈"，镜像手雷没有真实落点就用当前位置
+                    _ng.setdefault("target_x", _ng.get("x", 0.0))
+                    _ng.setdefault("target_y", _ng.get("y", 0.0))
+                    _ng.setdefault("radius", 120)
+                    _ng["_mirror"] = True
+                    _gg.append(_ng)
+                self.grenades_in_flight = _gg
         except Exception:
             pass
 
@@ -2055,11 +2290,32 @@ class NetMixin:
             import pygame
             from config import WHITE, GRAY, RED, GREEN
             for g in _list:
-                if not g["alive"] and not g["down"]:
-                    continue
                 sx = int((g["x"] - cam_x) * scale)
                 sy = int((g["y"] - cam_y) * scale)
                 if not (-40 < sx < screen.get_width() + 40 and -40 < sy < screen.get_height() + 40):
+                    continue
+                # v2.20.0：队友/敌阵营玩家阵亡也要"看得见"——旧版直接 continue，
+                # 房客完全不知道对面已经倒下（用户报的"是否阵亡也不渲染"）。
+                if not g["alive"] and not g["down"]:
+                    try:
+                        _cr = max(7, int(13 * scale))
+                        pygame.draw.ellipse(screen, (70, 20, 20),
+                                            (sx - _cr, sy - _cr // 2, _cr * 2, _cr))
+                        pygame.draw.ellipse(screen, (140, 40, 40),
+                                            (sx - _cr, sy - _cr // 2, _cr * 2, _cr),
+                                            max(1, int(1.5 * scale)))
+                        _cx = max(4, int(4 * scale))
+                        pygame.draw.line(screen, (200, 90, 90),
+                                         (sx - _cx, sy - _cx), (sx + _cx, sy + _cx),
+                                         max(1, int(2 * scale)))
+                        pygame.draw.line(screen, (200, 90, 90),
+                                         (sx - _cx, sy + _cx), (sx + _cx, sy - _cx),
+                                         max(1, int(2 * scale)))
+                        _nm = self.font_small.render(
+                            "%s 阵亡" % (g.get("name") or "队友"), True, (170, 130, 130))
+                        screen.blit(_nm, (sx - _nm.get_width() // 2, sy - int(34 * scale)))
+                    except Exception:
+                        pass
                     continue
                 _r = max(6, int(14 * scale))
                 # v2.10.7：队友的镜面护盾圈（先画盾、再画人，避免盖住剪影）

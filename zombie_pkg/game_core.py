@@ -1712,6 +1712,14 @@ class GameCore:
             return self._toggle_riot_gear_skill()
         elif skill_type == SkillType.ICE_NOVA:
             return self._skill_ice_nova()
+        elif skill_type == SkillType.BLACK_HOLE:
+            # v2.20.0：短按 = 沿朝向射出引力小球（此前这里没有分支 →
+            #   P2/短按直接 return False，表现为"黑洞技能释放失败"）
+            return self._skill_black_hole_launch()
+        elif skill_type == SkillType.CHAIN_LIGHTNING:
+            # v2.20.0：同上，短按沿朝向搜索最近目标（含敌阵营玩家）
+            return self._skill_chain_lightning(
+                math.radians(float(getattr(self.player, "facing_angle", 0.0) or 0.0)))
         elif skill_type == SkillType.BERSERK:
             return self._skill_berserk()
         elif skill_type == SkillType.PHANTOM_STRIKE:
@@ -2719,6 +2727,8 @@ class GameCore:
         if self._ach_check_timer <= 0:
             self._check_achievements_realtime()
             self._ach_check_timer = 0.5
+        # v2.20.0：引力小球飞行/爆开（先于黑洞推进）
+        self._update_gravity_orbs(dt)
         self._update_black_holes(dt)
         self._update_medic_pods(dt)
         # v2.9.32：删除旧的周期性"自动扫描/自动揭示"（开局全显 + 每 20s 闪烁 3s）。

@@ -210,20 +210,21 @@ def check_for_updates(timeout=6):
         return None
 
     try:
-        # v2.5.8：自动测速选最快节点
+        # v2.5.8：自动测速选最快节点（仅作为"直连失败后的备选"）
         _selected_mirror = _select_fastest_mirror()
         # GitHub API 获取最新release
         api_url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/releases/latest"
-        # API也走代理（使用测速选中的节点）
-        api_url_proxied = _gh_proxy_url(api_url, mirror=_selected_mirror)
 
-        req = urllib.request.Request(api_url_proxied, headers={
+        # v2.20.0：直连优先 —— 先试 api.github.com 直连（3s 探测），
+        # 不通才依次走测速镜像；成功直连时后续资产地址也不再套代理。
+        data, _via_kind = _api_fetch_json(api_url, timeout=timeout, headers={
             "User-Agent": "ZombieSurvivor-Updater/1.0",
             "Accept": "application/vnd.github.v3+json",
         })
-
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+        try:
+            print("[Updater] API 通道: %s" % _via_kind)
+        except Exception:
+            pass
 
         latest_version = data.get("tag_name", "").lstrip('v')
         changelog = data.get("body", "") or ""
@@ -235,14 +236,14 @@ def check_for_updates(timeout=6):
         for asset in assets:
             name = asset.get("name", "").lower()
             if name.endswith('.zip') and ('zombie' in name or 'survivor' in name or 'game' in name or 'update' in name):
-                download_url = _gh_proxy_url(asset.get("browser_download_url"), mirror=UPDATE_STATE.get("mirror"))
+                download_url = _asset_url(asset.get("browser_download_url"))
                 _asset_size = int(asset.get("size", 0) or 0)
                 break
         # 如果没找到特定名称的，取第一个zip
         if not download_url:
             for asset in assets:
                 if asset.get("name", "").lower().endswith('.zip'):
-                    download_url = _gh_proxy_url(asset.get("browser_download_url"), mirror=UPDATE_STATE.get("mirror"))
+                    download_url = _asset_url(asset.get("browser_download_url"))
                     _asset_size = int(asset.get("size", 0) or 0)
                     break
 
@@ -263,8 +264,7 @@ def check_for_updates(timeout=6):
                     for _a2 in _assets2:
                         _n2 = str(_a2.get("name", "")).lower()
                         if _n2.endswith(".zip"):
-                            download_url = _gh_proxy_url(_a2.get("browser_download_url"),
-                                                         mirror=UPDATE_STATE.get("mirror"))
+                            download_url = _asset_url(_a2.get("browser_download_url"))
                             _asset_size = int(_a2.get("size", 0) or 0)
                             break
                         if _n2 == "manifest.json":
@@ -276,7 +276,7 @@ def check_for_updates(timeout=6):
 
         # v2.5.8：下载URL也走最快节点
         if download_url:
-            download_url = _gh_proxy_url(download_url, mirror=UPDATE_STATE.get("mirror"))
+            download_url = _asset_url(download_url)
 
         # v2.9.13：增量更新已移除，不再读取 Release 的 manifest.json 资产。
         # 注意：包内 assets/manifest.json 是「资源完整性清单」，仍由 verify_assets 使用，
@@ -287,8 +287,7 @@ def check_for_updates(timeout=6):
         UPDATE_STATE["gamedata_url"] = None
         for asset in assets:
             if asset.get("name", "").lower() == "game_data.db":
-                UPDATE_STATE["gamedata_url"] = _gh_proxy_url(
-                    asset.get("browser_download_url"), mirror=UPDATE_STATE.get("mirror"))
+                UPDATE_STATE["gamedata_url"] = _asset_url(asset.get("browser_download_url"))
                 break
 
         if not download_url:
@@ -384,15 +383,65 @@ def is_version_broken(version):
     return str(version) in load_broken_versions()
 
 
+def _api_fetch_json(api_url, timeout=6.0, headers=None):
+    """v2.20.0：直连优先的 GET JSON —— 不再无条件套 gh-proxy。
+
+    顺序：直连 api.github.com → 测速选中的镜像 → 其余镜像。
+    返回 (data, kind)，kind 为 "direct" 或 "mirror:<前缀>"；全失败抛最后一个异常。
+    """
+    _h = dict(headers or {"User-Agent": "ZombieSurvivor-Updater/1.0",
+                          "Accept": "application/vnd.github.v3+json"})
+    # 先做一次 TCP 直连探测（3 秒），不通就不浪费时间在直连上
+    try:
+        _direct_ok = _ping_mirror("https://api.github.com", timeout=3.0) <= 3.0
+    except Exception:
+        _direct_ok = False
+    _cands = []
+    if _direct_ok:
+        _cands.append(("direct", api_url))
+    _order = []
+    _sel = UPDATE_STATE.get("mirror")
+    if _sel:
+        _order.append(_sel)
+    for _m in GH_MIRRORS:
+        if _m not in _order:
+            _order.append(_m)
+    for _m in _order:
+        _cands.append(("mirror:" + _m, _m + api_url))
+    if not _cands:                     # 直连探测失败且没有镜像 → 仍然试直连
+        _cands.append(("direct", api_url))
+    _last = None
+    for _kind, _u in _cands:
+        try:
+            _req = urllib.request.Request(_u, headers=_h)
+            with urllib.request.urlopen(_req, timeout=timeout) as _resp:
+                _data = json.loads(_resp.read().decode("utf-8"))
+            UPDATE_STATE["via_direct"] = (_kind == "direct")
+            UPDATE_STATE["via"] = _kind
+            return _data, _kind
+        except Exception as _e:
+            _last = _e
+            continue
+    UPDATE_STATE["via_direct"] = False
+    raise _last if _last is not None else RuntimeError("api unreachable")
+
+
+def _asset_url(url):
+    """资产/下载地址：直连可用就直接给原始地址，否则套镜像"""
+    if not url:
+        return url
+    if UPDATE_STATE.get("via_direct"):
+        return url
+    return _gh_proxy_url(url, mirror=UPDATE_STATE.get("mirror"))
+
+
 def _release_api(path, timeout=8):
-    """调用 GitHub Releases API（经代理）"""
-    _url = _gh_proxy_url(f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}{path}",
-                         mirror=UPDATE_STATE.get("mirror"))
-    _req = urllib.request.Request(_url, headers={
-        "User-Agent": "ZombieSurvivor-Updater/1.0",
-        "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(_req, timeout=timeout) as _r:
-        return json.loads(_r.read().decode('utf-8'))
+    _url = f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}{path}"
+    _data, _kind = _api_fetch_json(
+        _url, timeout=timeout,
+        headers={"User-Agent": "ZombieSurvivor-Updater/1.0",
+                 "Accept": "application/vnd.github.v3+json"})
+    return _data
 
 
 def list_available_versions(limit=25):
@@ -467,8 +516,7 @@ def download_version_zip(version, progress_cb=None):
         _url = None
         for _a in _r.get("assets", []):
             if str(_a.get("name", "")).lower().endswith(".zip"):
-                _url = _gh_proxy_url(_a.get("browser_download_url"),
-                                     mirror=UPDATE_STATE.get("mirror"))
+                _url = _asset_url(_a.get("browser_download_url"))
                 break
         if not _url:
             return None
@@ -1769,13 +1817,11 @@ def fetch_release_notes(timeout=6):
     if _RELEASE_NOTES_CACHE is not None:
         return _RELEASE_NOTES_CACHE
     try:
-        api_url = _gh_proxy_url(f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/releases/latest")
-        req = urllib.request.Request(api_url, headers={
-            "User-Agent": "ZombieSurvivor-Updater/1.0",
-            "Accept": "application/vnd.github.v3+json",
-        })
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+        data, _kind = _api_fetch_json(
+            f"https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/releases/latest",
+            timeout=timeout,
+            headers={"User-Agent": "ZombieSurvivor-Updater/1.0",
+                     "Accept": "application/vnd.github.v3+json"})
         ver = (data.get("tag_name") or "").lstrip("v") or get_current_version()
         body = data.get("body", "") or ""
         _RELEASE_NOTES_CACHE = (ver, body)

@@ -1121,20 +1121,90 @@ class EffectsMixin:
             self.particles.spawn(x + _m.cos(ang) * r, y + _m.sin(ang) * r, (110, 105, 100), 1,
                                  (24, 44), (_m.cos(ang) * 4, _m.sin(ang) * 4 - 2), (2.0, 3.2))
 
+    def _update_gravity_orbs(self, dt):
+        """v2.20.0 引力小球：飞行 → 碰任何实体/掩体/到射程极限 → 炸开成黑洞
+
+        旧版黑洞是"落点直接生成静态黑洞"（玩家看不到任何弹体）。新版小球是
+        可见的飞行实体，命中即爆，射程极限也爆 —— 盲甩也能在远处开洞。
+        """
+        if self._net_is_client():
+            return
+        if not hasattr(self, "gravity_orbs"):
+            self.gravity_orbs = []
+        for orb in self.gravity_orbs[:]:
+            _px, _py = orb["x"], orb["y"]
+            _vx, _vy = float(orb["vx"]), float(orb["vy"])
+            orb["x"] += _vx * dt
+            orb["y"] += _vy * dt
+            orb["travel"] += math.hypot(_vx, _vy) * dt
+            orb["life"] = float(orb.get("life", 0.0)) + dt
+            try:
+                self.particles.spawn(orb["x"], orb["y"], PURPLE, 2,
+                                     (-1.5, 1.5), (-1.5, 1.5), (0.22, 0.5))
+            except Exception:
+                pass
+            _hit = False
+            # 1) 僵尸
+            for _e in getattr(self, "enemies", [])[:]:
+                if not getattr(_e, "alive", False):
+                    continue
+                if math.hypot(_e.x - orb["x"], _e.y - orb["y"]) <= float(getattr(_e, "size", 16) or 16) + 10:
+                    _hit = True
+                    break
+            # 2) 敌阵营玩家
+            if not _hit:
+                for _p in self.pvp_targets(orb.get("owner") or self.player):
+                    if math.hypot(_p.x - orb["x"], _p.y - orb["y"]) <= 22:
+                        _hit = True
+                        break
+            # 3) 机动支援士兵（dict 单位）
+            if not _hit:
+                for _s in (getattr(self, "support_units", None) or []):
+                    try:
+                        if math.hypot(_s.get("x", 0) - orb["x"], _s.get("y", 0) - orb["y"]) <= 18:
+                            _hit = True
+                            break
+                    except Exception:
+                        continue
+            # 4) 掩体/墙体（扫掠判定，避免高速穿墙）
+            if not _hit:
+                try:
+                    _w = getattr(self, "world", None)
+                    if _w is not None and not _w.has_line_of_sight(_px, _py, orb["x"], orb["y"]):
+                        _hit = True
+                except Exception:
+                    pass
+            if _hit or orb["travel"] >= float(orb.get("max_travel", 400)) or orb["life"] > 4.0:
+                try:
+                    self.gravity_orbs.remove(orb)
+                except ValueError:
+                    pass
+                self._spawn_black_hole(orb["x"], orb["y"],
+                                       orb.get("radius"), orb.get("damage"),
+                                       orb.get("is_max"), owner=orb.get("owner"))
+
     def _update_black_holes(self, dt):
-        """更新黑洞效果"""
+        """更新黑洞效果（v2.20.0：引力更"重"，玩家/支援兵同样被牵拉）"""
+        if self._net_is_client():
+            # 房客端黑洞由主机快照覆盖，本地不再推进（否则会二次牵引镜像僵尸）
+            return
         if not hasattr(self, 'black_holes'):
             self.black_holes = []
         for bh in self.black_holes[:]:
             bh["timer"] -= dt
-            # 吸引敌人
+            bh["age"] = float(bh.get("age", 0.0)) + dt
+            bh["spin"] = float(bh.get("spin", 0.0)) + dt * 2.2
+            _r = float(bh.get("radius", 150))
+            _out = max(0.0, 1.0 - bh["age"] / 0.35)   # 生成前一瞬的"吸入"缓动
+            _mul = (1.0 - _out * 0.6)
+            # 吸引敌人（越靠近越沉，边缘 240px/s → 核心 640px/s）
             for enemy in self.enemies:
                 dist = math.hypot(enemy.x - bh["x"], enemy.y - bh["y"])
-                if dist < bh["radius"] and dist > 20:
-                    dx = bh["x"] - enemy.x
-                    dy = bh["y"] - enemy.y
-                    enemy.x += (dx / dist) * 3
-                    enemy.y += (dy / dist) * 3
+                if 20 < dist < _r:
+                    _near = 1.0 - min(1.0, dist / max(1.0, _r))
+                    _spd = (240.0 + 400.0 * _near) * _mul
+                    enemy.x += (bh["x"] - enemy.x) / dist * _spd * dt
+                    enemy.y += (bh["y"] - enemy.y) / dist * _spd * dt
                 if dist < 30:
                     enemy.take_damage(bh.get("damage", 30) * dt)
                     if not enemy.alive:
@@ -1149,13 +1219,29 @@ class EffectsMixin:
                                        include_owner=False)
                 for _p in self.pvp_targets(_bh_owner):
                     _d = math.hypot(_p.x - bh["x"], _p.y - bh["y"])
-                    if 20 < _d < bh["radius"]:
-                        _p.x += (bh["x"] - _p.x) / _d * 3
-                        _p.y += (bh["y"] - _p.y) / _d * 3
+                    if 20 < _d < _r:
+                        _near = 1.0 - min(1.0, _d / max(1.0, _r))
+                        _spd = (220.0 + 360.0 * _near) * _mul
+                        _p.x += (bh["x"] - _p.x) / _d * _spd * dt
+                        _p.y += (bh["y"] - _p.y) / _d * _spd * dt
             except Exception:
                 pass
-            # 视觉效果
-            self.particles.spawn(bh["x"], bh["y"], PURPLE, 5, (2, 5), (-2, 2), (0.3, 0.6))
+            # 支援士兵（dict 单位）也被吸入
+            try:
+                for _s in (getattr(self, "support_units", None) or []):
+                    if not _s.get("alive", True):
+                        continue
+                    _d = math.hypot(_s.get("x", 0) - bh["x"], _s.get("y", 0) - bh["y"])
+                    if 20 < _d < _r:
+                        _near = 1.0 - min(1.0, _d / max(1.0, _r))
+                        _spd = (180.0 + 300.0 * _near) * _mul
+                        _s["x"] = _s.get("x", 0) + (bh["x"] - _s.get("x", 0)) / _d * _spd * dt
+                        _s["y"] = _s.get("y", 0) + (bh["y"] - _s.get("y", 0)) / _d * _spd * dt
+            except Exception:
+                pass
+            # 视觉效果（粒子数随半径缩放，避免大黑洞每帧刷屏）
+            _n = 5 if _r < 240 else 8
+            self.particles.spawn(bh["x"], bh["y"], PURPLE, _n, (2, 6), (-2, 2), (0.3, 0.7))
             if bh["timer"] <= 0:
                 self.particles.spawn_explosion(bh["x"], bh["y"], PURPLE, 30)
                 self.black_holes.remove(bh)
@@ -1210,6 +1296,8 @@ class EffectsMixin:
         if not hasattr(self, 'grenades_in_flight'):
             self.grenades_in_flight = []
         for g in self.grenades_in_flight[:]:
+            if g.get("_mirror"):
+                continue      # v2.20.0：房客端镜像手雷只渲染，不本地结算
             g["x"] += g["vx"] * dt
             g["y"] += g["vy"] * dt
             g["timer"] -= dt

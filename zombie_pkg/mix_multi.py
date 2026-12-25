@@ -783,13 +783,29 @@ class MultiplayerMixin:
             # v2.5.7 修复：原来 cd 被写成 12.0（覆盖了 60s 载具冷却）→ 与 P1 统一为 60s
             ok = self._p2_skill_vehicle_summon()
         elif skill_type == SkillType.ICE_NOVA:
-            ok = True
-            from buff import BuffType
-            for e in self.enemies:
-                if not getattr(e, 'alive', True): continue
-                if math.hypot(e.x - p2.x, e.y - p2.y) <= 240:
-                    e.buff_manager.add_buff(BuffType.FROST, duration=3.0)
-                    e.take_damage(40 * p2.damage_multiplier, damage_type="aoe")
+            # v2.20.0：P2 冰霜新星改走与 P1 完全相同的实现。
+            # 旧版这里只遍历 self.enemies → 对敌阵营玩家既无伤害也无冻结，
+            # 这就是"P2 冰霜新星打不到敌方玩家"的根因。
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_ice_nova())
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.BLACK_HOLE:
+            # v2.20.0：P2 黑洞短按 = 沿朝向射引力小球（与 P1 同规则）
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_black_hole_launch())
+            except Exception:
+                ok = False
+        elif skill_type == SkillType.CHAIN_LIGHTNING:
+            # v2.20.0：P2 连锁闪电（含对敌阵营玩家的伤害/眩晕）
+            _ang = math.radians(float(getattr(p2, "facing_angle", 0.0) or 0.0))
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._skill_chain_lightning(_ang))
+            except Exception:
+                ok = False
         elif skill_type == SkillType.BULWARK:
             _ang = math.radians(float(getattr(p2, "facing_angle", 0.0) or 0.0))
             try:
@@ -898,6 +914,14 @@ class MultiplayerMixin:
             ty = p2.y + math.sin(angle) * actual_dist
             self._throw_skill_grenade_p2(tx, ty, p2)
             ok = True
+        elif skill_type == SkillType.BLACK_HOLE:
+            # v2.20.0：P2 长按瞄准 → 引力小球朝瞄准方向（含距离比例）射出
+            actual_dist = self._get_skill_max_distance(SkillType.BLACK_HOLE) * max(0.1, distance_ratio)
+            try:
+                with self.acting_as(p2):
+                    ok = bool(self._launch_gravity_orb(angle, actual_dist))
+            except Exception:
+                ok = False
         elif skill_type == SkillType.BULWARK:
             try:
                 with self.acting_as(p2):

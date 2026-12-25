@@ -388,9 +388,10 @@ class GameWorld:
                 continue
             self._add_bush(cx, cy, r)
 
-    def _add_bush(self, cx, cy, r):
+    def _add_bush(self, cx, cy, r, seed=None):
+        # v2.20.0：seed 可由主机下发 —— 联机房客必须长出和主机**一模一样**的草
         bush = {"x": float(cx), "y": float(cy), "r": float(r),
-                "seed": random.random() * 6.28}
+                "seed": float(seed) if seed is not None else random.random() * 6.28}
         self.bushes.append(bush)
         _cs = self._bush_cell
         for gx in range(int((cx - r) // _cs), int((cx + r) // _cs) + 1):
