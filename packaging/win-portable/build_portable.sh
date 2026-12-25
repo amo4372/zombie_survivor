@@ -75,6 +75,16 @@ file "$PKG/ZombieSurvivor.exe"
 cp "$ROOT/packaging/win-portable/README-运行说明.txt" "$PKG/"
 
 mkdir -p "$OUT"
+rm -f "$OUT/ZombieSurvivor-windows-x64.zip"   # zip -r 会往旧包里追加，必须先删
 ( cd "$WORK" && zip -q -r -9 "$OUT/ZombieSurvivor-windows-x64.zip" ZombieSurvivor-windows-x64 )
+# 出包即自检：包内不允许残留内部资料
+LEFT="$(python3 "$ROOT/packaging/win-portable/clean_payload.py" list \
+        "$OUT/ZombieSurvivor-windows-x64.zip" | grep -v '^#' | wc -l)"
+if [ "$LEFT" != "0" ]; then
+  echo "!! 绿色版里还残留 $LEFT 项内部文件" >&2
+  python3 "$ROOT/packaging/win-portable/clean_payload.py" list \
+      "$OUT/ZombieSurvivor-windows-x64.zip" | head -20 >&2
+  exit 1
+fi
 echo "完成：$OUT/ZombieSurvivor-windows-x64.zip"
 echo "PAYLOAD=$PKG"

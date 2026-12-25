@@ -59,7 +59,9 @@ KEEP_EXACT = ("tools/map_editor_standalone.py",)
 
 def is_internal(rel):
     """判断发行包内相对路径是否属于内部文件。"""
-    rel = rel.replace("\\", "/").lstrip("./")
+    rel = rel.replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
     if not rel:
         return False
     parts = rel.split("/")
@@ -70,6 +72,8 @@ def is_internal(rel):
         return False
 
     if parts[0] in INTERNAL_TOP_DIRS:
+        return True
+    if rel.startswith(("rl/reports/", "rl/logs/")):   # RL 训练报告/日志
         return True
 
     # 设计文档 / 更新日志 / README 全是内部资料
