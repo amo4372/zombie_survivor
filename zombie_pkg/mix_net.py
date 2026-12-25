@@ -1179,29 +1179,35 @@ class NetMixin:
         except Exception:
             pass
         # ---- 猎隼巡航弹（含雷达接触）----
+        # v2.19.4：多人可能同时各飞一发 → 用 grs 列表下发；
+        # 同时保留 gr（P1 那发）给旧客户端/老测试兜底。
         try:
-            gr = getattr(self, "guided_rocket", None)
-            if isinstance(gr, dict):
+            def _pack_missile(gr):
                 _own = gr.get("owner")
                 _pid = None
                 for _k, _v in (self.net_player_map or {}).items():
                     if _v is _own:
                         _pid = int(_k)
                         break
-                _w["gr"] = {"x": round(float(gr.get("x", 0.0)), 1),
-                            "y": round(float(gr.get("y", 0.0)), 1),
-                            "angle": round(float(gr.get("angle", 0.0)), 3),
-                            "hp": round(float(gr.get("hp", 0.0)), 1),
-                            "max_hp": round(float(gr.get("max_hp", 1.0) or 1.0), 1),
-                            "timer": round(float(gr.get("timer", 0.0)), 2),
-                            "timer_max": round(float(gr.get("timer_max", 12.0) or 12.0), 2),
-                            "own": _pid,
-                            "contacts": [{"x": round(float(c.get("x", 0.0)), 1),
-                                          "y": round(float(c.get("y", 0.0)), 1),
-                                          "dist": round(float(c.get("dist", 0.0)), 1),
-                                          "player": bool(c.get("player", False)),
-                                          "label": str(c.get("label", ""))}
-                                         for c in (gr.get("contacts") or [])[:8]]}
+                return {"x": round(float(gr.get("x", 0.0)), 1),
+                        "y": round(float(gr.get("y", 0.0)), 1),
+                        "angle": round(float(gr.get("angle", 0.0)), 3),
+                        "hp": round(float(gr.get("hp", 0.0)), 1),
+                        "max_hp": round(float(gr.get("max_hp", 1.0) or 1.0), 1),
+                        "timer": round(float(gr.get("timer", 0.0)), 2),
+                        "timer_max": round(float(gr.get("timer_max", 12.0) or 12.0), 2),
+                        "own": _pid,
+                        "contacts": [{"x": round(float(c.get("x", 0.0)), 1),
+                                      "y": round(float(c.get("y", 0.0)), 1),
+                                      "dist": round(float(c.get("dist", 0.0)), 1),
+                                      "player": bool(c.get("player", False)),
+                                      "label": str(c.get("label", ""))}
+                                     for c in (gr.get("contacts") or [])[:8]]}
+            _grs = [_pack_missile(_g) for _g in self.missiles_all()]
+            if _grs:
+                _w["grs"] = _grs
+                _p1 = self.missile_of(getattr(self, "player", None))
+                _w["gr"] = _pack_missile(_p1) if _p1 is not None else _grs[0]
         except Exception:
             pass
         # ---- 敌方弹幕（僵尸/敌人投射物，房客要能躲）----
@@ -1707,23 +1713,46 @@ class NetMixin:
         except Exception:
             pass
         # ---- 猎隼巡航弹（含"自己那发"的导弹视角 HUD）----
+        # v2.19.4：grs 列表还原成「按 owner 分槽」，房客只看得到自己的 HUD，
+        # 但屏幕上能同时看到所有在飞的弹。
         try:
-            _gr = w.get("gr")
-            if isinstance(_gr, dict):
-                _mine = (int(_gr.get("own", -1)) == int(getattr(self, "net_you", -1)))
-                _gr = dict(_gr)
+            def _owner_of(_own_pid):
+                try:
+                    _pid = int(_own_pid)
+                except Exception:
+                    return None
+                if _pid == int(getattr(self, "net_you", -1)):
+                    return getattr(self, "player", None)
+                return (self.net_player_map or {}).get(_pid)
+            _raw = [dict(_g) for _g in (w.get("grs") or []) if isinstance(_g, dict)]
+            if not _raw and isinstance(w.get("gr"), dict):
+                _raw = [dict(w.get("gr"))]
+            _map = self._missile_map()
+            _map.clear()
+            for _gr in _raw:
                 _gr.setdefault("alive", True)
                 _gr.setdefault("armed", 0.0)
                 _gr.setdefault("trail_t", 0.0)
-                self.guided_rocket = _gr
-                if _mine:
-                    self.missile_view = {"owner": getattr(self, "player", None), "id": id(self.player)}
-                elif not (isinstance(getattr(self, "missile_view", None), dict)
-                          and getattr(self.missile_view.get("owner"), "net_shared_view", False)):
-                    self.missile_view = None
-            else:
-                self.guided_rocket = None
-                self.missile_view = None
+                _own = _owner_of(_gr.get("own"))
+                _gr["owner"] = _own
+                _gr["team"] = int(getattr(_own, "team_id", 0) or 0)
+                _key = id(_own) if _own is not None else ("netpid", _gr.get("own"))
+                _map[_key] = _gr
+            self._sync_missile_alias()
+            # "自己那发"严格按 pid 认（net_player_map 里 0 号也可能指向本机对象，
+            # 用对象比对会误判成"这是我的弹"）
+            _mine = None
+            for _gr in _raw:
+                try:
+                    if int(_gr.get("own", -1)) == int(getattr(self, "net_you", -1)):
+                        _mine = _gr
+                        break
+                except Exception:
+                    continue
+            self.missile_view = ({"owner": getattr(self, "player", None), "id": id(self.player)}
+                                 if _mine is not None else None)
+            self.guided_rocket = _mine if _mine is not None else (
+                next(iter(_map.values()), None))
         except Exception:
             pass
         # ---- 敌方弹幕（只画不算）----

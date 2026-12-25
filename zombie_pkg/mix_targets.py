@@ -56,7 +56,9 @@ class TargetMixin:
                           status_kind=None, status_duration=None,
                           freeze=0.0, stun=0.0, damage_numbers=True,
                           cover_scale=None, cover_from=None,
-                          include_owner=False, owner_damage=None):
+                          include_owner=False, owner_damage=None,
+                          player_scale=1.0, skip_players=False,
+                          include_support=True, support_scale=1.0):
         """圆形/扇形范围内统一结算。返回命中目标数。"""
         try:
             radius = float(radius)
@@ -79,8 +81,9 @@ class TargetMixin:
         targets = []
         if include_enemies and not players_only:
             targets.extend(list(getattr(self, "enemies", []) or []))
-        _pv = self.pvp_targets(owner)
-        targets.extend(_pv)
+        if not skip_players:
+            _pv = self.pvp_targets(owner)
+            targets.extend(_pv)
         # v2.9.46：爆炸类技能必须**同时**伤害施法者自己。
         # 旧版 pvp_targets(owner) 天然排除 owner → P1 站在自己导弹落点上毫发无损，
         # 而 P2 却被同一发导弹炸死（用户报的"炸不死自己/炸得死自己"就是这个）。
@@ -131,6 +134,11 @@ class TargetMixin:
                                              bypass_dodge=True, source="self", attacker=owner,
                                              resist_scale=1.0)
                     else:
+                        # v2.19.4：个别技能对玩家另有折扣（游隼蜂群连爆会把玩家清空）
+                        try:
+                            dmg *= float(player_scale)
+                        except Exception:
+                            pass
                         # v2.9.23：技能 AOE 对玩家走独立倍率 + 独立抗性系数
                         try:
                             dmg = self._pvp_dmg_to_player(dmg, None, kind="skill")
@@ -184,4 +192,94 @@ class TargetMixin:
                 hits += 1
             except Exception:
                 continue
+        # v2.19.4：机动支援士兵是 dict 单位（self.support_units），旧版完全不在
+        # targets 里 —— 所以手雷/空袭/巡航弹/蜂群对他们一点效果都没有。
+        if include_support and not players_only:
+            try:
+                hits += int(self._support_area_hit(
+                    x, y, radius, base, owner=owner, angle=angle, half_arc=half_arc,
+                    scale_by_dist=scale_by_dist, status_kind=status_kind,
+                    status_duration=status_duration, freeze=freeze, stun=stun,
+                    damage_numbers=damage_numbers, scale=float(support_scale or 1.0),
+                    include_owner=include_owner))
+            except Exception:
+                pass
         return hits
+
+    def _support_area_hit(self, x, y, radius, base, owner=None, angle=None,
+                          half_arc=None, scale_by_dist=False, status_kind=None,
+                          status_duration=None, freeze=0.0, stun=0.0,
+                          damage_numbers=True, scale=1.0, include_owner=False):
+        """v2.19.4 爆炸/范围技能对「机动支援士兵」结算。
+
+        口径：敌对阵营一律吃满伤害与状态；自己阵营只在 include_owner
+        （自伤类手段，比如自己的地雷）时才吃，且按 0.85 折算 —— 与
+        玩家自己的自伤通道保持一致。
+        """
+        _us = getattr(self, "support_units", None)
+        if not isinstance(_us, list) or not _us:
+            return 0
+        hits = 0
+        _oteam = int(getattr(owner, "team_id", 0) or 0)
+        _now = float(getattr(self, "play_time", 0.0) or 0.0)
+        for u in list(_us):
+            try:
+                if not isinstance(u, dict) or not u.get("alive", True):
+                    continue
+                if u.get("role") == "carrier":
+                    continue
+                _d = math.hypot(float(u.get("x", 0.0)) - float(x), float(u.get("y", 0.0)) - float(y))
+                if _d > float(radius) + float(u.get("size", 16) or 16):
+                    continue
+                if not self._in_arc(x, y, float(u.get("x", 0.0)), float(u.get("y", 0.0)),
+                                    angle, half_arc):
+                    continue
+                _same = int(u.get("team", 0) or 0) == _oteam
+                if _same and not include_owner:
+                    continue
+                _dmg = float(base) * float(scale)
+                if scale_by_dist:
+                    _dmg *= (1.0 - min(0.9, _d / max(1.0, float(radius))))
+                if _same:
+                    _dmg *= 0.85
+                u["hp"] = float(u.get("hp", 0.0)) - _dmg
+                u["hurt_fx"] = 1.0
+                u["last_hit_t"] = _now
+                if status_kind:
+                    self._support_apply_status(u, status_kind, status_duration)
+                if freeze > 0:
+                    u["freeze_t"] = max(float(u.get("freeze_t", 0.0) or 0.0), float(freeze))
+                if stun > 0:
+                    u["stun_t"] = max(float(u.get("stun_t", 0.0) or 0.0), float(stun))
+                if damage_numbers and _dmg > 0:
+                    try:
+                        from ui_pkg.fx import DamageNumber
+                        self.damage_numbers.append(
+                            DamageNumber(u.get("x", x), u.get("y", y), int(_dmg),
+                                         damage_type="explosion"))
+                    except Exception:
+                        pass
+                if u["hp"] <= 0:
+                    u["alive"] = False
+                    try:
+                        self.particles.spawn_explosion(u.get("x", x), u.get("y", y),
+                                                      (170, 90, 70), 14)
+                    except Exception:
+                        pass
+                hits += 1
+            except Exception:
+                continue
+        return hits
+
+    def _support_apply_status(self, u, kind, duration):
+        """给支援士兵挂结构化状态（燃烧 / 减速 / 眩晕 / 冻结）。"""
+        _dur = max(0.1, float(duration or 1.0))
+        if kind in ("burn", "fire"):
+            u["burn_t"] = max(float(u.get("burn_t", 0.0) or 0.0), _dur)
+            u["burn_dps"] = max(float(u.get("burn_dps", 0.0) or 0.0), 12.0)
+        elif kind == "slow":
+            u["slow_t"] = max(float(u.get("slow_t", 0.0) or 0.0), _dur)
+        elif kind in ("stun", "emp"):
+            u["stun_t"] = max(float(u.get("stun_t", 0.0) or 0.0), _dur)
+        elif kind in ("freeze", "frozen"):
+            u["freeze_t"] = max(float(u.get("freeze_t", 0.0) or 0.0), _dur)

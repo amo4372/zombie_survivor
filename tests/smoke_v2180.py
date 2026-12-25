@@ -69,7 +69,12 @@ check(bool(_ok) and isinstance(g.guided_rocket, dict), "巡航弹可以发射")
 check(g.missile_view.get("owner") is p, "导弹视角记下了发射者")
 check(g.guided_rocket.get("owner") is p, "弹体归属发射者（HUD 用它做隔离）")
 _src = open("renderer_pkg/draw_play.py", encoding="utf-8").read()
-check("_mv_owner_hud is _hud_owner" in _src, "导弹 HUD 只在发射者自己的视口绘制")
+# v2.19.4：HUD 改成「按视口主人取自己那发弹」，比旧的全局单槽 owner 比对更严格
+check("missile_of(_hud_owner)" in _src, "导弹 HUD 只在发射者自己的视口绘制")
+try:
+    g._missile_map().clear()
+except Exception:
+    pass
 g.guided_rocket = None
 g.missile_view = None
 

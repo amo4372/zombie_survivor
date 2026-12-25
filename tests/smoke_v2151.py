@@ -91,9 +91,11 @@ g = new_game()
 g.enemies = []
 g.player.x, g.player.y = 1000.0, 1000.0
 g.camera.x, g.camera.y = 1000.0, 1000.0
-g.guided_rocket = {"x": 2000.0, "y": 1000.0, "angle": 0.0, "hp": 99, "alive": True,
-                   "life": 99.0, "speed": 10.0, "owner": g.player, "trail_t": 0.0}
-g.missile_view = {"owner": g.player, "id": id(g.player)}
+g._missile_map()[id(g.player)] = {"x": 2000.0, "y": 1000.0, "angle": 0.0, "hp": 99,
+                                  "alive": True, "life": 99.0, "speed": 10.0,
+                                  "owner": g.player, "trail_t": 0.0,
+                                  "timer": 99.0, "armed": 99.0}
+g._sync_missile_alias()
 try:
     g.joystick.get_direction = lambda: (1.0, 0.0)
 except Exception:

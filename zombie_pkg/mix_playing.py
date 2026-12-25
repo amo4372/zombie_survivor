@@ -1748,15 +1748,16 @@ class PlayingMixin:
             except Exception:
                 pass
         # v2.15.1：导弹视角期间玩家本体不再移动，摇杆只用于操舵
+        # v2.19.4：按 owner 判断"我在导弹视角"，不再读全局单槽
+        _p1_missile = self.missile_of(self.player)
+        # 看门狗：槽表里已经没有活弹却还留着视角 → 立刻清干净
         _mv0 = getattr(self, "missile_view", None)
-        # v2.15.3 看门狗：只要出现"有导弹视角却没有导弹"的不一致状态，
-        # 立即清理。否则 auto_shoot 被永久置 False（触控/键控都开不了火），
-        # P2 的移动也会被永久清零（摇杆像卡死）。
-        if isinstance(_mv0, dict) and not isinstance(getattr(self, "guided_rocket", None), dict):
+        if isinstance(_mv0, dict) and not self.missiles_all():
             self.missile_view = None
+            self.guided_rocket = None
             self._mv0 = None
             _mv0 = None
-        if isinstance(_mv0, dict) and _mv0.get("owner") is self.player:
+        if _p1_missile is not None:
             move_x, move_y = 0.0, 0.0
         # v2.1.3：同屏双人 P1 升级选卡时暂停 P1 移动/受击（怪物脱锁由目标选择处处理）
         _p1_paused = bool(getattr(self.player, 'upgrade_paused', False))
@@ -1812,8 +1813,7 @@ class PlayingMixin:
                     # 会在 update 内给玩家带来几像素的缓慢位移，测试里表现为
                     # "按移动键时玩家仍会挪动"）
                     try:
-                        _mvv = getattr(self, "missile_view", None)
-                        if isinstance(_mvv, dict) and _mvv.get("owner") is self.player:
+                        if self.missile_of(self.player) is not None:
                             self.player.x, self.player.y = _fx0, _fy0
                     except Exception:
                         pass
@@ -2047,7 +2047,7 @@ class PlayingMixin:
 
         # v2.15.0：导弹视角下射击键改为「主动引爆」，不再触发射手武器
         _mv_fire = False
-        if getattr(self, "missile_view", None):
+        if self.missile_of(self.player) is not None:
             _mv_fire = bool(auto_shoot)   # v2.15.4：这次按下代表"引爆"
             auto_shoot = False
 
@@ -3876,17 +3876,24 @@ class PlayingMixin:
                 self.enemy_projectiles.remove(proj)
                 continue
             # v2.15.1：敌方投射物先判定命中巡航弹，命中即扣弹体耐久
+            # v2.19.4：遍历所有在飞的弹（双人各一发时两发都能被打爆）
             try:
-                _gr0 = getattr(self, "guided_rocket", None)
-                if isinstance(_gr0, dict) and _gr0.get("alive", True):
+                _rocket_hit = False
+                for _gr0 in self.missiles_all():
                     _r = pygame.Rect(int(_gr0["x"]) - 16, int(_gr0["y"]) - 16, 32, 32)
                     if proj.swept_hit_rect(_r):
                         _gr0["hp"] = float(_gr0.get("hp", 1.0)) - float(getattr(proj, "damage", 10) or 10)
                         proj.alive = False
-                        self.enemy_projectiles.remove(proj)
+                        try:
+                            self.enemy_projectiles.remove(proj)
+                        except ValueError:
+                            pass
                         if _gr0["hp"] <= 0:
-                            self._rocket_detonate("shot_down")
-                        continue
+                            self._rocket_detonate("shot_down", _gr0)
+                        _rocket_hit = True
+                        break
+                if _rocket_hit:
+                    continue
             except Exception:
                 pass
             hit_any = False
@@ -4076,10 +4083,10 @@ class PlayingMixin:
         # v2.5.6：先同步视口尺寸（窗口缩放后玩家仍居中）
         self._sync_camera_viewports()
         _wbo = getattr(getattr(self, 'world', None), 'bounds', None)
-        _gr_cam = getattr(self, "guided_rocket", None)
-        _mv = getattr(self, "missile_view", None)
-        _mv_owner = _mv.get("owner") if isinstance(_mv, dict) else None
-        if _gr_cam and _mv_owner is self.player:
+        # v2.19.4：镜头按「本摄像机主人自己那发弹」跟随
+        _gr_cam = self.missile_of(self.player)
+        _mv_owner = self.player if _gr_cam else None
+        if _gr_cam:
             # P1 巡航弹：主摄像机跟随导弹，而不是继续盯玩家
             self.camera.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
         else:
@@ -4091,8 +4098,9 @@ class PlayingMixin:
         #   · 期间松开的摇杆/射击手指事件被丢掉，控制权回来时摇杆 touch_id
         #     指向一根已经不存在的手指 → 摇杆卡死（用户报的"猎隼后摇杆卡死"）。
         # 现在输入永远处理，只把"位移"在 _update_player2 内部清零。
-        if _gr_cam and _mv_owner is not None and _mv_owner is getattr(self, "player2", None) and self.camera2:
-            self.camera2.follow(_gr_cam["x"], _gr_cam["y"], dt, bounds=_wbo)
+        _gr2_cam = self.missile_of(getattr(self, "player2", None))
+        if _gr2_cam and self.camera2:
+            self.camera2.follow(_gr2_cam["x"], _gr2_cam["y"], dt, bounds=_wbo)
             if not getattr(self.player2, 'upgrade_paused', False):
                 self._update_player2(dt)
         elif self.player2 and self.camera2:

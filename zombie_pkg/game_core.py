@@ -1138,6 +1138,11 @@ class GameCore:
                 setattr(self, _attr, [])
             except Exception:
                 pass
+        # v2.19.4：巡航弹按发射者分槽，换局时连槽表一起清
+        try:
+            self._missile_map().clear()
+        except Exception:
+            pass
         for _attr in ("guided_rocket", "missile_view", "airstrike_pending",
                       "strike_warning"):
             try:

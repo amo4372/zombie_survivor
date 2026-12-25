@@ -489,8 +489,9 @@ class MultiplayerMixin:
                         mx, my = 0.0, 0.0
                 except Exception:
                     pass
-                _mv2 = getattr(self, "missile_view", None)
-                if isinstance(_mv2, dict) and _mv2.get("owner") is p2:
+                # v2.19.4：只有 P2 自己那发在飞时清零位移（旧版全局单槽
+                # 会被 P1 的弹误判，P2 被钉在原地）
+                if self.missile_of(p2) is not None:
                     mx, my = 0.0, 0.0
                 p2.update(dt, mx, my, angle, self.world, sprinting=sprint)
         else:

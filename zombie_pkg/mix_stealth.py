@@ -151,6 +151,28 @@ class StealthMixin:
         """v2.19.2 这名玩家此刻是否「被听见」（只引导寻声，不授予视野）。"""
         return bool(self._player_noisy(p, enemy))
 
+    def _player_visible_to(self, p, viewer):
+        """v2.19.4 某个视口能不能「看见」某名玩家 —— 渲染层的唯一口径。
+
+        用户口径（第 4 次强调）：隐身就是**像在烟里一样**，敌方视口里连
+        玩家本体都不该存在。所以这里返回 False 的时候，渲染层要把
+        本体、名字、血条、倒地标记**整块跳过**，不是调低透明度。
+        """
+        if p is None:
+            return False
+        if viewer is None or p is viewer:
+            return True
+        try:
+            _same = int(getattr(p, "team_id", 0) or 0) == int(getattr(viewer, "team_id", 0) or 0)
+        except Exception:
+            _same = True
+        if _same:
+            return True
+        try:
+            return not self._player_hidden(p)
+        except Exception:
+            return True
+
     # ==================== v2.19.2 寻声（听得见、看不见） ====================
     def _enemy_investigate(self, enemy, pt, dt, speed_scale=0.55):
         """让敌人朝「声音来源」慢慢摸过去：不锁定、不攻击、不获得视野。

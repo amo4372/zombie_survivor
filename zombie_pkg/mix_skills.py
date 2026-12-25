@@ -1750,12 +1750,75 @@ class SkillsMixin:
             pass
         return _best
 
+    # v2.19.4：游隼蜂群对**玩家**的整体伤害下调（对僵尸/士兵保持原样）。
+    # 8 架一起扑上来、爆炸圈互相重叠时，旧版等于把玩家瞬间清空；现在
+    # 单架对玩家只有 42%，同一目标 0.9 秒内被连爆还会继续衰减（0.45^n）。
+    DRONE_PLAYER_SCALE = 0.35
+    DRONE_STACK_WINDOW = 0.9
+    # 一轮蜂群（含连爆衰减）对同一名玩家的总伤害上限 = 40% 最大生命。
+    # 8 架一起扑上来时旧版等于必杀，现在最多打掉四成血，留出反打窗口。
+    DRONE_VOLLEY_WINDOW = 2.6
+    DRONE_VOLLEY_CAP = 0.40
+
     def _drone_explode(self, dr):
         _x, _y = float(dr["x"]), float(dr["y"])
+        _own = dr.get("owner")
+        # 先对「非玩家目标」（僵尸 / 公约士兵 / 支援单位）结算
         self.apply_area_damage(
             _x, _y, float(dr["radius"]), float(dr["damage"]),
-            dtype="explosion", owner=dr.get("owner"), include_owner=False,
-            scale_by_dist=True, status_kind="burn", status_duration=2.0)
+            dtype="explosion", owner=_own, include_owner=False,
+            scale_by_dist=True, status_kind="burn", status_duration=2.0,
+            skip_players=True)
+        # 再单独结算敌对玩家（带连爆衰减）
+        try:
+            _now = float(getattr(self, "play_time", 0.0) or 0.0)
+            _log = getattr(self, "_drone_hit_log", None)
+            if not isinstance(_log, dict):
+                _log = {}
+                self._drone_hit_log = _log
+            _oteam = int(getattr(_own, "team_id", 0) or 0)
+            for _p in self._alive_players():
+                try:
+                    if _p is _own or getattr(_p, "permanently_dead", False):
+                        continue
+                    if int(getattr(_p, "team_id", 0) or 0) == _oteam:
+                        continue
+                    _d = math.hypot(float(_p.x) - _x, float(_p.y) - _y)
+                    if _d > float(dr["radius"]) + float(getattr(_p, "size", 16) or 16):
+                        continue
+                    _prev = _log.get(id(_p))
+                    _mul = float(self.DRONE_PLAYER_SCALE)
+                    _total = 0.0
+                    _cnt = 0
+                    if isinstance(_prev, (list, tuple)) and len(_prev) >= 3:
+                        _last, _cnt, _total = float(_prev[0]), int(_prev[1]), float(_prev[2])
+                        if _now - _last > self.DRONE_VOLLEY_WINDOW:
+                            _cnt, _total = 0, 0.0
+                        if _now - _last <= self.DRONE_STACK_WINDOW:
+                            _mul *= 0.45 ** min(3, _cnt)
+                    _hurt = float(dr["damage"]) * (1.0 - min(0.9, _d / max(1.0, float(dr["radius"])))) * _mul
+                    # 一轮蜂群的总伤害封顶（对同一名玩家）
+                    _cap = float(self.DRONE_VOLLEY_CAP) * max(1.0, float(getattr(_p, "max_hp", 100) or 100))
+                    _hurt = min(_hurt, max(0.0, _cap - _total))
+                    if _hurt <= 0:
+                        _log[id(_p)] = [_now, _cnt + 1, _total]
+                        continue
+                    _log[id(_p)] = [_now, _cnt + 1, _total + _hurt]
+                    try:
+                        _hurt = self._pvp_dmg_to_player(_hurt, None, kind="skill")
+                    except Exception:
+                        _hurt *= 0.75
+                    _p.take_damage(_hurt, damage_type="explosion", from_front=False,
+                                   attack_x=_x, attack_y=_y, bypass_dodge=True,
+                                   source="player", attacker=_own, resist_scale=0.45)
+                    if self.damage_numbers:
+                        from ui_pkg.fx import DamageNumber
+                        self.damage_numbers.append(DamageNumber(_p.x, _p.y, int(_hurt),
+                                                                damage_type="explosion"))
+                except Exception:
+                    continue
+        except Exception:
+            pass
         try:
             self.particles.spawn_explosion(_x, _y, (255, 150, 60), 28)
         except Exception:
@@ -1859,6 +1922,54 @@ class SkillsMixin:
                 except Exception:
                     pass
 
+    # ==================== v2.19.4 猎隼巡航弹：每名玩家独立弹槽 ====================
+    # 旧版全局只有 guided_rocket / missile_view 两个单槽。P2 一发射就把 P1 的
+    # 弹和视角一起顶掉 —— P1 的相机跳回本体、导弹失控乱飞，屏幕上只剩 P2 那发。
+    # 现在按「发射者」分槽存弹（key = id(owner)），guided_rocket / missile_view
+    # 保留为兼容别名（永远指向 P1 那发，没有则指第一发）。
+    def _missile_map(self):
+        _m = getattr(self, "_guided_rockets", None)
+        if not isinstance(_m, dict):
+            _m = {}
+            self._guided_rockets = _m
+        return _m
+
+    def missiles_all(self):
+        """所有在飞的巡航弹（渲染/更新/网络同步都用它）。"""
+        return [g for g in list(self._missile_map().values())
+                if isinstance(g, dict) and g.get("alive", True)]
+
+    def missile_of(self, p):
+        """这名玩家自己的那发弹（没有则 None）。"""
+        if p is None:
+            return None
+        _g = self._missile_map().get(id(p))
+        return _g if isinstance(_g, dict) else None
+
+    def missile_view_of(self, p):
+        """这名玩家此刻是否处于「导弹视角」（= 他有一发在飞的弹）。"""
+        return self.missile_of(p) is not None
+
+    def _sync_missile_alias(self):
+        """刷新单发时代的兼容别名 guided_rocket / missile_view。"""
+        _pl = getattr(self, "player", None)
+        _mine = self.missile_of(_pl)
+        _any = None
+        for _g in self.missiles_all():
+            _any = _g
+            break
+        _gr = _mine if _mine is not None else _any
+        self.guided_rocket = _gr
+        # missile_view 只代表「本机 P1 自己那发」——别人的弹不再抢占视角/HUD
+        self.missile_view = ({"owner": _pl, "id": id(_pl)} if _mine is not None else None)
+        return _gr
+
+    def _drop_missile(self, gr):
+        _m = self._missile_map()
+        for _k in [k for k, v in _m.items() if v is gr]:
+            _m.pop(_k, None)
+        self._sync_missile_alias()
+
     def _skill_guided_rocket(self):
         """猎隼巡航弹：发射后进入导弹视角，手动操舵。"""
         pl = getattr(self, "player", None)
@@ -1884,7 +1995,8 @@ class SkillsMixin:
             "timer": 11.0 + lv, "timer_max": 11.0 + lv, "armed": 0.35, "trail_t": 0.0,
             "contacts": [], "alive": True,
         }
-        self.missile_view = {"owner": pl, "id": id(pl)}
+        self._missile_map()[id(pl)] = self.guided_rocket
+        self._sync_missile_alias()
         self._bark("林昭", "猎隼，接管。")
         if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None):
             self.floating_texts.append(FloatingText(
@@ -1897,18 +2009,26 @@ class SkillsMixin:
             pl.x, pl.y - 48, "猎隼巡航弹 · 已接管", color=(255, 210, 90), lifetime=1.8))
         return True
 
-    def _rocket_detonate(self, reason="manual"):
-        gr = getattr(self, "guided_rocket", None)
+    def _rocket_detonate(self, reason="manual", gr=None):
+        """引爆一发巡航弹（v2.19.4：按弹结算，不再动别人的弹/视角）。
+
+        gr 为 None 时退回旧接口语义：优先引爆 P1（self.player）那发，
+        没有则引爆任意一发 —— 兼容老测试与外部调用。
+        """
         if not isinstance(gr, dict):
-            # 状态不一致（有导弹视角却没弹）→ 兜底清掉，避免永久禁用射击/移动
+            gr = self.missile_of(getattr(self, "player", None))
+            if not isinstance(gr, dict):
+                _all = self.missiles_all()
+                gr = _all[0] if _all else None
+        if not isinstance(gr, dict):
+            # 状态不一致（有导弹视角却没弹）→ 兜底清干净，避免永久禁用射击/移动
+            self._guided_rockets = {}
             self.guided_rocket = None
             self.missile_view = None
             return
         _x, _y = float(gr.get("x", 0.0)), float(gr.get("y", 0.0))
-        # v2.15.3：伤害结算**必须**包在 try/finally 里。
-        # 旧版只要 apply_area_damage 抛一次异常，guided_rocket / missile_view
-        # 就永远留在场上：射击键持续被判为"导弹视角"而无法开火，
-        # P2 的移动被清零 → 摇杆像死了一样。
+        # v2.15.3：伤害结算**必须**包在 try/finally 里，否则一次异常就把
+        # 弹槽永久留在场上（射击键永远被判为"导弹视角"，移动被清零）。
         try:
             self.apply_area_damage(
                 _x, _y, float(gr.get("radius", 180.0)), float(gr.get("damage", 500.0)),
@@ -1917,11 +2037,11 @@ class SkillsMixin:
         except Exception:
             pass
         finally:
-            self.guided_rocket = None
-            self.missile_view = None
-            self._prev_space = True   # 防止同一帧的射击键把下一发立刻引爆
-            # 导弹视角期间松手的手指事件不可靠，退出视角时把该玩家触控状态归零，
-            # 避免摇杆/射击按钮残留按下态（"摇杆卡死"的另一半根因）。
+            gr["alive"] = False
+            self._drop_missile(gr)
+            if gr.get("owner") is getattr(self, "player", None):
+                self._prev_space = True   # 防止同一帧的射击键把下一发立刻引爆
+            # 导弹视角期间松手的手指事件不可靠，退出视角时把该玩家触控状态归零
             try:
                 _own = gr.get("owner")
                 _tag = "P2" if (_own is not None and _own is getattr(self, "player2", None)) else "P1"
@@ -2011,20 +2131,63 @@ class SkillsMixin:
         _out.sort(key=lambda c: c["dist"])
         gr["contacts"] = _out[:12]
 
+    def _guided_fire_pressed(self, gr):
+        """这发弹的主人这一刻是否按下了「主动引爆」（按 owner 分流输入）。"""
+        _owner = gr.get("owner")
+        _fire = False
+        try:
+            if _owner is not None and _owner is getattr(self, "player2", None):
+                _b2 = (getattr(self, "p2_controls", None) or {}).get("shoot")
+                if _b2 is not None and getattr(_b2, "just_pressed", False):
+                    _fire = True
+            elif _owner is not None and _owner is getattr(self, "player", None):
+                _btn = (getattr(self, "touch_buttons", {}) or {}).get("shoot")
+                if _btn is not None and getattr(_btn, "just_pressed", False):
+                    _fire = True
+                if not _fire:
+                    try:
+                        if bool(pygame.key.get_pressed()[pygame.K_SPACE]) and not bool(getattr(self, "_prev_space", False)):
+                            _fire = True
+                    except Exception:
+                        pass
+        except Exception:
+            _fire = False
+        if not _fire:
+            # v2.15.4：房客按射击键 → 主机这边替他引爆
+            try:
+                _pid = getattr(_owner, "net_pid", None)
+                if _pid is not None and getattr(self, "net_server", None) is not None:
+                    _inp = self.net_server.get_input(int(_pid)) or {}
+                    _fire = bool(_inp.get("shoot"))
+            except Exception:
+                _fire = False
+        if _owner is not None and _owner is getattr(self, "player", None):
+            try:
+                self._prev_space = bool(pygame.key.get_pressed()[pygame.K_SPACE])
+            except Exception:
+                pass
+        return bool(_fire)
+
     def _update_guided_rocket(self, dt):
         if self._net_is_client():
             return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
 
-        gr = getattr(self, "guided_rocket", None)
+        # v2.19.4：逐发推进 —— 同屏双人/联机多人可以同时各控一发，
+        # 谁的弹谁操舵、谁按键谁引爆，互不覆盖。
+        for gr in list(self.missiles_all()):
+            self._update_one_rocket(gr, dt)
+        self._sync_missile_alias()
+
+    def _update_one_rocket(self, gr, dt):
         if not isinstance(gr, dict):
             return
         if not gr.get("alive", True) or not getattr(gr.get("owner"), "alive", False):
-            self._rocket_detonate("lost")
+            self._rocket_detonate("lost", gr)
             return
         gr["armed"] = max(0.0, float(gr.get("armed", 0.0)) - float(dt))
         gr["timer"] = float(gr.get("timer", 12.0)) - float(dt)
         if gr["timer"] <= 0:
-            self._rocket_detonate("timeout")
+            self._rocket_detonate("timeout", gr)
             return
         _mx, _my = self._guided_input(gr)
         if math.hypot(_mx, _my) > 0.18:
@@ -2043,12 +2206,10 @@ class SkillsMixin:
             except Exception:
                 pass
         self._guided_radar(gr)
-        # 被敌方枪械/子弹击落（僵尸投射物 + 敌方玩家子弹）
-        # v2.15.4：判定半径 18→34（配合极低耐久，敌方更容易打爆来袭导弹）
+        # 被敌方枪械/子弹击落（僵尸投射物 + 敌方玩家子弹），判定半径 34
         _hit_r = 34.0
-        _bullet_lists = [getattr(self, "enemy_projectiles", None),
-                         getattr(self, "projectiles", None)]
-        for _bl in _bullet_lists:
+        for _bl in [getattr(self, "enemy_projectiles", None),
+                    getattr(self, "projectiles", None)]:
             if not isinstance(_bl, list):
                 continue
             for _pr in list(_bl):
@@ -2076,46 +2237,13 @@ class SkillsMixin:
                     except Exception:
                         pass
                     if gr["hp"] <= 0:
-                        self._rocket_detonate("shot_down")
+                        self._rocket_detonate("shot_down", gr)
                         return
                 except Exception:
                     continue
         # 射击键主动引爆（只在武装后）
-        if gr.get("armed", 0.0) <= 0.0:
-            _fire = False
-            try:
-                _btn = (getattr(self, "touch_buttons", {}) or {}).get("shoot")
-                if _btn is not None and getattr(_btn, "just_pressed", False):
-                    _fire = True
-                _owner = gr.get("owner")
-                if (not _fire and _owner is not None
-                        and _owner is getattr(self, "player2", None)
-                        and getattr(self, "p2_controls", None)):
-                    _b2 = self.p2_controls.get("shoot")
-                    if _b2 is not None and getattr(_b2, "just_pressed", False):
-                        _fire = True
-            except Exception:
-                pass
-            if not _fire:
-                # v2.15.4：房客按射击键 → 主机这边替他引爆
-                try:
-                    _pid = getattr(gr.get("owner"), "net_pid", None)
-                    if _pid is not None and getattr(self, "net_server", None) is not None:
-                        _inp = self.net_server.get_input(int(_pid)) or {}
-                        _fire = bool(_inp.get("shoot"))
-                except Exception:
-                    _fire = False
-            if not _fire and getattr(gr.get("owner"), "net_pid", None) is None:
-                try:
-                    _fire = bool(pygame.key.get_pressed()[pygame.K_SPACE]) and not bool(getattr(self, "_prev_space", False))
-                except Exception:
-                    _fire = False
-            try:
-                self._prev_space = bool(pygame.key.get_pressed()[pygame.K_SPACE])
-            except Exception:
-                pass
-            if _fire:
-                self._rocket_detonate("manual")
+        if gr.get("armed", 0.0) <= 0.0 and self._guided_fire_pressed(gr):
+            self._rocket_detonate("manual", gr)
 
     # ==================== v2.15.1 机动支援 ====================
     def _skill_military_support(self):
@@ -2474,6 +2602,48 @@ class SkillsMixin:
         return (float(owner.x) + math.cos(_bear) * _r,
                 float(owner.y) + math.sin(_bear) * _r, _bear)
 
+    SUPPORT_BURN_DPS = 14.0
+
+    def _support_status_tick(self, u, dt):
+        """v2.19.4：支援士兵的状态计时（燃烧 / 减速 / 眩晕 / 冻结）。
+
+        这些键由 `apply_area_damage`（爆炸类技能）与地雷/火焰区域写入。
+        旧版支援士兵是完全免疫的 dict，所以"炸弹炸不动士兵、冰冻冻不住"
+        被用户当成硬 bug 报上来。
+        """
+        _alive = True
+        for _k in ("burn_t", "slow_t", "stun_t", "freeze_t"):
+            if float(u.get(_k, 0.0) or 0.0) > 0.0:
+                u[_k] = max(0.0, float(u.get(_k, 0.0)) - float(dt))
+        # 燃烧 DOT
+        if float(u.get("burn_t", 0.0) or 0.0) > 0.0:
+            _dps = float(u.get("burn_dps", self.SUPPORT_BURN_DPS) or self.SUPPORT_BURN_DPS)
+            u["hp"] = float(u.get("hp", 0.0)) - _dps * float(dt)
+            u["hurt_fx"] = 0.4
+            if float(u["hp"]) <= 0:
+                u["alive"] = False
+                _alive = False
+                try:
+                    self.particles.spawn_explosion(u.get("x", 0.0), u.get("y", 0.0),
+                                                  (170, 90, 70), 12)
+                except Exception:
+                    pass
+        # 速度/开火门控：眩晕、冻结 = 定住；减速 = 六成速度
+        _frozen = float(u.get("freeze_t", 0.0) or 0.0) > 0.0
+        _stunned = float(u.get("stun_t", 0.0) or 0.0) > 0.0
+        _slowed = float(u.get("slow_t", 0.0) or 0.0) > 0.0
+        if _frozen or _stunned:
+            u["_spd_mul"] = 0.0
+            u["_can_fire"] = False
+        elif _slowed:
+            u["_spd_mul"] = 0.6
+            u["_can_fire"] = True
+        else:
+            u["_spd_mul"] = 1.0
+            u["_can_fire"] = True
+        # 冻结的视觉：复用 hurt_fx 之外的淡蓝罩子（渲染层读 freeze_t）
+        return _alive
+
     def _update_support_units(self, dt):
         try:
             self._update_support_bullets(dt)
@@ -2521,6 +2691,11 @@ class SkillsMixin:
                 u["life"] = float(u.get("life", 40.0)) - float(dt)
                 if u["life"] <= 0:
                     u["alive"] = False
+                    continue
+                # v2.19.4：支援士兵也要吃状态（燃烧 DOT / 减速 / 眩晕 / 冻结），
+                # 旧版他们是 dict，所有 BUFF 与爆炸都被无声吞掉。
+                self._support_status_tick(u, dt)
+                if not u.get("alive", True):
                     continue
                 # ---- 运兵车：驶入 → 放下步兵 → 驶离，不参战 ----
                 if u.get("role") == "carrier":
@@ -2575,7 +2750,8 @@ class SkillsMixin:
                     if _owner is not None and math.hypot(u["x"] - _owner.x, u["y"] - _owner.y) > 620:
                         _move = -0.6
                     if _move and not _hold_line:
-                        _sp = float(u.get("speed", 120)) * float(dt) * _move
+                        _sp = (float(u.get("speed", 120)) * float(dt) * _move
+                               * float(u.get("_spd_mul", 1.0) or 0.0))
                         u["x"] += math.cos(_want) * _sp
                         u["y"] += math.sin(_want) * _sp
                         _moved = True
@@ -2583,12 +2759,14 @@ class SkillsMixin:
                     # 现在改成短点射队列：3~4 发按 0.07~0.12s 间隔连续出膛。
                     _bk = str(u.get("kind", "rifle"))
                     if _dist <= float(u.get("range", 700)) and u["fire_timer"] <= 0 \
+                            and u.get("_can_fire", True) \
                             and int(u.get("burst_left", 0) or 0) <= 0:
                         u["fire_timer"] = float(u.get("fire_interval", 0.5))
                         u["burst_left"] = 1 if _bk == "tank" else (4 if _bk == "elite" else 3)
                         u["burst_gap"] = 0.0
                         u["burst_target"] = tgt
-                    if int(u.get("burst_left", 0) or 0) > 0 and u.get("alive", True):
+                    if (int(u.get("burst_left", 0) or 0) > 0 and u.get("alive", True)
+                            and u.get("_can_fire", True)):
                         _bt = u.get("burst_target") or tgt
                         if _bt is None or not getattr(_bt, "alive", True):
                             u["burst_left"] = 0
@@ -2623,7 +2801,8 @@ class SkillsMixin:
                     if _dd > 14.0 and (not _chasing or _info["sur"]):
                         _want2 = math.atan2(_ddy, _ddx)
                         u["angle"] = _want2
-                        _sp = min(float(u.get("speed", 120)) * float(dt), _dd)
+                        _sp = min(float(u.get("speed", 120)) * float(dt)
+                                  * float(u.get("_spd_mul", 1.0) or 0.0), _dd)
                         u["x"] += math.cos(_want2) * _sp
                         u["y"] += math.sin(_want2) * _sp
                         _moved = True

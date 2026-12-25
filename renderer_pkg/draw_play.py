@@ -1236,6 +1236,17 @@ class PlayMixin:
                         continue
                 except Exception:
                     pass
+                # v2.19.4：真隐身 —— 敌方视口里草丛/折光/烟雾中的玩家
+                # **完全不渲染**（本体、名字、血条、倒地标记一起不画）。
+                # 旧版只有 _draw_cloaked_player / _draw_bush_occupants 做了阵营
+                # 判断，主绘制路径照样 player.draw() 画本体，所以对手永远看得见
+                # 一个"完整的人"（用户连续四轮反馈"还是能看到"的真根因）。
+                try:
+                    if p is not getattr(self, '_view_owner', None):
+                        if not self.game._player_visible_to(p, getattr(self, '_view_owner', None)):
+                            continue
+                except Exception:
+                    pass
                 # v2.2.0 载具：优先绘制载具（玩家在载具内）
                 _veh = getattr(p, 'vehicle', None)
                 if _veh is not None and getattr(_veh, 'alive', False):
@@ -3422,95 +3433,27 @@ class PlayMixin:
                     pygame.draw.circle(self.screen, (255, 200, 80), (_hx, _hy - int(38 * scale)), max(1, int(2 * scale)))
             except Exception:
                 continue
-        # ---- 猎隼巡航弹 ----
-        _gr = getattr(self.game, "guided_rocket", None)
-        if isinstance(_gr, dict):
+        # ---- 猎隼巡航弹（v2.19.4：多名玩家可同时各控一发，逐发绘制）----
+        try:
+            _hawk_list = self.game.missiles_all()
+        except Exception:
+            _hawk_list = []
+        for _hawk in _hawk_list:
             try:
-                _gx = int((float(_gr["x"]) - cam_x) * scale)
-                _gy = int((float(_gr["y"]) - cam_y) * scale)
-                _aa = float(_gr.get("angle", 0.0))
-                _ca, _sa = math.cos(_aa), math.sin(_aa)
-                _sz = max(11.0, 17.0 * scale)
-                # 地面阴影
-                pygame.draw.ellipse(self.screen, (16, 18, 18),
-                                    (_gx - int(_sz * 1.5), _gy + int(_sz * 0.65),
-                                     int(_sz * 3.0), int(_sz * 0.9)))
-                # 尾焰（抖动）
-                _fl = 0.72 + 0.28 * math.sin(pygame.time.get_ticks() * 0.045)
-                _tail_x = _gx - _ca * _sz * 1.30
-                _tail_y = _gy - _sa * _sz * 1.30
-                _flame = [
-                    (_tail_x - _sa * _sz * 0.46, _tail_y + _ca * _sz * 0.46),
-                    (_tail_x - _ca * _sz * 1.55 * _fl, _tail_y - _sa * _sz * 1.55 * _fl),
-                    (_tail_x + _sa * _sz * 0.46, _tail_y - _ca * _sz * 0.46),
-                ]
-                pygame.draw.polygon(self.screen, (255, 120, 40), [(int(a), int(b)) for a, b in _flame])
-                pygame.draw.polygon(self.screen, (255, 230, 140), [
-                    (int(_tail_x - _sa * _sz * 0.20), int(_tail_y + _ca * _sz * 0.20)),
-                    (int(_tail_x - _ca * _sz * 0.85 * _fl), int(_tail_y - _sa * _sz * 0.85 * _fl)),
-                    (int(_tail_x + _sa * _sz * 0.20), int(_tail_y - _ca * _sz * 0.20)),
-                ])
-                # 尾翼
-                for _sign in (-1, 1):
-                    _fx = _gx - _ca * _sz * 0.82 - _sa * _sign * _sz * 0.18
-                    _fy = _gy - _sa * _sz * 0.82 + _ca * _sign * _sz * 0.18
-                    pygame.draw.polygon(self.screen, (150, 158, 150), [
-                        (int(_fx), int(_fy)),
-                        (int(_fx - _ca * _sz * 0.55 - _sa * _sign * _sz * 0.62),
-                         int(_fy - _sa * _sz * 0.55 + _ca * _sign * _sz * 0.62)),
-                        (int(_fx - _ca * _sz * 0.72), int(_fy - _sa * _sz * 0.72)),
-                    ])
-                # 弹体：暗色外轮廓 + 亮色内芯
-                _bx0, _by0 = _gx - _ca * _sz * 0.95, _gy - _sa * _sz * 0.95
-                _bx1, _by1 = _gx + _ca * _sz * 1.18, _gy + _sa * _sz * 1.18
-                pygame.draw.line(self.screen, (58, 62, 58), (int(_bx0), int(_by0)),
-                                 (int(_bx1), int(_by1)), max(6, int(9 * scale)))
-                pygame.draw.line(self.screen, (210, 216, 204), (int(_bx0), int(_by0)),
-                                 (int(_bx1 - _ca * _sz * 0.24), int(_by1 - _sa * _sz * 0.24)),
-                                 max(3, int(5 * scale)))
-                # 导引头玻璃
-                _nx, _ny = _gx + _ca * _sz * 1.22, _gy + _sa * _sz * 1.22
-                pygame.draw.circle(self.screen, (110, 230, 255), (int(_nx), int(_ny)), max(3, int(5 * scale)))
-                pygame.draw.circle(self.screen, (235, 255, 255), (int(_nx), int(_ny)), max(1, int(2 * scale)))
-                # 弹体识别灯
-                _lx, _ly = _gx + _ca * _sz * 0.10, _gy + _sa * _sz * 0.10
-                pygame.draw.circle(self.screen, (255, 90, 70), (int(_lx), int(_ly)), max(2, int(3 * scale)))
-                # 导弹视角雷达：屏幕边缘箭头 + 距离
-                if getattr(self.game, "missile_view", None):
-                    _cx, _cy = _sw / 2.0, _sh / 2.0
-                    for _c in list(_gr.get("contacts", []) or [])[:8]:
-                        _wx = (_c["x"] - cam_x) * scale
-                        _wy = (_c["y"] - cam_y) * scale
-                        _on = (-30 <= _wx <= _sw + 30 and -30 <= _wy <= _sh + 30)
-                        if _on:
-                            _col = (255, 90, 90) if _c.get("player") else (255, 190, 90)
-                            pygame.draw.circle(self.screen, _col, (int(_wx), int(_wy)), max(3, int(6 * scale)), max(1, int(2 * scale)))
-                            _txt = f"{int(_c['dist'])}m" + (f" {_c.get('label','')}" if _c.get("player") else "")
-                            _srf = _cjk_font(max(11, int(13 * scale))).render(_txt, True, _col)
-                            self.screen.blit(_srf, (int(_wx) + 8, int(_wy) - 16))
-                        else:
-                            _dxv, _dyv = _wx - _cx, _wy - _cy
-                            _ln = math.hypot(_dxv, _dyv) or 1.0
-                            _ux, _uy = _dxv / _ln, _dyv / _ln
-                            _txv = ((_sw / 2 - 34) / abs(_ux)) if abs(_ux) > 1e-6 else 1e9
-                            _tyv = ((_sh / 2 - 34) / abs(_uy)) if abs(_uy) > 1e-6 else 1e9
-                            _tt = min(_txv, _tyv)
-                            _ex, _ey = int(_cx + _ux * _tt), int(_cy + _uy * _tt)
-                            _col = (255, 70, 70) if _c.get("player") else (255, 190, 90)
-                            pygame.draw.polygon(self.screen, _col, [
-                                (_ex + int(_ux * 13), _ey + int(_uy * 13)),
-                                (_ex - int(_uy * 8), _ey + int(_ux * 8)),
-                                (_ex + int(_uy * 8), _ey - int(_ux * 8)),
-                            ])
+                self._draw_hawk_missile(_hawk, cam_x, cam_y, scale)
             except Exception:
                 pass
         # ---- 导弹视角 HUD ----
         # v2.18.0：同屏双人时，只有**发射者自己的视口**才显示接管 HUD，
         # 另一个玩家的屏幕不再跟着出现「猎隼巡航弹 HP…」（导弹本体仍然看得见）
-        _mv_hud = getattr(self.game, "missile_view", None)
+        # v2.19.4：HUD 只认「本视口主人自己那发弹」—— 旧版读全局单槽
+        # missile_view，P2 一发就把 P1 的 HUD 顶掉（两个屏幕还会共用同一发弹的血量）。
         _hud_owner = getattr(self, '_view_owner', None) or getattr(self.game, "player", None)
-        _mv_owner_hud = _mv_hud.get("owner") if isinstance(_mv_hud, dict) else None
-        if isinstance(_gr, dict) and isinstance(_mv_hud, dict) and _mv_owner_hud is _hud_owner:
+        try:
+            _gr = self.game.missile_of(_hud_owner)
+        except Exception:
+            _gr = None
+        if isinstance(_gr, dict):
             try:
                 _font = _cjk_font(max(14, int(18 * scale)))
                 _hp = max(0, int(_gr.get("hp", 0)))
@@ -3893,6 +3836,11 @@ class PlayMixin:
                 _same = int(getattr(p, "team_id", 0) or 0) == _vteam
             except Exception:
                 _same = True
+            # v2.19.4：统一走感知层口径 —— 草丛里对敌阵营一律连"人影"都不补画
+            try:
+                _same = bool(g._player_visible_to(p, viewer))
+            except Exception:
+                pass
             # v2.19.1：草丛对敌对阵营**完全隐身**（草层就是他们的遮挡）
             if not _same:
                 continue
@@ -4075,10 +4023,15 @@ class PlayMixin:
         """
         try:
             _viewer = getattr(self, "_view_owner", None) or getattr(self.game, "player", None)
-            _same = (_viewer is None
+            _same = (_viewer is None or p is _viewer
                      or int(getattr(p, "team_id", 0) or 0) == int(getattr(_viewer, "team_id", 0) or 0))
         except Exception:
             _same = True
+        # v2.19.4：统一走感知层口径（草丛/折光/烟雾对敌阵营一律完全隐身）
+        try:
+            _same = bool(self.game._player_visible_to(p, _viewer))
+        except Exception:
+            pass
         # v2.19.1：对敌对阵营**完全隐身** —— 一笔都不画（连折光环都不给）
         if not _same:
             return
@@ -4171,6 +4124,97 @@ class PlayMixin:
         except Exception:
             pass
 
+
+    def _draw_hawk_missile(self, gr, cam_x, cam_y, scale):
+        """v2.19.4：画一发猎隼巡航弹（机身/尾焰/导引头/雷达接触）。
+
+        旧版是内联在 `_draw_playing_core` 里的单发代码，只认全局
+        `guided_rocket`；同屏双人各自发射时后一发会把前一发顶掉，
+        先发射者的弹从屏幕上消失（他也就"失去控制"了）。
+        现在逐发绘制，雷达箭头只在**这发弹主人的视口**里出现。
+        """
+        if not isinstance(gr, dict):
+            return
+        try:
+            gx = int((float(gr["x"]) - cam_x) * scale)
+            gy = int((float(gr["y"]) - cam_y) * scale)
+        except Exception:
+            return
+        sw, sh = self.screen.get_size()
+        aa = float(gr.get("angle", 0.0))
+        ca, sa = math.cos(aa), math.sin(aa)
+        sz = max(11.0, 17.0 * scale)
+        # 地面阴影
+        pygame.draw.ellipse(self.screen, (16, 18, 18),
+                            (gx - int(sz * 1.5), gy + int(sz * 0.65),
+                             int(sz * 3.0), int(sz * 0.9)))
+        # 尾焰（抖动）
+        fl = 0.72 + 0.28 * math.sin(pygame.time.get_ticks() * 0.045)
+        tx, ty = gx - ca * sz * 1.30, gy - sa * sz * 1.30
+        pygame.draw.polygon(self.screen, (255, 120, 40), [
+            (int(tx - sa * sz * 0.46), int(ty + ca * sz * 0.46)),
+            (int(tx - ca * sz * 1.55 * fl), int(ty - sa * sz * 1.55 * fl)),
+            (int(tx + sa * sz * 0.46), int(ty - ca * sz * 0.46)),
+        ])
+        pygame.draw.polygon(self.screen, (255, 230, 140), [
+            (int(tx - sa * sz * 0.20), int(ty + ca * sz * 0.20)),
+            (int(tx - ca * sz * 0.85 * fl), int(ty - sa * sz * 0.85 * fl)),
+            (int(tx + sa * sz * 0.20), int(ty - ca * sz * 0.20)),
+        ])
+        # 尾翼
+        for sign in (-1, 1):
+            fx = gx - ca * sz * 0.82 - sa * sign * sz * 0.18
+            fy = gy - sa * sz * 0.82 + ca * sign * sz * 0.18
+            pygame.draw.polygon(self.screen, (150, 158, 150), [
+                (int(fx), int(fy)),
+                (int(fx - ca * sz * 0.55 - sa * sign * sz * 0.62),
+                 int(fy - sa * sz * 0.55 + ca * sign * sz * 0.62)),
+                (int(fx - ca * sz * 0.72), int(fy - sa * sz * 0.72)),
+            ])
+        # 弹体：暗色外轮廓 + 亮色内芯
+        bx0, by0 = gx - ca * sz * 0.95, gy - sa * sz * 0.95
+        bx1, by1 = gx + ca * sz * 1.18, gy + sa * sz * 1.18
+        pygame.draw.line(self.screen, (58, 62, 58), (int(bx0), int(by0)),
+                         (int(bx1), int(by1)), max(6, int(9 * scale)))
+        pygame.draw.line(self.screen, (210, 216, 204), (int(bx0), int(by0)),
+                         (int(bx1 - ca * sz * 0.24), int(by1 - sa * sz * 0.24)),
+                         max(3, int(5 * scale)))
+        # 导引头玻璃 + 识别灯
+        nx, ny = gx + ca * sz * 1.22, gy + sa * sz * 1.22
+        pygame.draw.circle(self.screen, (110, 230, 255), (int(nx), int(ny)), max(3, int(5 * scale)))
+        pygame.draw.circle(self.screen, (235, 255, 255), (int(nx), int(ny)), max(1, int(2 * scale)))
+        lx, ly = gx + ca * sz * 0.10, gy + sa * sz * 0.10
+        pygame.draw.circle(self.screen, (255, 90, 70), (int(lx), int(ly)), max(2, int(3 * scale)))
+        # 雷达接触：只在本视口主人的弹上显示（别人的弹不给情报）
+        _viewer = getattr(self, "_view_owner", None)
+        if _viewer is None or gr.get("owner") is not _viewer:
+            return
+        cx, cy = sw / 2.0, sh / 2.0
+        for c in list(gr.get("contacts", []) or [])[:8]:
+            wx = (c["x"] - cam_x) * scale
+            wy = (c["y"] - cam_y) * scale
+            on = (-30 <= wx <= sw + 30 and -30 <= wy <= sh + 30)
+            if on:
+                col = (255, 90, 90) if c.get("player") else (255, 190, 90)
+                pygame.draw.circle(self.screen, col, (int(wx), int(wy)),
+                                   max(3, int(6 * scale)), max(1, int(2 * scale)))
+                txt = f"{int(c['dist'])}m" + (f" {c.get('label','')}" if c.get("player") else "")
+                srf = _cjk_font(max(11, int(13 * scale))).render(txt, True, col)
+                self.screen.blit(srf, (int(wx) + 8, int(wy) - 16))
+            else:
+                dxv, dyv = wx - cx, wy - cy
+                ln = math.hypot(dxv, dyv) or 1.0
+                ux, uy = dxv / ln, dyv / ln
+                txv = ((sw / 2 - 34) / abs(ux)) if abs(ux) > 1e-6 else 1e9
+                tyv = ((sh / 2 - 34) / abs(uy)) if abs(uy) > 1e-6 else 1e9
+                tt = min(txv, tyv)
+                ex, ey = int(cx + ux * tt), int(cy + uy * tt)
+                col = (255, 70, 70) if c.get("player") else (255, 190, 90)
+                pygame.draw.polygon(self.screen, col, [
+                    (ex + int(ux * 13), ey + int(uy * 13)),
+                    (ex - int(uy * 8), ey + int(ux * 8)),
+                    (ex + int(uy * 8), ey - int(ux * 8)),
+                ])
 
 def compute_zoom_cam(camera, player, zoom, shake_x=0.0, shake_y=0.0):
     """v2.9.20：返回拉远后视口左上角的世界坐标，使**玩家恰好位于视口中心**。

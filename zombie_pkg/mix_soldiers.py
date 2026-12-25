@@ -16,6 +16,10 @@ import math
 import random
 
 from config import EnemyType, FIRE_ORANGE, RED, YELLOW, WHITE
+try:
+    from buff import BuffType
+except Exception:      # pragma: no cover
+    BuffType = None
 from weapons import Projectile
 
 
@@ -62,6 +66,11 @@ SOLDIER_PROFILES = {
 # 用户口径——公约士兵太频繁，默认彻底移出刷新池，只在「巡逻队 / 狙击手伏击 /
 # 军官呼叫增援 / 剧情召唤」这类事件里出现（A-150 体系不走这条路径，不受影响）。
 SOLDIERS_IN_NORMAL_POOL = False
+
+# v2.19.4：士兵整体手感下调（用户：士兵伤害和移速都太高，一组人两秒清空血条）。
+# 伤害 ×0.68、移速 ×0.78，配合下面的控制类 BUFF 才算"人"而不是"移动炮台"。
+SOLDIER_DAMAGE_SCALE = 0.68
+SOLDIER_SPEED_SCALE = 0.78
 
 
 class SoldierMixin:
@@ -204,8 +213,32 @@ class SoldierMixin:
         # ---- 走位：保持在理想交战距离，并沿切向横移（躲弹）----
         _ideal = float(_prof["ideal"])
         _band = float(_prof["band"])
+        # v2.19.4：士兵要吃控制类 BUFF。旧版只读 _buff_speed_mult，
+        # 冻住/眩晕照样边走边开火（用户："BUFF 对士兵完全没用"）。
+        _frozen = float(getattr(enemy, "frozen_timer", 0.0) or 0.0) > 0.0
+        _stunned = False
+        _slow = 1.0
+        try:
+            _bm = getattr(enemy, "buff_manager", None)
+            if _bm is not None:
+                _frozen = _frozen or bool(_bm.is_frozen())
+                _stunned = bool(_bm.is_stunned())
+                try:
+                    if _bm.has_buff(BuffType.SLOW):
+                        _slow = min(_slow, 0.55)
+                except Exception:
+                    pass
+                try:
+                    _slow = min(_slow, max(0.35, float(_bm.get_speed_mult() or 1.0)))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        _can_act = not (_frozen or _stunned)
         _spd = float(getattr(enemy, "speed", 2.0)) * 60.0 * float(_prof["speed_mult"])
-        _spd *= float(getattr(enemy, "_buff_speed_mult", 1.0) or 1.0)
+        _spd *= float(getattr(enemy, "_buff_speed_mult", 1.0) or 1.0) * SOLDIER_SPEED_SCALE * _slow
+        if not _can_act:
+            _spd = 0.0
         enemy.strafe_timer = float(getattr(enemy, "strafe_timer", 0.0)) - float(dt)
         if enemy.strafe_timer <= 0:
             enemy.strafe_timer = random.uniform(1.1, 2.4)
@@ -270,6 +303,12 @@ class SoldierMixin:
             return True
 
         # ---- 开火 ----
+        # v2.19.4：冻结/眩晕期间不能扣扳机（连发队列也停，恢复后继续）
+        if not _can_act:
+            enemy._burst_left = 0
+            enemy._burst_gap = 0.0
+            enemy._muzzle_flash = 0.0
+            return True
         enemy.fire_timer = float(getattr(enemy, "fire_timer", 0.6)) - float(dt)
         enemy._muzzle_flash = max(0.0, float(getattr(enemy, "_muzzle_flash", 0.0)) - float(dt))
         enemy.aim_timer = float(getattr(enemy, "aim_timer", 0.0)) - float(dt)
@@ -352,6 +391,7 @@ class SoldierMixin:
         _dm = {0: 0.55, 1: 0.75, 2: 0.95, 3: 1.12}.get(
             diff_level(getattr(self, "config", None)), 0.75)
         _dmg = max(3, int(float(getattr(enemy, "damage", 8)) * damage_mult * _dm
+                          * SOLDIER_DAMAGE_SCALE
                           * float(getattr(enemy, "aura_damage_mult", 1.0))))
         for _i in range(max(1, int(count))):
             if self._bullet_budget_left() <= 0:
