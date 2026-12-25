@@ -11,10 +11,10 @@
 IDI_APP ICON "zombie_survivor.ico"
 
 #ifndef APP_VER
-#define APP_VER "0.0.0"
+#define APP_VER "__APP_VER__"
 #endif
 #ifndef APP_VER_COMMA
-#define APP_VER_COMMA 0,0,0,0
+#define APP_VER_COMMA __APP_VER_COMMA__
 #endif
 
 1 VERSIONINFO

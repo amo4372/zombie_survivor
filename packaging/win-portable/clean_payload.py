@@ -18,7 +18,8 @@ import sys
 import zipfile
 
 # 仓库根下一律不进包：内部工具与测试
-INTERNAL_TOP_DIRS = {"tests", "tools", "packaging", ".github", ".git"}
+INTERNAL_TOP_DIRS = {"tests", "tools", "packaging", ".github", ".git",
+                     ".tools", "dist_encrypted"}
 
 # 根目录下的开发 / 发布脚本（对局运行期完全用不到）
 INTERNAL_ROOT_FILES = {
@@ -33,6 +34,8 @@ INTERNAL_ROOT_FILES = {
     "generate_music_manifest.py",
     "generate_music_race.py",
     "generate_music_v2_backup.py",
+    # 运行期状态文件（我本地跑过留下的存档 / 日志 / 数据库，不该发给玩家）
+    "game_data.db", "skill_tree_unlock.json", "broken_versions.json",
     # 早期根目录冒烟脚本（新版已统一放 tests/）
     "smoke_v2012.py", "smoke_v225.py", "smoke_v256.py", "smoke_v257.py",
     "smoke_v258.py", "smoke_v270.py", "smoke_v271.py", "smoke_v271_boss.py",
@@ -101,6 +104,13 @@ def prune(root, dry_run=False):
             removed.append(rel)
             if not dry_run:
                 os.remove(full)
+    if not dry_run:
+        # 清掉被删空的目录，包里不留 packaging/ 这种空壳提示
+        for dirpath, _dirnames, _files in os.walk(root, topdown=False):
+            if dirpath == root:
+                continue
+            if not os.listdir(dirpath):
+                os.rmdir(dirpath)
     return sorted(removed)
 
 

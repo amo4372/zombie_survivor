@@ -45,6 +45,8 @@ mkdir -p "$PKG"
   --exclude=.git --exclude=releases --exclude=fluidsynth_portable \
   --exclude=__pycache__ --exclude='*.pyc' --exclude=data --exclude=tests \
   --exclude=replays --exclude=_update_cache --exclude='game_log*' \
+  --exclude=.tools --exclude=dist_encrypted --exclude=rl/reports \
+  --exclude=rl/logs --exclude=game_data.db --exclude=skill_tree_unlock.json \
   -cf - .) | tar -xf - -C "$PKG"
 
 echo "== 5/7 剔除内部资料（设计文档 / 更新日志 / 开发脚本）=="
@@ -60,8 +62,11 @@ mkdir -p "$PKG/python/Lib/site-packages"
 cp -r "$WORK/pygame_whl/pygame" "$PKG/python/Lib/site-packages/"
 
 echo "== 7/7 交叉编译启动器（内嵌图标 + 版本 $VER）并打包 =="
-$ZIG rc "/fo" "$WORK/launcher.res" "/d" "APP_VER=\"$VER\"" "/d" "APP_VER_COMMA=$VC" \
-  "$ROOT/packaging/win-portable/launcher.rc"
+# 版本号直接替换到 rc 里（zig rc 的 /d 参数解析对引号很挑，替换更稳）
+sed -e "s/__APP_VER__/$VER/" -e "s/__APP_VER_COMMA__/$VC/" \
+  "$ROOT/packaging/win-portable/launcher.rc" > "$WORK/launcher.rc"
+cp "$ROOT/packaging/win-portable/zombie_survivor.ico" "$WORK/"
+( cd "$WORK" && $ZIG rc -fo "$WORK/launcher.res" "$WORK/launcher.rc" )
 $ZIG cc -target x86_64-windows-gnu -O2 -s -Wl,/subsystem:windows \
   "$ROOT/packaging/win-portable/launcher.c" "$WORK/launcher.res" \
   -o "$PKG/ZombieSurvivor.exe"
