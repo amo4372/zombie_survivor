@@ -868,6 +868,18 @@ class PlayMixin:
         self._view_owner = player   # v2.9.17：循环变量覆盖前的真实视口主人
         if not self.game.world or not player:
             return
+        # v2.20.1 关键修复（同屏双人 P2 大量东西不渲染）：
+        # 分屏时本方法画在**视口 subsurface** 上，坐标已经是视口局部坐标；
+        # 旧代码里遗留的一堆 `+ viewport_x`（视口若为右半屏 = 半屏宽）会把
+        # 丧尸状态图标、Boss 危险物（含追踪弹）、冰冻区、边界红框等整体推出表面，
+        # 表现就是"P2 那边追踪弹/范围圈全都不见了"。
+        # 只要当前绘制目标本身是 subsurface，就必须把 viewport_x 归零，
+        # 让偏移交给 subsurface 自己承担。
+        try:
+            if hasattr(self.screen, "get_parent"):
+                viewport_x = 0
+        except Exception:
+            pass
 
         scale = self.game.scale
         _ui_scale = scale          # v2.9.18：HUD/触控控件永远用原始缩放
@@ -3171,6 +3183,8 @@ class PlayMixin:
     # 一次核爆叠 6 个区 → 每帧几 MB 的 SRCALPHA 分配），这是核爆卡顿的主因。
     # 现在按 (种类, 半径桶, 透明度桶) 缓存预制好的面，绘制时只做 blit。
     _ZONE_SURF_CACHE = {}
+    # v2.20.1：草丛缺氧黑幕缓存（分屏两视口各自尺寸都会命中）
+    _suffocation_cache = {}
     _ZONE_SURF_LIMIT = 96
 
     def _zone_surface(self, kind, radius_px, alpha, scale, builder):
@@ -4255,10 +4269,15 @@ class PlayMixin:
                 pass
 
     def _draw_bush_suffocation(self, owner, viewport_x=0, scale=1.0):
-        """草丛缺氧：视野从四边向内发黑 + 呼吸声提示。
+        """草丛缺氧：视野从四边向内发黑 + 氧气条。
 
-        只看**这个视口的主人**的缺氧值，所以同屏双人时 P1 蹲草蹲到发黑，
-        P2 的屏幕完全正常。
+        v2.20.1 修复（同屏双人显示错乱）：
+        分屏时 `_draw_playing_core` 是画在**视口 subsurface** 上的，坐标系已经是
+        该视口局部坐标；旧版又按 `viewport_x = 右半屏起点` 再平移一次，导致
+        - P1 视口：vw 用 camera 宽（半屏）但坐标从 0 起 —— 还能显示；
+        - P2 视口：整块黑幕与文字被推到 subsurface 之外 —— P2 完全看不到缺氧表现，
+          而左上角 P1 的氧气条又按 P1 自己的读数画，看起来就像"两个人的缺氧 UI 混在一起"。
+        现在统一用**当前绘制表面**的尺寸，视口偏移交给 subsurface 自己处理。
         """
         if owner is None:
             return
@@ -4268,41 +4287,52 @@ class PlayMixin:
             prog = 0.0
         if prog <= 0.005:
             return
+        # 当前表面 = 视口（分屏 subsurface）或整屏（单人）
+        surf = self.screen
         try:
-            _cam = self.game.camera2 if owner is getattr(self.game, "player2", None) else self.game.camera
-            vw = int(getattr(_cam, "width", self.screen.get_width()) or self.screen.get_width())
-            vh = int(getattr(_cam, "height", self.screen.get_height()) or self.screen.get_height())
+            vw, vh = surf.get_size()
         except Exception:
-            vw, vh = self.screen.get_width(), self.screen.get_height()
-        vx = int(viewport_x)
-        # 边缘黑幕：一层层向内收的同心椭圆
-        _vig = pygame.Surface((max(2, vw), max(2, vh)), pygame.SRCALPHA)
-        _layers = 16
-        for _i in range(_layers):
-            _f = _i / float(_layers - 1)
-            _a = int(10 + 26 * (1.0 - _f))
-            _rw = int(vw * (1.02 - 0.62 * _f))
-            _rh = int(vh * (1.02 - 0.62 * _f))
-            _rc = pygame.Rect((vw - _rw) // 2, (vh - _rh) // 2, max(2, _rw), max(2, _rh))
-            pygame.draw.ellipse(_vig, (0, 0, 0, _a), _rc, max(6, int(26 * (1.0 - _f) + 6)))
-        _vig.set_alpha(int(60 + 190 * prog))
-        self.screen.blit(_vig, (vx, 0))
-        # 呼吸/心跳提示
+            return
+        if vw <= 2 or vh <= 2:
+            return
+        # 黑幕按 (尺寸, 强度档) 缓存，避免每帧重建大 Surface
+        _cache = self._suffocation_cache
+        _key = (vw, vh, int(prog * 12))
+        _vig = _cache.get(_key)
+        if _vig is None:
+            _vig = pygame.Surface((vw, vh), pygame.SRCALPHA)
+            _layers = 16
+            for _i in range(_layers):
+                _f = _i / float(_layers - 1)
+                _a = int(10 + 26 * (1.0 - _f))
+                _rw = int(vw * (1.02 - 0.62 * _f))
+                _rh = int(vh * (1.02 - 0.62 * _f))
+                _rc = pygame.Rect((vw - _rw) // 2, (vh - _rh) // 2, max(2, _rw), max(2, _rh))
+                pygame.draw.ellipse(_vig, (0, 0, 0, _a), _rc, max(6, int(26 * (1.0 - _f) + 6)))
+            _vig.set_alpha(int(60 + 190 * _key[2] / 12.0))
+            if len(_cache) > 24:
+                _cache.clear()
+            _cache[_key] = _vig
+        surf.blit(_vig, (0, 0))
+        # 氧气条 + 提示（视口内居中）
         try:
             _font = getattr(self.game, "font_large", None) or self.game.font
             _txt = "缺氧" if prog < 0.82 else "视野在收缩"
             _srf = _font.render(_txt, True, (235, 120, 110))
             _bob = int(6 * math.sin(pygame.time.get_ticks() * 0.006))
-            self.screen.blit(_srf, (vx + vw // 2 - _srf.get_width() // 2,
-                                    int(vh * 0.16) + _bob))
-            _bar_w = int(vw * 0.42)
-            _bx = vx + vw // 2 - _bar_w // 2
-            _by = int(vh * 0.16) + _srf.get_height() + 8
-            pygame.draw.rect(self.screen, (40, 16, 16), (_bx, _by, _bar_w, 6))
-            pygame.draw.rect(self.screen, (215, 90, 80), (_bx, _by, int(_bar_w * prog), 6))
+            _ty = int(vh * 0.13) + _bob
+            surf.blit(_srf, (vw // 2 - _srf.get_width() // 2, _ty))
+            _bar_w = int(min(vw * 0.55, 360 * max(0.7, scale)))
+            _bx = vw // 2 - _bar_w // 2
+            _by = _ty + _srf.get_height() + 8
+            pygame.draw.rect(surf, (40, 16, 16), (_bx - 2, _by - 2, _bar_w + 4, 10), border_radius=3)
+            pygame.draw.rect(surf, (215, 90, 80), (_bx, _by, int(_bar_w * prog), 6), border_radius=3)
+            _rest = max(0.0, float(getattr(self.game, "BUSH_HOLD_DEATH", 12.0))
+                        * (1.0 - prog))
+            _rt = self.game.font_small.render("%.1f 秒" % _rest, True, (240, 200, 190))
+            surf.blit(_rt, (vw // 2 - _rt.get_width() // 2, _by + 10))
         except Exception:
             pass
-
 
     def _draw_hawk_missile(self, gr, cam_x, cam_y, scale):
         """v2.19.4：画一发猎隼巡航弹（机身/尾焰/导引头/雷达接触）。

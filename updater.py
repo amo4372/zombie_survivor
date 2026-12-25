@@ -267,9 +267,6 @@ def check_for_updates(timeout=6):
                             download_url = _asset_url(_a2.get("browser_download_url"))
                             _asset_size = int(_a2.get("size", 0) or 0)
                             break
-                        if _n2 == "manifest.json":
-                            UPDATE_STATE["manifest_url"] = _gh_proxy_url(
-                                _a2.get("browser_download_url"), mirror=UPDATE_STATE.get("mirror"))
                     changelog = "（已跳过标记为异常的旧版本）\n" + changelog
         except Exception:
             pass
@@ -279,8 +276,7 @@ def check_for_updates(timeout=6):
             download_url = _asset_url(download_url)
 
         # v2.9.13：增量更新已移除，不再读取 Release 的 manifest.json 资产。
-        # 注意：包内 assets/manifest.json 是「资源完整性清单」，仍由 verify_assets 使用，
-        # 与增量更新无关，保持不变。
+        # v2.20.1：包内 assets/manifest.json 已不再生成，也不再做资源完整性校验。
         UPDATE_STATE["manifest_url"] = None
 
         # v2.8.5：记录策划数值库资产地址（可选；用于把改好的数值随版本分发）
@@ -677,38 +673,6 @@ def _detect_zip_prefix(names):
     return ""
 
 
-def verify_assets(game_dir=None, manifest_rel="assets/manifest.json"):
-    """资源完整性校验：读 manifest.json（相对路径→md5），返回 (缺失列表, 损坏列表)"""
-    if game_dir is None:
-        game_dir = os.path.dirname(os.path.abspath(__file__))
-    manifest_path = os.path.join(game_dir, manifest_rel)
-    missing, corrupted = [], []
-    if not os.path.exists(manifest_path):
-        return missing, corrupted, "no_manifest"
-    try:
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            manifest = json.load(f)
-    except Exception:
-        return missing, corrupted, "bad_manifest"
-    entries = manifest.get("files", manifest)
-    for rel, info in entries.items():
-        # v2.0.11：_pkg_compat.zip 是发布期"旧版更新器兼容自愈包"，仅存在于发布 zip，
-        # 本地/运行环境缺失属正常（游戏运行时包目录已存在），不计入完整性校验
-        if rel == "assets/_pkg_compat.zip":
-            continue
-        fp = os.path.join(game_dir, rel)
-        if not os.path.isfile(fp):
-            missing.append(rel)
-            continue
-        if isinstance(info, dict) and info.get("md5"):
-            try:
-                if _compute_md5(fp) != info["md5"]:
-                    corrupted.append(rel)
-            except Exception:
-                corrupted.append(rel)
-    return missing, corrupted, "ok"
-
-
 def _zip_is_complete(zip_path, expect_version=None):
     """校验缓存 zip 完整可用（结构 + 版本匹配）。返回 bool"""
     try:
@@ -1033,15 +997,8 @@ def extract_and_apply_update(zip_path, game_dir=None, progress_cb=None):
                             pass
             UPDATE_STATE["apply_progress"] = 0.92
 
-            # 阶段4：资源完整性校验（manifest.json）
-            UPDATE_STATE["apply_phase"] = "正在校验资源完整性..."
-            missing, corrupted, status = verify_assets(game_dir)
-            if status == "ok" and (missing or corrupted):
-                UPDATE_STATE["apply_phase"] = f"资源校验：{len(missing)}缺失/{len(corrupted)}损坏（重启后将修复）"
-            elif status == "ok":
-                UPDATE_STATE["apply_phase"] = "资源完整性校验通过"
-            elif status == "no_manifest":
-                UPDATE_STATE["apply_phase"] = "本版本更新包无完整性清单"
+            # v2.20.1：资源完整性校验（manifest md5）已整体移除。
+            UPDATE_STATE["apply_phase"] = "更新已完成"
             UPDATE_STATE["apply_progress"] = 1.0
 
         # 验证新版本号（从目标游戏目录读取）
@@ -1729,60 +1686,6 @@ def perform_full_update(progress_cb=None, status_cb=None):
         restart_game()
 
     thread = threading.Thread(target=_update_thread, daemon=True)
-    thread.start()
-    return thread
-
-
-def repair_assets(progress_cb=None, status_cb=None):
-    """v2.0.11 资源完整性自愈：校验 manifest，缺失/损坏则自动下载完整包并应用补全。
-    复用下载缓存/断点续传，应用后重新校验并重启生效。在后台线程中运行。
-    """
-    def _repair_thread():
-        global UPDATE_STATE
-        try:
-            if status_cb:
-                status_cb("正在校验资源完整性...")
-            missing, corrupted, st = verify_assets()
-            if st == "ok" and not missing and not corrupted:
-                if status_cb:
-                    status_cb("资源完整，无需修复")
-                return
-            if status_cb:
-                status_cb(f"检测到 {len(missing)} 个缺失 / {len(corrupted)} 个损坏，正在下载修复包...")
-            # 下载最新发布包（不要求版本新于当前，仅用于补全缺失资源）
-            latest = check_for_updates(timeout=10)
-            if not latest:
-                if status_cb:
-                    status_cb(UPDATE_STATE.get("error", "获取修复包失败，请检查网络"))
-                return
-            _, download_url, _changelog = latest
-            zip_path = download_update(download_url, progress_callback=progress_cb)
-            if not zip_path:
-                if status_cb:
-                    status_cb(UPDATE_STATE.get("error", "下载修复包失败"))
-                return
-            if UPDATE_STATE.get("cache_reused"):
-                if status_cb:
-                    status_cb("已复用已下载的完整包，正在应用补全...")
-            elif status_cb:
-                status_cb("修复包下载完成，正在应用补全...")
-            success, count, new_version, pending_count = extract_and_apply_update(zip_path)
-            if not success:
-                if status_cb:
-                    status_cb(UPDATE_STATE.get("error", "应用修复失败"))
-                return
-            m2, c2, _st2 = verify_assets()
-            if status_cb:
-                status_cb(f"资源修复完成：缺失 {len(m2)} / 损坏 {len(c2)}，即将重启生效")
-            cleanup_cache()
-            time.sleep(2)
-            restart_game()
-        except Exception as e:
-            UPDATE_STATE["error"] = f"修复异常: {e}"
-            if status_cb:
-                status_cb(UPDATE_STATE["error"])
-
-    thread = threading.Thread(target=_repair_thread, daemon=True)
     thread.start()
     return thread
 

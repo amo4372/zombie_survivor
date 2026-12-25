@@ -352,7 +352,7 @@ class Weapon:
                 "ammo": 25, "reload": 2.0
             },
             WeaponType.P90: {
-                "name": "P90", "damage": 14, "fire_rate": 0.06,
+                "name": "P90", "damage": 14, "fire_rate": 0.08,
                 "range": 380, "speed": 14, "spread": 0.06, "pierce": 1,
                 "color": (180, 160, 120), "projectile_size": 3, "shake": 2,
                 "desc": "极高射速，大容量弹匣",
@@ -360,28 +360,28 @@ class Weapon:
             },
         # ---------- 步枪 ----------
             WeaponType.RIFLE: {
-                "name": "突击步枪", "damage": 26, "fire_rate": 0.15,
+                "name": "突击步枪", "damage": 26, "fire_rate": 0.13,
                 "range": 500, "speed": 15, "spread": 0.03, "pierce": 2,
                 "color": ORANGE, "projectile_size": 5, "shake": 3,
                 "desc": "均衡的自动武器，适合中距离",
                 "ammo": 30, "reload": 2.0
             },
             WeaponType.AK47: {
-                "name": "AK47", "damage": 30, "fire_rate": 0.12,
+                "name": "AK47", "damage": 28, "fire_rate": 0.14,
                 "range": 500, "speed": 15, "spread": 0.06, "pierce": 2,
                 "color": (139, 90, 43), "projectile_size": 5, "shake": 4,
                 "desc": "高伤害步枪，后坐力较大",
                 "ammo": 30, "reload": 2.2
             },
             WeaponType.M4A1: {
-                "name": "M4A1", "damage": 24, "fire_rate": 0.1,
+                "name": "M4A1", "damage": 24, "fire_rate": 0.125,
                 "range": 520, "speed": 16, "spread": 0.03, "pierce": 2,
                 "color": BLACK, "projectile_size": 4, "shake": 3,
                 "desc": "均衡可靠的突击步枪",
                 "ammo": 30, "reload": 2.0
             },
             WeaponType.SCAR: {
-                "name": "SCAR", "damage": 26, "fire_rate": 0.11,
+                "name": "SCAR", "damage": 26, "fire_rate": 0.13,
                 "range": 550, "speed": 15, "spread": 0.02, "pierce": 2,
                 "color": (180, 160, 120), "projectile_size": 5, "shake": 3,
                 "desc": "高精度突击步枪",
@@ -403,7 +403,7 @@ class Weapon:
                 "ammo": 100, "reload": 4.0
             },
             WeaponType.MINIGUN: {
-                "name": "加特林", "damage": 5, "fire_rate": 0.018,
+                "name": "加特林", "damage": 5, "fire_rate": 0.02,
                 "range": 500, "speed": 22, "spread": 0.12, "pierce": 4,
                 "color": BLOOD_RED, "projectile_size": 5, "shake": 8,
                 "desc": "极致射速，弹幕压制，移动时精度下降",
@@ -434,7 +434,7 @@ class Weapon:
             },
         # ---------- 狙击/穿刺 ----------
             WeaponType.SNIPER: {
-                "name": "狙击枪", "damage": 120, "fire_rate": 1.5,
+                "name": "狙击枪", "damage": 120, "fire_rate": 1.05,
                 "range": 1100, "speed": 20, "spread": 0, "pierce": 5,
                 "color": GREEN, "projectile_size": 6, "shake": 8,
                 "desc": "超远距离精准打击，穿透多个敌人（v2.5.0 换弹大减+射程加长）",
@@ -534,7 +534,7 @@ class Weapon:
                 # 定位：AWM 的攻击节奏 + 轨道炮级的单发伤害，弹丸设为近光速，
                 # 因此**完全无视掩体**（ignore_cover 在 mix_playing 的障碍物判定里跳过）。
                 # 弹容 20，换弹/充能 4.8s，属于「打空就很难受」的高风险武器。
-                "name": "弑星者", "damage": 480, "fire_rate": 1.5,
+                "name": "弑星者", "damage": 380, "fire_rate": 1.5,
                 # v2.14.0：传说级武器，射程 12000 → 16000，覆盖整张地图外加
                 # 边境外的远山；弹丸近光速，出膛即命中，不存在下坠。
                 "range": 16000, "speed": 96, "spread": 0.004, "pierce": 10,

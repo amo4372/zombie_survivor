@@ -1352,16 +1352,18 @@ class PlayingMixin:
         import time
         if self.config.control_mode == ControlMode.KEYBOARD:
             keys = pygame.key.get_pressed()
-            if keys[pygame.K_w] or keys[pygame.K_UP]:
+            # v2.20.1：移动/疾跑走可自定义键位（方向键仍作固定兜底）
+            import keybind as _kb
+            if keys[_kb.get("move_up")] or keys[pygame.K_UP]:
                 move_y = -1
-            if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+            if keys[_kb.get("move_down")] or keys[pygame.K_DOWN]:
                 move_y = 1
-            if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+            if keys[_kb.get("move_left")] or keys[pygame.K_LEFT]:
                 move_x = -1
-            if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+            if keys[_kb.get("move_right")] or keys[pygame.K_RIGHT]:
                 move_x = 1
-            # 疾跑检测（Ctrl键）
-            sprinting = (keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL])
+            # 疾跑检测（自定义键，默认 Ctrl；右 Ctrl 恒为兜底）
+            sprinting = bool(keys[_kb.get("sprint")] or keys[pygame.K_RCTRL])
             # v2.9.33：鼠标朝向必须用本帧有效变换（含 zoom），否则拉远视野后
             # 玩家屏幕坐标算错 → 技能/投掷预瞄方向整体歪掉
             _camx, _camy, _vsc = self.view_params_for(self.player)
@@ -1371,8 +1373,8 @@ class PlayingMixin:
             mouse_angle = math.atan2(mouse_pos[1] - player_screen_y, mouse_pos[0] - player_screen_x)
             self.mouse_angle = mouse_angle
 
-            # ========= G键按住：只更新skill_caster内部数据，不绘制 =========
-            if keys[pygame.K_g] and self.key_g_held:
+            # ========= 技能键按住：只更新skill_caster内部数据，不绘制 =========
+            if keys[_kb.get("skill")] and self.key_g_held:
                 hold_t = time.time() - self.key_g_press_start
                 if not self.g_aim_started and hold_t >= self.key_g_long_threshold:
                     self.g_aim_started = True
@@ -1399,8 +1401,8 @@ class PlayingMixin:
             else:
                 self.g_aim_started = False
 
-            # ========= Q键按住：投掷物瞄准（复用SkillCaster逻辑） =========
-            if keys[pygame.K_q] and self.key_q_held:
+            # ========= 投掷键按住：投掷物瞄准（复用SkillCaster逻辑） =========
+            if keys[_kb.get("throw")] and self.key_q_held:
                 hold_t = time.time() - self.key_q_press_start
                 if not self.q_aim_started and hold_t >= self.key_q_long_threshold:
                     self.q_aim_started = True
@@ -2029,6 +2031,16 @@ class PlayingMixin:
                         auto_shoot = True
                 elif not getattr(self.player, 'fearless_charge_active', False):
                     auto_shoot = bool(mouse_left and self.player.can_act())
+                # v2.20.1：键盘射击键（默认 J，可改）也能开火，K 恒为兜底；
+                # 以前键控只认鼠标左键，"射击"键位在设置里改了也没用。
+                try:
+                    import keybind as _kb2
+                    _ks = pygame.key.get_pressed()
+                    if (not auto_shoot) and self.player.can_act() and (
+                            _ks[_kb2.get("fire")] or _ks[pygame.K_k]):
+                        auto_shoot = True
+                except Exception:
+                    pass
             else:
                 # v2.12.0：开火只由射击按钮决定（点按单发 / 长按连发）；
                 # 保留 aim_button.is_shooting 作为旧测试的兼容入口。
@@ -3305,6 +3317,17 @@ class PlayingMixin:
                 # 后面的镜头/输入处理全被跳过 —— 房客"人手飘、不跟随"的一半原因。
                 continue
             result = proj.update(dt)
+            # v2.20.1：Boss 追踪弹可被打爆（命中即消散，玩家有反制手段）
+            if getattr(proj, 'alive', True):
+                try:
+                    if self._seeker_intercept_projectile(proj):
+                        try:
+                            self.projectiles.remove(proj)
+                        except ValueError:
+                            pass
+                        continue
+                except Exception:
+                    pass
             # v2.15.3：同屏 PvP 下敌方玩家的子弹同样在镜面盾面上反弹
             if getattr(proj, 'alive', True):
                 try:

@@ -208,6 +208,7 @@ class GameState(Enum):
     MAP_TRANSITION = auto()  # 新增：地图切换过场
     TEXT_VIEWER = auto()  # 新增：可拾取文本查看界面
     MOD_MANAGER = auto()  # 新增：Mod管理页面
+    KEYMAP = auto()  # v2.20.1：按键映射（键控改键）
     UPDATE = auto()  # 新增：自动更新页面
     UPDATE_NOTES = auto()  # 新增：更新说明/版本详情页面
     RUNE_VIEW = auto()  # 新增：符文查看界面（玩家拥有符文+详情）

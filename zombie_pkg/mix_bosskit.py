@@ -3,8 +3,8 @@
 
 三套"延迟生效"的战场危险物，配合 Boss 的 Utility 决策使用：
 
-* ring_shock  环形冲击：0.7s 预警后三圈外扩冲击波，必须跑出圈或贴脸卡内圈。
-* spike_field 地刺阵：在每名玩家脚下与附近落点，1.0s 预警后刺出，逼走位。
+* ring_shock  环形冲击：1.5s 预警后三圈外扩冲击波，必须跑出圈或贴脸卡内圈。
+* spike_field 地刺阵：在每名玩家脚下与附近落点，1.6s 预警后刺出，逼走位。
 * seeker      追踪弹幕：慢速追踪弹，能绕柱、能拐弯，靠冲刺/绕柱甩开。
 
 危险物统一存在 self.boss_hazards，由 _update_boss_hazards 推进、
@@ -39,7 +39,7 @@ class BossKitMixin:
         for i in range(int(rings)):
             L.append({
                 "kind": "ring", "x": float(enemy.x), "y": float(enemy.y),
-                "t": 0.0, "delay": 0.7 + i * float(gap),
+                "t": 0.0, "delay": 1.5 + i * float(gap),   # v2.20.1：0.7 → 1.5s 充能预警
                 "life": 1.15, "r": 60.0 + i * 14.0, "speed": 330.0,
                 "max_r": 430.0, "band": 34.0, "dmg": dmg,
                 "color": ORANGE, "hit": set(),
@@ -74,7 +74,7 @@ class BossKitMixin:
                 pass
             L.append({
                 "kind": "spike", "x": float(px), "y": float(py),
-                "t": 0.0, "delay": 1.0, "life": 0.55, "r": 54.0,
+                "t": 0.0, "delay": 1.6, "life": 0.55, "r": 54.0,   # v2.20.1：1.0 → 1.6s
                 "dmg": dmg, "hit": set(), "color": PURPLE,
             })
 
@@ -220,6 +220,45 @@ class BossKitMixin:
                 except Exception:
                     pass
                 h["dead"] = True
+
+    # ==================== v2.20.1 追踪弹可被击爆 ====================
+    SEEKER_HIT_PAD = 8.0    # 命中判定在弹体半径外再放宽 8px，手感更宽容
+
+    def _seeker_intercept_projectile(self, proj):
+        """玩家子弹/弹丸打到追踪弹 → 当场打爆（用户口径：追踪弹要能被打掉）"""
+        L = getattr(self, "boss_hazards", None)
+        if not L:
+            return False
+        try:
+            px, py = float(proj.x), float(proj.y)
+        except Exception:
+            return False
+        _pr = 0.0
+        try:
+            _pr = float(getattr(proj, "radius", 0.0) or 0.0)
+        except Exception:
+            _pr = 0.0
+        for h in list(L):
+            if h.get("kind") != "seeker" or h.get("dead"):
+                continue
+            try:
+                _hr = float(h.get("r", 10.0))
+                if math.hypot(px - float(h["x"]), py - float(h["y"])) <= _hr + _pr + self.SEEKER_HIT_PAD:
+                    h["dead"] = True
+                    try:
+                        self.particles.spawn_explosion(h["x"], h["y"], CRIMSON, 18)
+                    except Exception:
+                        pass
+                    try:
+                        from ui import FloatingText
+                        self.floating_texts.append(FloatingText(
+                            h["x"], h["y"] - 20, "打爆！", color=(255, 226, 150), lifetime=1.0))
+                    except Exception:
+                        pass
+                    return True
+            except Exception:
+                continue
+        return False
 
     # ==================== 绘制（世界层） ====================
     def draw_boss_hazards(self, screen, cam_x, cam_y, scale, viewport_x=0):

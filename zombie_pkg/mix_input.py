@@ -595,7 +595,7 @@ class InputMixin:
         # 菜单/设置/教程/剧情资料库/难度选择的滚轮和触摸滚动
                 # v2.9.2：新页面（回放列表 / 分阶段开局三个页面）此前**没进这个分支**，
         # 导致这些页面里的按钮全部点不动——鼠标点击事件根本走不到 handler。
-        if self.state in (GameState.MENU, GameState.SETTINGS, GameState.TUTORIAL, GameState.RECORDS, GameState.STORY_ARCHIVE, GameState.CODEX, GameState.MODE_SELECT, GameState.DIFFICULTY_SELECT, GameState.MOD_MANAGER, GameState.ACHIEVEMENTS, GameState.UPDATE, GameState.UPDATE_NOTES, GameState.EQUIP_SELECT, GameState.GACHA, GameState.SLOT_MACHINE,
+        if self.state in (GameState.MENU, GameState.SETTINGS, GameState.TUTORIAL, GameState.RECORDS, GameState.STORY_ARCHIVE, GameState.CODEX, GameState.MODE_SELECT, GameState.DIFFICULTY_SELECT, GameState.MOD_MANAGER, GameState.KEYMAP, GameState.ACHIEVEMENTS, GameState.UPDATE, GameState.UPDATE_NOTES, GameState.EQUIP_SELECT, GameState.GACHA, GameState.SLOT_MACHINE,
                   getattr(GameState, 'REPLAY_LIST', None),
                   getattr(GameState, 'MAP_SELECT', None),
                   getattr(GameState, 'WEAPON_SELECT_P1', None),
@@ -1393,8 +1393,10 @@ class InputMixin:
         except Exception:
             pass
         if self.state == GameState.PLAYING:
+            # v2.20.1：可自定义键位（设置 → 按键映射）。方向键/ESC/F9-F12 仍为固定兜底。
+            import keybind as _kb
             # 单武器模式：删除武器切换键控（K1/K2/K3/R 不再切武器）
-            if key == pygame.K_TAB:
+            if _kb.is_action_key("switch_skill", key):
                 # Tab：短按切换下一个技能（非观战模式且玩家可操作时）
                 if self.player.can_act():
                     unlocked = self._get_unlocked_skills()
@@ -1407,27 +1409,27 @@ class InputMixin:
                             self.player.x, self.player.y - 40,
                             f"技能: {skill.name if skill else '空'}", color=GOLD, lifetime=1.5
                         ))
-            elif key == pygame.K_t:
-                # T：打开技能树
+            elif _kb.is_action_key("skill_tree", key):
+                # 技能树键（默认 T）
                 self.prev_state = self.state
                 self.state = GameState.SKILL_TREE
                 self.skill_tree_renderer.show()
-            elif key == pygame.K_g:
+            elif _kb.is_action_key("skill", key):
                 import time
                 self.key_g_press_start = time.time()
                 self.key_g_held = True
                 self.g_aim_started = False
                 self.skill_caster.is_aiming = False
                 # 只记录按下，不释放技能
-            elif key == pygame.K_q:
-                # Q：投掷物（短按快投，长按瞄准）
+            elif _kb.is_action_key("throw", key):
+                # 投掷物键（默认 Q，短按快投/长按瞄准）
                 import time
                 self.key_q_press_start = time.time()
                 self.key_q_held = True
                 self.q_aim_started = False
                 self.throwable_caster.is_aiming = False
-            elif key == pygame.K_e:
-                # E：切换投掷物类型
+            elif _kb.is_action_key("switch_throwable", key):
+                # 切换投掷物类型（默认 E）
                 if self.player.can_act():
                     self._cycle_throwable()
             elif key == pygame.K_p:
@@ -1463,6 +1465,7 @@ class InputMixin:
         elif self.state == GameState.HUD_EDIT:
             if key == pygame.K_ESCAPE:
                 self.state = GameState.SETTINGS
+                getattr(self, "sync_settings_sliders", lambda: None)()
         elif self.state == GameState.SETTINGS:
             if key == pygame.K_ESCAPE:
                 self.config.save()
@@ -1500,6 +1503,26 @@ class InputMixin:
                 self.state = GameState.MENU
                 self.mod_manager_scroll = 0
                 self.mod_selected = None
+        elif self.state == GameState.KEYMAP:
+            # v2.20.1：改键。等待状态下任意键即绑定；Esc 取消。
+            import keybind as _kb
+            _act = getattr(self, "keymap_await", None)
+            if _act:
+                if key == pygame.K_ESCAPE:
+                    self.keymap_await = None
+                    return
+                ok, dropped = _kb.set_binding(_act, key)
+                if ok:
+                    self.update_status_text = "%s → %s" % (
+                        _kb.label_of(_act), _kb.key_name(key))
+                    if dropped:
+                        self.update_status_text += "（%s 已自动换键）" % _kb.label_of(dropped)
+                self.keymap_await = None
+                return
+            elif key == pygame.K_ESCAPE:
+                self.config.save()
+                self.state = GameState.SETTINGS
+                getattr(self, "sync_settings_sliders", lambda: None)()
         elif self.state == GameState.UPDATE:
             if key == pygame.K_ESCAPE:
                 self.state = GameState.MENU
@@ -1580,7 +1603,8 @@ class InputMixin:
             return
         if self.state != GameState.PLAYING:
             return
-        if key == pygame.K_g:
+        import keybind as _kb
+        if _kb.is_action_key("skill", key):
             hold_time = time.time() - self.key_g_press_start
             self.key_g_held = False
             self.skill_caster.is_aiming = False #松开关闭瞄准标记
@@ -1651,8 +1675,8 @@ class InputMixin:
             self.g_aim_started = False
             self.player.riot_gear.end_aim()
 
-        elif key == pygame.K_q:
-            # Q键释放：短按快投，长按瞄准投掷
+        elif _kb.is_action_key("throw", key):
+            # 投掷键释放：短按快投，长按瞄准投掷
             import time
             hold_time = time.time() - self.key_q_press_start
             self.key_q_held = False

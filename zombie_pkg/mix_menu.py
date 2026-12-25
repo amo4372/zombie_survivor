@@ -201,18 +201,8 @@ class MenuMixin:
         """启动时后台检查更新 + 资源完整性（不阻塞进入菜单）"""
         def _worker():
             try:
-                # 1) 资源完整性校验（后台）
-                try:
-                    import updater as _up
-                    missing, corrupted, status = _up.verify_assets()
-                    if status == "ok" and (missing or corrupted):
-                        self.asset_issues = (missing[:5], corrupted[:5])
-                        # v2.0.11 资源完整性自愈：不完整 → 自动进入修复（跳过版本弹窗）
-                        self._repair_requested = True
-                        return
-                except Exception:
-                    pass
-                # 2) 自动检查新版本
+                # v2.20.1：资源完整性校验已整体移除（误报率高、会误触自动修复）。
+                # 1) 自动检查新版本
                 if not self.config.update_auto_check:
                     return
                 if self.update_notice_dismissed:
@@ -328,20 +318,34 @@ class MenuMixin:
             Button(cx, 425, 220, 55, "地狱", color=CRIMSON),
             Button(cx, 520, 200, 45, "返回", color=RED),
         ]
-        # 设置按钮（游戏功能设置，不含难度）
+        # v2.20.1 设置页重构：音量改为拖动条（复用 HUD 那套 Slider），
+        # 其余只留玩家真会调的项（画质/伤害数字/屏幕震动/Buff特效/控制方式），
+        # 「外部图片」「日志记录」这类开发/排查项已移除。
+        from ui_pkg.slider import Slider as _Slider
         self.settings_buttons = [
-            Button(cx, 150, 200, 45, "音效音量: 70%", color=GRAY),
-            Button(cx, 205, 200, 45, "音乐音量: 50%", color=GRAY),
-            Button(cx, 260, 200, 45, "画质: 均衡", color=GRAY),
-            Button(cx, 315, 200, 45, "外部图片: 开", color=GRAY),
-            Button(cx, 370, 200, 45, "Buff特效: 开", color=GRAY),
-            Button(cx, 425, 200, 45, "伤害数字: 开", color=GRAY),
-            Button(cx, 480, 200, 45, "屏幕震动: 开", color=GRAY),
-            Button(cx, 535, 200, 45, "控制: 键控", color=GRAY),
-            Button(cx, 590, 200, 45, "日志记录: 开", color=GRAY),
-            Button(cx, 640, 200, 50, "HUD布局", color=BLUE),
-            Button(cx, 695, 200, 50, "返回", color=RED),
+            Button(cx, 330, 240, 46, "画质: 均衡", color=GRAY),
+            Button(cx, 386, 240, 46, "伤害数字: 开", color=GRAY),
+            Button(cx, 442, 240, 46, "屏幕震动: 开", color=GRAY),
+            Button(cx, 498, 240, 46, "Buff特效: 开", color=GRAY),
+            Button(cx, 554, 240, 46, "控制: 键控", color=GRAY),
+            Button(cx, 610, 240, 46, "按键映射", color=BLUE),
+            Button(cx, 666, 240, 46, "HUD布局", color=BLUE),
+            Button(640 - 90, 720 - 44, 180, 38, "返回", color=RED),
         ]
+        self.settings_sliders = [
+            _Slider(cx - 170, 175, 340, 26, 0.0, 100.0,
+                    value=float(getattr(self.config, "sound_volume", 0.7)) * 100.0,
+                    label="音效音量", step=1.0, fmt="%d%%",
+                    on_change=self._on_sound_volume_slider),
+            _Slider(cx - 170, 245, 340, 26, 0.0, 100.0,
+                    value=float(getattr(self.config, "music_volume", 0.5)) * 100.0,
+                    label="音乐音量", step=1.0, fmt="%d%%",
+                    on_change=self._on_music_volume_slider),
+        ]
+        # 按键映射界面
+        self.keymap_selected = None
+        self.keymap_await = None
+        self.keymap_back_btn = Button(640 - 90, 720 - 44, 180, 38, "返回", color=RED)
         self.pause_buttons = [
             Button(cx, 170, 200, 50, "继续", color=GREEN),
             Button(cx, 235, 200, 50, "符文", color=GOLD),
@@ -371,6 +375,32 @@ class MenuMixin:
         # v2.0.8：启动时自动检查更新（后台线程，不阻塞菜单）
         try:
             self._start_auto_update_check()
+        except Exception:
+            pass
+
+    def _on_sound_volume_slider(self, v):
+        # Slider 跑 0~100，配置里存 0~1
+        try:
+            self.config.sound_volume = max(0.0, min(1.0, float(v) / 100.0))
+            self.assets.set_sound_volume(self.config.sound_volume)
+        except Exception:
+            pass
+
+    def _on_music_volume_slider(self, v):
+        try:
+            self.config.music_volume = max(0.0, min(1.0, float(v) / 100.0))
+            self.assets.set_music_volume(self.config.music_volume)
+        except Exception:
+            pass
+
+    def sync_settings_sliders(self):
+        """打开设置页时把滑块同步到当前配置（外部改动/热更新后不跳位）"""
+        try:
+            _sv = float(getattr(self.config, "sound_volume", 0.7))
+            _mv = float(getattr(self.config, "music_volume", 0.5))
+            if self.settings_sliders:
+                self.settings_sliders[0].set_value(_sv * 100.0, notify=False)
+                self.settings_sliders[1].set_value(_mv * 100.0, notify=False)
         except Exception:
             pass
 

@@ -833,7 +833,7 @@ class Enemy:
             ])
             if pick == "execution":
                 self.boss_is_executing = True
-                self.boss_execution_windup = 1.2
+                self.boss_execution_windup = 1.7
                 self.boss_execution_cd = 12.0
                 return None
             elif pick == "sweep":
@@ -1061,7 +1061,7 @@ class Enemy:
             ])
             if pick == "execution":
                 self.boss_is_executing = True
-                self.boss_execution_windup = 1.1   # 1.1秒红色前摇警告
+                self.boss_execution_windup = 1.7   # v2.20.1：1.1 → 1.7 秒红色前摇（3 倍伤害的处决）
                 self.boss_execution_cd = 14.0
                 return None
             elif pick == "dash":
@@ -1074,10 +1074,24 @@ class Enemy:
                 return None
             elif pick == "aoe":
                 self.boss_aoe_cd = 5.0
-                return "boss_aoe"
+                # v2.20.1：地面震荡（1.4 倍伤害）不再瞬发，先亮 1.6s 预警圈
+                self.special_windup_timer = 1.6
+                self._special_windup_elapsed = 0.0
+                self.special_windup_type = "boss_aoe"
+                self.special_windup_radius = 190
+                self.special_windup_target_x = self.x
+                self.special_windup_target_y = self.y
+                return None
             elif pick == "slam":
                 self.boss_ground_slam_cd = 8.0
-                return "boss_ground_slam"
+                # v2.20.1：地震波（1.8 倍伤害）1.8s 长前摇
+                self.special_windup_timer = 1.8
+                self._special_windup_elapsed = 0.0
+                self.special_windup_type = "boss_ground_slam"
+                self.special_windup_radius = 280
+                self.special_windup_target_x = self.x
+                self.special_windup_target_y = self.y
+                return None
             elif pick == "charge":
                 self.boss_charge_cd = 6.0
                 self.boss_is_charging = True
@@ -1121,7 +1135,7 @@ class Enemy:
             ])
             if pick == "execution":
                 self.boss_is_executing = True
-                self.boss_execution_windup = 1.0
+                self.boss_execution_windup = 1.6
                 self.boss_execution_cd = 13.0
                 return None
             elif pick == "seeker":
@@ -1498,6 +1512,11 @@ class Enemy:
             "healer_wave": {"duration": 1.0, "radius": 100},
             "leaper_strike": {"duration": 0.5, "radius": 30},
             "fast_dash": {"duration": 0.4, "radius": 40},
+            # v2.20.1：Boss「超高伤害」技能必须给足前摇（用户口径：地震这种一击
+            # 半管血的技能不能没有预警）。这些半径只用于画地面预警圈，
+            # 真正的判定仍由对应结算函数负责。
+            "boss_aoe": {"duration": 1.6, "radius": 190},
+            "boss_ground_slam": {"duration": 1.8, "radius": 280},
         }
         return windup_configs.get(attack_type)
 

@@ -521,7 +521,6 @@ class GameCore:
             self.update_notice_dismissed = bool(updater.UPDATE_STATE.get("notice_dismissed", False))
         except Exception:
             self.update_notice_dismissed = False
-        self.asset_issues = None        # 资源完整性检查结果 (missing, corrupted) 或 None
 
         #键鼠相关【新版：Tab/R只有短按；G支持短按快放 / 长按瞄准】
         self.key_g_press_start = 0.0
@@ -645,7 +644,6 @@ class GameCore:
         #成就解锁toast队列
         self.ach_toast_queue = []
         # v2.0.11 资源完整性自愈请求标记（后台校验置位，主循环消费）
-        self._repair_requested = False
         # 实时成就检查节流计时器
         self._ach_check_timer = 0.0
         #成就返回按钮
@@ -1115,6 +1113,31 @@ class GameCore:
             except Exception:
                 pass
         for _attr in ("missile_broadcast", "airstrike_pending", "strike_warning"):
+            try:
+                if hasattr(self, _attr):
+                    setattr(self, _attr, None)
+            except Exception:
+                pass
+        # v2.20.1：跨局清理补齐（上一版仍有几处"按局存在"的容器没清）——
+        #   * 黑洞 / 引力小球：这俩是**懒创建**的，上一局没飞完的黑洞会原样
+        #     留到下一局（开局就站在一个吸人的洞里）；
+        #   * 地面可拾取物（special_items / text_items）与剧情碎片：换局后
+        #     旧道具还躺在原地，能白拿上一局的箱子；
+        #   * 字幕队列 / 涅槃残响光圈 / 符文临时词条：文本与特效残留。
+        for _attr in ("gravity_orbs", "black_holes", "special_items", "text_items",
+                      "story_fragment_items", "subtitle_queue", "nirvana_rings",
+                      "trail_fx", "impact_fx", "charge_fx", "explosion_fx"):
+            try:
+                setattr(self, _attr, [])
+            except Exception:
+                pass
+        for _attr in ("rune_buffs", "dog_pings", "boss_hazards"):
+            try:
+                if isinstance(getattr(self, _attr, None), (dict, list)):
+                    setattr(self, _attr, {} if isinstance(getattr(self, _attr), dict) else [])
+            except Exception:
+                pass
+        for _attr in ("current_viewing_text", "pending_subtitle", "boss_intro_text"):
             try:
                 if hasattr(self, _attr):
                     setattr(self, _attr, None)
@@ -2589,19 +2612,6 @@ class GameCore:
             if self.state == GameState.PLAYING or self._last_state == GameState.PLAYING:
                 self._reset_touch_state()
         self._last_state = self.state
-
-        # v2.0.11 资源完整性自愈：后台校验发现缺失/损坏 → 自动进入修复（进更新界面）
-        if getattr(self, '_repair_requested', False):
-            self._repair_requested = False
-            self.state = GameState.UPDATE
-            try:
-                import updater as _up
-                _up.repair_assets(
-                    progress_cb=None,
-                    status_cb=lambda s: setattr(self, 'update_status_text', s),
-                )
-            except Exception:
-                self.state = GameState.MENU
 
         # 时间减缓效果
         if hasattr(self, 'time_slow_active') and self.time_slow_active:

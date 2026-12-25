@@ -49,17 +49,6 @@ class UiMixin:
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
 
-        # ---- v2.0.9：资源完整性提示（菜单顶部黄字，非阻塞） ----
-        asset_issues = getattr(self.game, 'asset_issues', None)
-        if asset_issues and not getattr(self.game, 'update_notice', None):
-            missing_n = len(asset_issues[0])
-            corrupted_n = len(asset_issues[1])
-            warn = self.game.font_small.render(
-                f"资源完整性异常：{missing_n} 缺失 / {corrupted_n} 损坏（建议在『检查更新』中重新更新）",
-                True, YELLOW,
-            )
-            self.screen.blit(warn, warn.get_rect(center=(sw // 2, int(115 * scale))))
-
         # 弹窗存在时：菜单按钮仅绘制不响应点击（避免穿透），弹窗最后绘制在最上层
         notice_blocking = bool(getattr(self.game, 'update_notice', None))
         for i, btn in enumerate(self.game.menu_buttons):
@@ -118,6 +107,7 @@ class UiMixin:
                     self.game.update_progress = 0.0
                 elif i == 8:
                     self.game.state = GameState.SETTINGS
+                    getattr(self.game, "sync_settings_sliders", lambda: None)()
                 elif i == 9:
                     self.game.state = GameState.TUTORIAL
                 elif i == 12:
@@ -2106,7 +2096,7 @@ class UiMixin:
         self.screen.blit(title, title_rect)
         
         # 提示
-        hint = self.game.font_small.render("单击 Mod 查看详情，点击启用/禁用按钮切换状态（重启游戏生效）", True, GRAY)
+        hint = self.game.font_small.render("单击 Mod 查看详情，点击启用/禁用即时生效（无需重启）", True, GRAY)
         hint_rect = hint.get_rect(center=(sw // 2, int(100 * scale)))
         self.screen.blit(hint, hint_rect)
         
@@ -2162,7 +2152,7 @@ class UiMixin:
             self.screen.blit(info_surf, (item_rect.x + 15, item_rect.y + 32))
             
             # 启用状态标签
-            status_text = "已启用" if mod.enabled else "已禁用"
+            status_text = ("运行中" if mod_loader.is_mod_loaded(mod.id) else "已启用") if mod.enabled else "已禁用"
             status_color = GREEN if mod.enabled else RED
             status_surf = self.game.font_small.render(status_text, True, status_color)
             status_rect = status_surf.get_rect(right=item_rect.right - 15, centery=item_rect.centery)
@@ -2238,9 +2228,12 @@ class UiMixin:
                 btn_was_pressed = getattr(self.game, '_mod_toggle_was_pressed', False)
                 if mouse_pressed[0] and btn_rect.collidepoint(mouse_pos) and not btn_was_pressed:
                     new_enabled = not selected_mod.enabled
-                    mod_loader.toggle_mod(selected_mod.id, new_enabled)
-                    selected_mod.enabled = new_enabled
-                    self.game.logger.info(f"Mod '{selected_mod.name}' 已{'启用' if new_enabled else '禁用'}（重启生效）")
+                    # v2.20.1：热启用/禁用，立即生效（不用重启游戏）
+                    ok_enabled = mod_loader.set_mod_enabled(selected_mod.id, new_enabled)
+                    selected_mod.enabled = ok_enabled
+                    self.game.mod_list_cache = None   # 下次重排列表状态
+                    self.game.logger.info(
+                        f"Mod '{selected_mod.name}' 已{'启用' if ok_enabled else '禁用'}（即时生效）")
                 self.game._mod_toggle_was_pressed = mouse_pressed[0]
         else:
             # 未选中提示
@@ -2796,88 +2789,69 @@ class UiMixin:
         sw = self.game.scaled_width
 
         title = self.game.font_title.render("设置", True, WHITE)
-        title_rect = title.get_rect(center=(sw // 2, int(100 * scale)))
+        title_rect = title.get_rect(center=(sw // 2, int(70 * scale)))
         self.screen.blit(title, title_rect)
 
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
 
+        # ---- v2.20.1：音效/音乐改为拖动条（与 HUD 同一套 Slider 控件）----
+        for _idx, sl in enumerate(getattr(self.game, "settings_sliders", []) or []):
+            sl.label = ("音效音量" if _idx == 0 else "音乐音量")
+            if sl.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
+                pass   # on_change 回调里已经写配置 + 调音量
+            sl.draw(self.screen, self.game.font, scale)
+
         for i, btn in enumerate(self.game.settings_buttons):
-            btn.base_y = (140 + i * 50)
             if i == 0:
-                btn.text = f"音效音量: {int(self.game.config.sound_volume * 100)}%"
-            elif i == 1:
-                btn.text = f"音乐音量: {int(self.game.config.music_volume * 100)}%"
-            elif i == 2:
                 qn = {"performance": "性能", "balanced": "均衡", "quality": "质量"}
                 btn.text = f"画质: {qn.get(self.game.config.graphics_quality, '均衡')}"
-            elif i == 3:
-                btn.text = f"外部图片: {'开' if self.game.config.use_external_assets else '关'}"
-            elif i == 4:
-                btn.text = f"Buff特效: {'开' if self.game.config.render_buff_effects else '关'}"
-            elif i == 5:
+            elif i == 1:
                 btn.text = f"伤害数字: {'开' if self.game.config.show_damage_numbers else '关'}"
-            elif i == 6:
+            elif i == 2:
                 btn.text = f"屏幕震动: {'开' if self.game.config.screen_shake else '关'}"
-            elif i == 7:
+            elif i == 3:
+                btn.text = f"Buff特效: {'开' if self.game.config.render_buff_effects else '关'}"
+            elif i == 4:
                 btn.text = f"控制: {'触控' if self.game.config.control_mode == ControlMode.TOUCH else '键控'}"
-            elif i == 8:
-                btn.text = f"日志记录: {'开' if self.game.config.enable_logging else '关'}"
 
             if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
                 self.game.logger.info(f"设置按钮 '{btn.text}' 被点击")
                 if i == 0:
-                    vols = [0.0, 0.25, 0.5, 0.75, 1.0]
-                    cur = self.game.config.sound_volume
-                    idx = min(range(len(vols)), key=lambda x: abs(vols[x] - cur))
-                    self.game.config.sound_volume = vols[(idx + 1) % len(vols)]
-                    self.game.assets.set_sound_volume(self.game.config.sound_volume)
-                elif i == 1:
-                    vols = [0.0, 0.25, 0.5, 0.75, 1.0]
-                    cur = self.game.config.music_volume
-                    idx = min(range(len(vols)), key=lambda x: abs(vols[x] - cur))
-                    self.game.config.music_volume = vols[(idx + 1) % len(vols)]
-                    self.game.assets.set_music_volume(self.game.config.music_volume)
-                elif i == 2:
                     qs = ["performance", "balanced", "quality"]
                     cur = self.game.config.graphics_quality
                     idx = qs.index(cur) if cur in qs else 1
                     self.game.config.graphics_quality = qs[(idx + 1) % len(qs)]
-                    # v2.1.5：切画质同步动态光照（低档关闭光照 / 高档启用），避免切换后光照状态残留
                     if getattr(self.game, 'lighting', None) is not None:
                         try:
                             self.game.lighting.set_quality(self.game.config.graphics_quality)
                         except Exception:
                             pass
-                    # 画质变化时清除缓存
                     for attr in ['_trauma_cache_key', '_blood_template_cache', '_buff_edge_cache',
                                  '_heat_cache', '_frost_cache', '_hb_cache']:
                         if hasattr(self, attr):
                             delattr(self, attr)
-                elif i == 3:
-                    self.game.config.use_external_assets = not self.game.config.use_external_assets
-                elif i == 4:
-                    self.game.config.render_buff_effects = not self.game.config.render_buff_effects
-                elif i == 5:
+                elif i == 1:
                     self.game.config.show_damage_numbers = not self.game.config.show_damage_numbers
-                elif i == 6:
+                elif i == 2:
                     self.game.config.screen_shake = not self.game.config.screen_shake
                     self.game.camera.shake_enabled = self.game.config.screen_shake
-                elif i == 7:
+                elif i == 3:
+                    self.game.config.render_buff_effects = not self.game.config.render_buff_effects
+                elif i == 4:
                     self.game.config.control_mode = ControlMode.TOUCH if self.game.config.control_mode == ControlMode.KEYBOARD else ControlMode.KEYBOARD
-                elif i == 8:
-                    self.game.config.enable_logging = not self.game.config.enable_logging
-                    self.game.logger.set_enabled(self.game.config.enable_logging)
-                    if self.game.config.enable_logging:
-                        self.game.logger.info("日志记录已开启")
-                elif i == 9:
-                    # 进入HUD自定义布局编辑（单机→单机布局；双人→默认编辑P1）
+                elif i == 5:
+                    # 按键映射（键控专用；触控端也能看，但改键只影响键控）
+                    self.game.state = GameState.KEYMAP
+                    self.game.keymap_selected = None
+                    self.game.keymap_await = None
+                elif i == 6:
                     self.game.state = GameState.HUD_EDIT
                     self.game.hud_edit_dirty = False
                     self.game.hud_edit_drag = None
                     self.game.hud_edit_target = "P1" if self.game.is_multiplayer_active() else "单机"
                     self._hud_edit_load_target(self.game.hud_edit_target)
-                elif i == 10:
+                elif i == 7:
                     self.game.config.save()
                     if getattr(self.game, 'settings_from_pause', False):
                         self.game.settings_from_pause = False
@@ -2886,6 +2860,82 @@ class UiMixin:
                         self.game.state = GameState.MENU
 
             btn.draw(self.screen, self.game.font_large, scale)
+
+    def _draw_keymap(self):
+        """v2.20.1 按键映射：点一行 → 按一个新键完成绑定（存 data/keybinds.json）"""
+        import keybind as _kb
+        scale = self.game.scale
+        sw = self.game.scaled_width
+        sh = self.game.scaled_height
+        self.screen.fill(VOID_BLACK)
+
+        title = self.game.font_title.render("按键映射（键控）", True, WHITE)
+        self.screen.blit(title, title.get_rect(center=(sw // 2, int(52 * scale))))
+        tip_txt = "点一行 → 按下新键完成绑定（同一键会自动从别的动作解绑）"
+        if getattr(self.game, "keymap_await", None):
+            tip_txt = "正在等待按键…（Esc 取消，本行当前：%s）" % _kb.key_name(
+                _kb.get(self.game.keymap_await))
+        tip = self.game.font.render(tip_txt, True, (200, 210, 230))
+        self.screen.blit(tip, tip.get_rect(center=(sw // 2, int(86 * scale))))
+
+        mouse_pos = pygame.mouse.get_pos()
+        mouse_pressed = pygame.mouse.get_pressed()
+        rows = _kb.actions()
+        row_h = 40
+        y0 = 118
+        col_x = 140
+        col_w = sw - 280
+        clip = pygame.Rect(col_x - 10, y0 - 6, col_w + 20, sh - y0 - 70)
+        self.screen.set_clip(clip)
+        for idx, (act, label, key) in enumerate(rows):
+            yy = int((y0 + idx * row_h) * scale)
+            rr = pygame.Rect(int(col_x * scale), yy, int(col_w * scale), int((row_h - 6) * scale))
+            waiting = (getattr(self.game, "keymap_await", None) == act)
+            sel = (getattr(self.game, "keymap_selected", None) == act)
+            bg = (70, 60, 30) if waiting else ((44, 44, 60) if sel else (28, 28, 38))
+            pygame.draw.rect(self.screen, bg, rr, border_radius=4)
+            pygame.draw.rect(self.screen, (90, 90, 120), rr, 1, border_radius=4)
+            _lab = self.game.font.render(label, True, (215, 220, 235))
+            self.screen.blit(_lab, (rr.x + 12, rr.centery - _lab.get_height() // 2))
+            _kv = "按下任意键…" if waiting else _kb.key_name(key)
+            _ks = self.game.font.render(_kv, True, (255, 220, 140) if waiting else (150, 220, 255))
+            self.screen.blit(_ks, (rr.right - _ks.get_width() - 14,
+                                   rr.centery - _ks.get_height() // 2))
+            if mouse_pressed[0] and rr.collidepoint(mouse_pos):
+                self.game.keymap_selected = act
+                self.game.keymap_await = act
+            # 触控：点一下即进入等待
+            try:
+                for _e in self.game.touch_events:
+                    if _e.get("type") == "down" and rr.collidepoint(_e.get("pos", (-1, -1))):
+                        self.game.keymap_selected = act
+                        self.game.keymap_await = act
+            except Exception:
+                pass
+        self.screen.set_clip(None)
+
+        # 恢复默认 + 返回
+        _btn_def = pygame.Rect(int((sw // 2 - 210) * scale), int((sh - 58) * scale),
+                               int(190 * scale), int(38 * scale))
+        _btn_back = pygame.Rect(int((sw // 2 + 20) * scale), int((sh - 58) * scale),
+                                int(190 * scale), int(38 * scale))
+        _was = getattr(self.game, "_keymap_btn_was", False)
+        for _r, _txt, _col in ((_btn_def, "恢复默认", (80, 70, 40)),
+                               (_btn_back, "返回设置", (60, 60, 80))):
+            pygame.draw.rect(self.screen, _col, _r, border_radius=4)
+            pygame.draw.rect(self.screen, (140, 140, 170), _r, 1, border_radius=4)
+            _t = self.game.font.render(_txt, True, WHITE)
+            self.screen.blit(_t, _t.get_rect(center=_r.center))
+        if mouse_pressed[0] and not _was:
+            if _btn_def.collidepoint(mouse_pos):
+                _kb.reset_defaults()
+                self.game.keymap_await = None
+            elif _btn_back.collidepoint(mouse_pos):
+                self.game.keymap_await = None
+                self.game.config.save()
+                self.game.state = GameState.SETTINGS
+                getattr(self.game, "sync_settings_sliders", lambda: None)()
+        self.game._keymap_btn_was = mouse_pressed[0]
 
     def _draw_hud_edit(self):
         """HUD触控按钮自定义布局编辑界面：拖动按钮调整位置（双人模式支持 P1/P2 独立编辑）"""
@@ -3143,6 +3193,7 @@ class UiMixin:
                     self.game._setup_touch_controls()
                     self.game._apply_hud_layout()
             self.game.state = GameState.SETTINGS
+            getattr(self.game, "sync_settings_sliders", lambda: None)()
         # ===== 保存/重置强反馈提示 =====
         fb = getattr(self.game, "hud_layout_feedback", None)
         if fb and pygame.time.get_ticks() < fb["expire"]:
@@ -3902,6 +3953,7 @@ class UiMixin:
                     # 进入设置，标记从暂停进入
                     self.game.settings_from_pause = True
                     self.game.state = GameState.SETTINGS
+                    getattr(self.game, "sync_settings_sliders", lambda: None)()
                 elif btn.text == "开发者面板":
                     # 开发者模式下面板开关（P1 面板）
                     self.game.dev_panel_open = not getattr(self.game, 'dev_panel_open', False)

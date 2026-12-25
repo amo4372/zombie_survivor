@@ -220,6 +220,8 @@ class RenderCore:
             self._draw_text_viewer()
         elif state == GameState.MOD_MANAGER:
             self._draw_mod_manager()
+        elif state == GameState.KEYMAP:
+            self._draw_keymap()
         elif state == GameState.UPDATE:
             self._draw_update()
         elif state == GameState.UPDATE_NOTES:

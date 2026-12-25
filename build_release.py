@@ -216,48 +216,21 @@ def add_pkg_compat(files_to_pack):
 
 
 def create_zip(version, files, changelog=""):
-    """创建发布zip包（内含 manifest.json 资源完整性清单：相对路径→md5+size）"""
-    import tempfile
+    """创建发布zip包（v2.20.1：不再生成资源完整性清单）"""
     os.makedirs(os.path.join(PROJECT_DIR, OUTPUT_DIR), exist_ok=True)
     zip_name = f"zombie_survivor_v{version}_update.zip"
     zip_path = os.path.join(PROJECT_DIR, OUTPUT_DIR, zip_name)
 
     # v2.2.5：RL 已完全移除——不再追加 onnx/npz 模型进发布包
     # 发布包 rl/ 白名单仅保留 map_format.py + 5 张地图（训练工具绝不上发布）
-
-    # 生成完整性清单（覆盖全部打包文件）
-    manifest = {"version": version, "files": {}}
-    for full_path, rel_path in files:
-        rel_s = rel_path.replace(os.sep, "/")
-        if rel_s == "assets/manifest.json":
-            continue  # 自引用：manifest 不校验自身
-        manifest["files"][rel_s] = {
-            "md5": _md5(full_path),
-            "size": os.path.getsize(full_path),
-        }
-    tmp_manifest = tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8', delete=False)
-    json.dump(manifest, tmp_manifest, ensure_ascii=False)
-    tmp_manifest.close()
-    # manifest 放 assets/ 内：旧版本更新器 copytree assets 时也会一并带过去，保证资源校验可用
-    manifest_arcname = os.path.join(f"zombie_survivor_v{version}", "assets", "manifest.json")
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-        zf.write(tmp_manifest.name, manifest_arcname)
         for full_path, rel_path in files:
-            # 在zip中创建顶层目录
             rel_s = rel_path.replace(os.sep, "/")
             if rel_s == "assets/manifest.json":
-                continue  # 防重复：zip 内 manifest 由临时文件唯一写入
+                continue  # 历史残留清单不进包
             arcname = os.path.join(f"zombie_survivor_v{version}", rel_path)
             zf.write(full_path, arcname)
             print(f"  [打包] {rel_path}")
-    os.unlink(tmp_manifest.name)
-    # v2.0.11：同时写入本地 assets/manifest.json（开发/校验环境可用，已 gitignore）
-    try:
-        with open(os.path.join(PROJECT_DIR, "assets", "manifest.json"), "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False)  # 与 zip 内 manifest 字节一致
-    except Exception:
-        pass
-    print(f"  [清单] manifest.json ({len(manifest['files'])} 个文件 MD5+大小)")
 
     size_mb = os.path.getsize(zip_path) / (1024 * 1024)
     print(f"\n[完成] 发布包已生成: {zip_name}")

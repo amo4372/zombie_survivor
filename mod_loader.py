@@ -30,16 +30,26 @@ class ModInfo:
 
 
 class ModHook:
-    """钩子系统 - 允许 mod 注册回调函数"""
+    """钩子系统 - 允许 mod 注册回调函数
+
+    v2.20.1：记录每个回调的归属 mod，支持运行时热启用/禁用
+    （禁用的 mod 回调不再触发，但模块对象与状态保留，重新启用即刻恢复）。
+    """
     
     def __init__(self):
         self._hooks: Dict[str, List[Callable]] = {}
         self.mod_api = None  # 全局 ModAPI 引用，在模块底部设置
+        self.owner_stack: List[str] = []   # load_mod 执行 register 期间记录归属
     
     def register(self, hook_name: str, callback: Callable):
-        """注册钩子回调"""
+        """注册钩子回调（自动打上当前 mod 归属）"""
         if hook_name not in self._hooks:
             self._hooks[hook_name] = []
+        try:
+            if self.owner_stack and not hasattr(callback, "_mod_owner"):
+                callback._mod_owner = self.owner_stack[-1]
+        except Exception:
+            pass
         self._hooks[hook_name].append(callback)
     
     def _inject_globals(self, callback):
@@ -72,10 +82,13 @@ class ModHook:
                         pass
 
     def trigger(self, hook_name: str, *args, **kwargs) -> List[Any]:
-        """触发钩子，返回所有回调的结果"""
+        """触发钩子，返回所有回调的结果（跳过被禁用 mod 的回调）"""
         results = []
         if hook_name in self._hooks:
             for callback in self._hooks[hook_name]:
+                _owner = getattr(callback, "_mod_owner", None)
+                if _owner is not None and not is_mod_enabled(_owner):
+                    continue
                 self._inject_globals(callback)
                 try:
                     result = callback(*args, **kwargs)
@@ -88,6 +101,16 @@ class ModHook:
     def clear(self):
         """清除所有钩子"""
         self._hooks.clear()
+
+    def drop_owner(self, mod_id: str):
+        """移除某个 mod 注册的全部回调（卸载用）"""
+        for name in list(self._hooks.keys()):
+            kept = [cb for cb in self._hooks[name]
+                    if getattr(cb, "_mod_owner", None) != mod_id]
+            if kept:
+                self._hooks[name] = kept
+            else:
+                del self._hooks[name]
 
 
 # 全局钩子实例
@@ -226,6 +249,7 @@ def load_mod(mod_path: str) -> Optional[ModInfo]:
         # 调用 register 函数
         # v2.0.11：注入当前 mod id，供 mod_api 数据存储 API 使用
         mod_api._current_mod_id = mod_id
+        mod_hooks.owner_stack.append(mod_id)
         try:
             module.register(mod_hooks)
             # 如果 register 中设置了 info 属性
@@ -238,6 +262,12 @@ def load_mod(mod_path: str) -> Optional[ModInfo]:
             mod_api._current_mod_id = None
             print(f"[Mod] {mod_id} register 错误: {e}")
             return None
+        finally:
+            try:
+                if mod_hooks.owner_stack and mod_hooks.owner_stack[-1] == mod_id:
+                    mod_hooks.owner_stack.pop()
+            except Exception:
+                pass
         
         print(f"[Mod] 已加载: {mod_info.name} v{mod_info.version} by {mod_info.author}")
         return mod_info
@@ -285,9 +315,141 @@ def get_loaded_mods() -> List[ModInfo]:
 
 
 def toggle_mod(mod_id: str, enabled: bool):
-    """启用/禁用 mod（需要重启游戏生效）"""
+    """仅写配置文件（不改运行状态，兼容旧调用）"""
     _mods_enabled[mod_id] = enabled
     _save_mods_config()
+
+
+# ======================================================================
+# v2.20.1：Mod 热启用 / 热禁用（无需重启游戏）
+# ======================================================================
+
+_RUNTIME_DISABLED: set = set()
+
+
+def is_mod_enabled(mod_id: str) -> bool:
+    """当前是否处于启用状态（配置 + 运行时开关都算）"""
+    if mod_id is None:
+        return True
+    if mod_id in _RUNTIME_DISABLED:
+        return False
+    # 未写配置时默认启用
+    return bool(_mods_enabled.get(mod_id, True))
+
+
+def is_mod_loaded(mod_id: str) -> bool:
+    return any(m.id == mod_id for m in _loaded_mods)
+
+
+def _find_mod_path(mod_id: str):
+    mods_dir = get_mods_dir()
+    cand = os.path.join(mods_dir, mod_id + ".py")
+    if os.path.isfile(cand):
+        return cand
+    cand_dir = os.path.join(mods_dir, mod_id, "__init__.py")
+    if os.path.isfile(cand_dir):
+        return cand_dir
+    return None
+
+
+def set_mod_enabled(mod_id: str, enabled: bool) -> bool:
+    """热启用/禁用某个 mod，立即生效。返回操作后是否处于启用状态。
+
+    - 禁用：立刻停止该 mod 的全部钩子回调，并清掉它写在 HUD 数据板上的条目；
+      模块对象保留，重新启用立即恢复（不会丢 mod 的运行时状态）。
+    - 启用：若此前从未加载（启动时就是禁用状态），当场加载并注册钩子。
+    """
+    global _mods_enabled
+    if not mod_id:
+        return False
+    _mods_enabled[mod_id] = bool(enabled)
+    _save_mods_config()
+    if enabled:
+        _RUNTIME_DISABLED.discard(mod_id)
+        if not is_mod_loaded(mod_id):
+            path = _find_mod_path(mod_id)
+            if path:
+                info = load_mod(path)
+                if info:
+                    if os.path.basename(os.path.dirname(path)) == mod_id:
+                        info.id = mod_id
+                    info.enabled = True
+                    if not is_mod_loaded(mod_id):
+                        _loaded_mods.append(info)
+                    _reapply_enabled_state(info)
+        for m in _loaded_mods:
+            if m.id == mod_id:
+                m.enabled = True
+    else:
+        _RUNTIME_DISABLED.add(mod_id)
+        for m in _loaded_mods:
+            if m.id == mod_id:
+                m.enabled = False
+        try:
+            hud_clear_owner(mod_id)
+            # 停掉该 mod 开的数据桥，避免端口被占
+            if _BRIDGE_OWNER.get("id") == mod_id:
+                stop_data_bridge()
+        except Exception:
+            pass
+    return is_mod_enabled(mod_id)
+
+
+def _reapply_enabled_state(mod_info):
+    """刚加载的 mod 若被配置为禁用，立即置于禁用态"""
+    if not is_mod_enabled(mod_info.id):
+        _RUNTIME_DISABLED.add(mod_info.id)
+        mod_info.enabled = False
+
+
+def set_all_mods_enabled(enabled: bool):
+    """一键全开/全关（开发者面板用）"""
+    for info in get_all_available_mods():
+        set_mod_enabled(info.id, enabled)
+        info.enabled = bool(enabled)
+
+
+def reload_mod(mod_id: str) -> bool:
+    """热重载单个 mod（改完 mod 源码不用重启游戏）"""
+    path = _find_mod_path(mod_id)
+    if not path:
+        return False
+    was_enabled = is_mod_enabled(mod_id)
+    unload_mod(mod_id)
+    if not was_enabled:
+        return True
+    info = load_mod(path)
+    if not info:
+        return False
+    if not is_mod_loaded(mod_id):
+        _loaded_mods.append(info)
+    return True
+
+
+def unload_mod(mod_id: str):
+    """卸载 mod：移除钩子与列表项（HUD 数据一并清空）"""
+    mod_hooks.drop_owner(mod_id)
+    _loaded_mods[:] = [m for m in _loaded_mods if m.id != mod_id]
+    try:
+        hud_clear_owner(mod_id)
+    except Exception:
+        pass
+
+
+def mod_status() -> List[Dict[str, Any]]:
+    """供 UI 使用的 mod 状态快照"""
+    out = []
+    for info in get_all_available_mods():
+        out.append({
+            "id": info.id,
+            "name": info.name,
+            "version": info.version,
+            "author": info.author,
+            "description": info.description,
+            "enabled": is_mod_enabled(info.id),
+            "loaded": is_mod_loaded(info.id),
+        })
+    return out
 
 
 def trigger_hook(hook_name: str, *args, **kwargs) -> List[Any]:
@@ -314,9 +476,13 @@ import threading as _threading
 import time as _time
 
 _MOD_DATA_LOCK = _threading.RLock()
-MOD_HUD = {}       # key -> {text,label,color,order,ts}
+MOD_HUD = {}       # key -> {text,label,color,order,ts,owner}
 MOD_BUS = {}       # key -> value
 MOD_HUD_MAX = 8    # 数据板最多显示 8 行，避免糊满屏幕
+_BRIDGE_OWNER = {"id": None}   # 数据桥由哪个 mod 启动（禁用该 mod 时自动关闭）
+
+# v2.20.1：数据总线里按 mod 记录写入的 key，禁用时一并清理
+MOD_BUS_OWNER = {}   # key -> mod_id
 
 
 def hud_set(key, text, label=None, color=None, order=0):
@@ -331,12 +497,18 @@ def hud_set(key, text, label=None, color=None, order=0):
             color = tuple(int(c) for c in color[:3])
         except Exception:
             color = None
+    _owner = None
+    try:
+        _owner = getattr(mod_api, "_current_mod_id", None)
+    except Exception:
+        _owner = None
     with _MOD_DATA_LOCK:
         MOD_HUD[str(key)] = {"text": "" if text is None else str(text),
                              "label": None if label is None else str(label),
                              "color": color,
                              "order": float(order or 0),
-                             "ts": _time.time()}
+                             "ts": _time.time(),
+                             "owner": _owner}
         # 超出上限时丢掉最旧的一项
         if len(MOD_HUD) > MOD_HUD_MAX:
             _old = min(MOD_HUD.items(), key=lambda kv: kv[1].get("ts", 0))[0]
@@ -352,6 +524,18 @@ def hud_clear(key=None):
             MOD_HUD.pop(str(key), None)
 
 
+def hud_clear_owner(mod_id):
+    """清掉某个 mod 写进数据板的全部条目（热禁用/卸载时用）"""
+    if not mod_id:
+        return
+    with _MOD_DATA_LOCK:
+        for k in [k for k, v in MOD_HUD.items() if v.get("owner") == mod_id]:
+            MOD_HUD.pop(k, None)
+        for k in [k for k, o in MOD_BUS_OWNER.items() if o == mod_id]:
+            MOD_BUS_OWNER.pop(k, None)
+            MOD_BUS.pop(k, None)
+
+
 def hud_snapshot():
     """返回按 order 排好序的数据板内容（渲染层用）"""
     with _MOD_DATA_LOCK:
@@ -362,8 +546,15 @@ def hud_snapshot():
 
 def bus_set(key, value):
     """写入数据总线（线程安全）"""
+    _owner = None
+    try:
+        _owner = getattr(mod_api, "_current_mod_id", None)
+    except Exception:
+        _owner = None
     with _MOD_DATA_LOCK:
         MOD_BUS[str(key)] = value
+        if _owner:
+            MOD_BUS_OWNER[str(key)] = _owner
 
 
 def bus_get(key, default=None):
@@ -470,6 +661,10 @@ def start_data_bridge(port=8765, host="127.0.0.1"):
         _t = _threading.Thread(target=_srv.serve_forever, name="mod-data-bridge", daemon=True)
         _t.start()
         _BRIDGE.update({"server": _srv, "thread": _t, "port": int(_srv.server_address[1])})
+        try:
+            _BRIDGE_OWNER["id"] = getattr(mod_api, "_current_mod_id", None)
+        except Exception:
+            _BRIDGE_OWNER["id"] = None
         print("[Mod] 数据桥已启动: http://%s:%d/push" % (host, _BRIDGE["port"]))
         return _BRIDGE["port"]
     except Exception as _e:
@@ -487,6 +682,7 @@ def stop_data_bridge():
     except Exception:
         pass
     _BRIDGE.update({"server": None, "thread": None, "port": 0})
+    _BRIDGE_OWNER["id"] = None
 
 
 # 可用钩子名称常量
