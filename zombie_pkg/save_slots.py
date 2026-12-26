@@ -93,6 +93,45 @@ class SaveStore(object):
     def exists(self, slot_id):
         return os.path.exists(self.path_of(slot_id))
 
+    # ---------------- v2.22.0 命名多槽 ----------------
+    def new_slot_id(self, mode="endless"):
+        """生成一个新的槽名（同一模式/难度可以同时存在很多份）
+
+        旧版「一模式一槽」= 一局开始就把上一局覆盖掉；现在每次「保存」
+        只要选择"另存为新档"就落一个新文件，文件名带时间戳保证唯一。
+        """
+        base = "%s_%s" % (str(mode or "endless"), time.strftime("%Y%m%d_%H%M%S"))
+        sid = base
+        n = 2
+        while self.exists(sid):
+            sid = "%s_%d" % (base, n)
+            n += 1
+        return sid
+
+    def name_of(self, meta):
+        """列表页标题：玩家起的名字优先，没有就用「模式 + 时间」"""
+        meta = meta or {}
+        nm = str(meta.get("name") or "").strip()
+        if nm:
+            return nm
+        mode = str(meta.get("mode") or "legacy")
+        try:
+            ts = float(meta.get("saved_at") or 0)
+        except Exception:
+            ts = 0.0
+        when = time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else ""
+        return ("%s %s" % (MODE_LABEL.get(mode, mode), when)).strip()
+
+    def suggest_name(self, mode="endless", store_list=None):
+        """给输入框一个默认名字：模式 + 序号（同名允许，只是默认不重复）"""
+        label = MODE_LABEL.get(str(mode or "endless"), str(mode or "存档"))
+        used = 0
+        for it in (store_list or []):
+            nm = str(it.get("name") or "")
+            if nm.startswith(label):
+                used += 1
+        return "%s %d" % (label, used + 1)
+
     def export_dir(self):
         """导出落点：优先外部可访问目录（手机上文件管理器能找到）"""
         cands = []

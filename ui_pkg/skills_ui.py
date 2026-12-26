@@ -214,6 +214,25 @@ class SkillCaster:
     def get_scaled_pos(self, scale=1.0):
         return (self.base_x * scale, self.base_y * scale, self.base_radius * scale)
 
+    def get_scaled_pos(self, scale=1.0):
+        return (self.base_x * scale, self.base_y * scale, self.base_radius * scale)
+
+    def cancel(self):
+        """v2.22.0：取消本次长按预瞄（HUD「取消」按钮 / 取消键）。
+
+        与「抬手」不同：不产生 just_released，因此不会释放技能/投掷物，
+        只是把按钮的按压/瞄准状态清干净（手指后续抬起也不会误触发）。
+        """
+        self.pressed = False
+        self.touch_id = None
+        self.is_aiming = False
+        self.just_released = False
+        self.was_aiming_on_release = False
+        self.knob_offset_x = 0
+        self.knob_offset_y = 0
+        self.distance_ratio = 1.0
+        self.last_pos = None
+
     def set_player_pos(self, px, py, cx, cy):
         self.player_x = px
         self.player_y = py

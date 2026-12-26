@@ -133,6 +133,8 @@ class Config:
         self.hud_layout = {}  # HUD触控按钮自定义布局：{控件名: [base_x, base_y]}（单机模式）
         self.mp_p1_layout = {}  # 双人模式 P1 触控布局（独立于单机）
         self.p2_hud_layout = {}  # 双人模式 P2 触控布局
+        # v2.22.0：同屏 3/4 人时每人一套布局（键 "1".."4"，值为 {控件名: [x,y,scale,alpha]}）
+        self.slot_hud_layouts = {}
         self.hud_layout_version = 0  # HUD 布局方案版本：v2.0.6 起=2（双人默认布局大改，旧布局需重置）
         # v2.5.7 同屏多人房间配置持久化（名字/武器/角色/阵营）：
         #   此前每次进房间配置页都要重选一遍，这里保存到 config.json
@@ -190,6 +192,15 @@ class Config:
                     _p2 = data.get("p2_hud_layout", {})
                     if isinstance(_p2, dict):
                         self.p2_hud_layout = {k: list(v) for k, v in _p2.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
+                    # v2.22.0：同屏 3/4 人的逐槽位布局
+                    _sl = data.get("slot_hud_layouts", {})
+                    if isinstance(_sl, dict):
+                        self.slot_hud_layouts = {}
+                        for _k, _v in _sl.items():
+                            if isinstance(_v, dict):
+                                self.slot_hud_layouts[str(_k)] = {
+                                    _kk: list(_vv) for _kk, _vv in _v.items()
+                                    if isinstance(_vv, (list, tuple)) and len(_vv) >= 2}
                     self.hud_layout_version = data.get("hud_layout_version", 0)
                     # v2.9.39：getattr 兜底 + 结构校验，损坏的 hud_bars 不再拖垮整份配置
                     _hb = data.get("hud_bars")
@@ -242,6 +253,7 @@ class Config:
             "hud_bars": getattr(self, "hud_bars", {}),
             "mp_p1_layout": self.mp_p1_layout,
             "p2_hud_layout": self.p2_hud_layout,
+            "slot_hud_layouts": getattr(self, 'slot_hud_layouts', {}) or {},
             "hud_layout_version": getattr(self, 'hud_layout_version', 2),
             "mp_room_cfgs": getattr(self, 'mp_room_cfgs', {}) or {},
         }
@@ -953,15 +965,14 @@ class GameCore:
         """
         try:
             _sc = max(0.01, float(self.scale))
-            _vw = self.scaled_width / _sc
-            _vh = self.scaled_height / _sc
+            # v2.22.0：同屏多人一律按「每个槽位自己的视口矩形」算视口宽高
+            # （2 人=左右半屏全高，3-4 人=2x2 象限），不再只有"按人数切宽度"这一种
             if (self.is_multiplayer_active()
                     and getattr(self, 'multiplayer_mode', '') == 'same_screen'):
-                _n = 2
-                for _i in (3, 4):
-                    if getattr(self, f"player{_i}", None) is not None:
-                        _n += 1
-                _vw = (self.scaled_width / max(1, _n)) / _sc
+                self.sync_local_viewports()
+                return
+            _vw = self.scaled_width / _sc
+            _vh = self.scaled_height / _sc
             for _cam in (getattr(self, 'camera', None), getattr(self, 'camera2', None),
                          getattr(self, 'camera3', None), getattr(self, 'camera4', None)):
                 if _cam is not None:
@@ -1381,8 +1392,18 @@ class GameCore:
                 # 用掉即清，避免退出联机后单机局继续被这张图钉死
                 self.net_force_map = None
 
+            # v2.22.0 地图种子：本局地形唯一的随机源。读档时由 _pending_map_seed
+            # 注入同一个 seed，于是障碍物/草丛布局和存档前一模一样（旧版每次
+            # 重新开局都用全局 random → 读档后地图全变，玩家报的就是这个）。
+            _seed = getattr(self, "_pending_map_seed", None)
+            self._pending_map_seed = None
+            try:
+                self.map_seed = int(_seed) if _seed else random.randint(1, 2147483646)
+            except Exception:
+                self.map_seed = None
             # v2.4.0 全模式有限大地图（12000² 正方形）：删除无限地图
-            self.world = GameWorld(map_type=self.current_map, limited=True)
+            self.world = GameWorld(map_type=self.current_map, limited=True,
+                                   seed=self.map_seed)
             # v2.15.2：让僵尸 AI 能从世界反查 game，读取机动支援单位
             try:
                 self.world.game = self
@@ -1556,21 +1577,42 @@ class GameCore:
                     setattr(self, f"player{_i}", None)
                     setattr(self, f"camera{_i}", None)
                 if self.multiplayer_mode == "same_screen":
-                    # v2.2.7 同屏 N 人：coop_player_count(2-4)，3/4 号位 AI 队友补位
-                    _ccnt = int(getattr(self, 'coop_player_count', 2) or 2)
-                    # v2.2.9 出生点四向分散：P1(0,0) P2(右) P3(上) P4(左)
+                    # v2.22.0：同屏 2-4 人全部由**人类**操控（coop_player_count = 本机人数）
+                    _ccnt = max(2, min(4, int(getattr(self, 'coop_player_count', 2) or 2)))
+                    self.coop_player_count = _ccnt
+                    self.human_player_count = _ccnt
+                    # v2.22.0：3/4 人是 2x2 网格，窗口不足 1280x720 时更本看不清 ——
+                    # 桌面端自动把窗口放大到能显示四宫格的尺寸（安卓保持全屏不动）
+                    if _ccnt >= 3 and not getattr(self, "is_android", False):
+                        try:
+                            _cw, _ch = self.screen.get_size()
+                            _tw = max(BASE_WIDTH, int(_cw))
+                            _th = max(BASE_HEIGHT, int(_ch))
+                            _nw = min(int(getattr(self, "native_width", _tw) or _tw), _tw)
+                            _nh = min(int(getattr(self, "native_height", _th) or _th), _th)
+                            if (_nw, _nh) != (_cw, _ch) and _nw > 0 and _nh > 0:
+                                self._apply_resize(_nw, _nh)
+                        except Exception:
+                            pass
+                    # 出生点四向分散：P2 右 / P3 下 / P4 左，且逐个过地形校验
                     for _i, _off in ((3, (0, 140)), (4, (-140, 0))):
-                        if _ccnt >= _i:
+                        if _ccnt < _i:
+                            continue
+                        try:
+                            _pw = getattr(self, f'selected_weapon_p{_i}', None) or self.selected_weapon
+                            _sx, _sy = (self.player.x + _off[0], self.player.y + _off[1])
                             try:
-                                _pw = getattr(self, f'selected_weapon_p{_i}', None) or self.selected_weapon
-                                setattr(self, f"player{_i}", Player(
-                                    self.player.x + _off[0], self.player.y + _off[1], start_weapon=_pw,
-                                    start_weapon_level=1))
-                                _cam = Camera(BASE_WIDTH // 2, BASE_HEIGHT)
-                                _cam.shake_enabled = self.config.screen_shake
-                                setattr(self, f"camera{_i}", _cam)
-                            except Exception as _e:
-                                logger.warning(f"创建同屏补位玩家失败: {_e}")
+                                _sx, _sy = self.safe_spawn_point(_sx, _sy, size=40.0)
+                            except Exception:
+                                pass
+                            setattr(self, f"player{_i}", Player(
+                                _sx, _sy, start_weapon=_pw,
+                                start_weapon_level=int(getattr(self, f'selected_weapon_p{_i}_level', 1) or 1)))
+                            _cam = Camera(BASE_WIDTH // 2, BASE_HEIGHT)
+                            _cam.shake_enabled = self.config.screen_shake
+                            setattr(self, f"camera{_i}", _cam)
+                        except Exception as _e:
+                            logger.warning(f"创建同屏第 {_i} 位玩家失败: {_e}")
                 # v2.2.7/8 PvPvE 阵营分配：
                 # pvp_enabled=False → nPvE（全体同阵营 0，纯合作抗僵尸）
                 # pvp_enabled=True + pvp_teams=N → aPvbPv...vE
@@ -1745,7 +1787,7 @@ class GameCore:
             self.state = GameState.PLAYING
             # v2.9.17：按房间配置创建玩家 AI（人类数决定渲染方式）
             try:
-                self.setup_bots(2 if self.multiplayer_mode == "same_screen" else 1)
+                self.setup_bots(self.human_player_count if self.multiplayer_mode == "same_screen" else 1)
                 # v2.9.20：全部玩家（含 AI）创建完成后统一按阵营分散出生点
                 try:
                     self._scatter_player_spawns()
@@ -1759,6 +1801,16 @@ class GameCore:
             try:
                 if self.is_multiplayer_active() and getattr(self, 'records', None) is not None:
                     self.records.add_mp_stat("mp_games")
+            except Exception:
+                pass
+            # v2.22.0：玩家/控件/摄像机全部就位后，刷新同屏各槽位技能默认选中，
+            # 并把每台摄像机的视口宽度对齐各自的可视矩形（否则 P1..P4 视野比例不一致）
+            try:
+                self._refresh_local_slot_state()
+            except Exception:
+                pass
+            try:
+                self._sync_camera_viewports()
             except Exception:
                 pass
             self._start_intro_dialogue()
@@ -2549,28 +2601,14 @@ class GameCore:
 
     # ==================== v2.5.1 阵营载具乘坐 ====================
     def _find_board_candidate(self, player):
-        """找玩家附近（<140px）同阵营存活载具：合作模式全队可坐，PvP 仅同阵营"""
-        try:
-            if getattr(player, 'vehicle', None) is not None or getattr(player, 'riding_vehicle', None) is not None:
-                return None
-            pv = self.is_multiplayer_active()
-            if not pv:
-                return None
-            pteam = getattr(player, 'team_id', 0)
-            for _other in self._alive_players():
-                if _other is player:
-                    continue
-                _v = getattr(_other, 'vehicle', None)
-                if _v is None or not getattr(_v, 'alive', False):
-                    continue
-                # 合作模式（pvp_enabled=False）或同阵营：可乘坐
-                if self.pvp_enabled and getattr(_v, 'owner_team', 0) != pteam:
-                    continue
-                if math.hypot(_v.x - player.x, _v.y - player.y) < 140.0:
-                    return _v
-            return None
-        except Exception:
-            return None
+        """找玩家附近（<150px）同阵营存活载具：合作模式全队可坐，PvP 仅同阵营
+
+        v2.22.0：整段逻辑收敛到 LocalFourMixin._board_candidate_for ——
+        旧实现在这里读 `self.pvp_enabled`（Game 上并不存在这个属性），
+        AttributeError 被 except 吞掉后**永远返回 None**，
+        于是"多人模式载具坐不上去"。
+        """
+        return self._board_candidate_for(player)
 
     def _board_vehicle(self, player, veh):
         """上车：同阵营玩家进入载具成为乘客"""
@@ -2581,7 +2619,8 @@ class GameCore:
                 return False
             if not getattr(veh, 'alive', False):
                 return False
-            if self.pvp_enabled and getattr(veh, 'owner_team', 0) != getattr(player, 'team_id', 0):
+            # v2.22.0：PvP 判定统一读 config（旧代码 self.pvp_enabled 恒抛异常 → 上车永远 False）
+            if self._pvp_on() and int(getattr(veh, 'owner_team', 0) or 0) != int(getattr(player, 'team_id', 0) or 0):
                 return False
             if veh.add_passenger(player):
                 self.particles.spawn_explosion(player.x, player.y, (0, 190, 255), 16)

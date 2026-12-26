@@ -224,6 +224,10 @@ class HudMixin:
         from zombie_pkg.mix_block import BLOCK_STICK_X, BLOCK_STICK_Y, BLOCK_STICK_R
         # 独立持有：不进 touch_buttons，避免被通用按钮循环 handle_touch 抢绑手指
         self.block_stick = BlockStick(BLOCK_STICK_X, BLOCK_STICK_Y, BLOCK_STICK_R)
+        # v2.22.0：单机也装配「乘坐 / 取消」（乘坐多人局才有意义，取消长按预瞄随时有用）
+        _ex = self.make_extra_buttons(1, 0, 0, compress=False)
+        self.board_btn = _ex["board"]
+        self.cancel_btn = _ex["cancel"]
         # 触控模式下显示按钮，键盘模式下隐藏
         self.throwable_caster.visible = (self.config.control_mode == ControlMode.TOUCH or getattr(self, 'is_android', False))
         # 投掷物选择系统
@@ -277,7 +281,8 @@ class HudMixin:
         _set(self.skill_caster, "skill_caster")
         _set(self.throwable_switch_btn, "throwable_switch")
         _set(self.throwable_caster, "throwable_caster")
-        _set(self.block_stick, "block")
+        _set(getattr(self, "board_btn", None), "board")
+        _set(getattr(self, "cancel_btn", None), "cancel")
         # v2.12.1：不再强制拆分布局。玩家可以在 HUD 编辑器里把瞄准摇杆
         # 和射击按钮放到任意位置（包括重新叠在一起），这里不做任何迁移。
 
@@ -289,31 +294,28 @@ class HudMixin:
                 layout[key] = [int(ctrl.base_x), int(ctrl.base_y),
                                round(float(getattr(ctrl, "size_scale", 1.0) or 1.0), 2),
                                int(getattr(ctrl, "alpha", 255) or 255)]
-        if target == "P2" and self.p2_controls:
-            c2 = self.p2_controls
-            _put(c2["joystick"], "joystick")
-            _put(c2["aim"], "aim")
-            _put(c2["shoot"], "shoot")
-            _put(c2["pause"], "pause")
-            _put(c2["sprint"], "sprint")
-            _put(c2["skill_selector"], "skill_selector")
-            _put(c2["skill_caster"], "skill_caster")
-            _put(c2["throwable_switch"], "throwable_switch")
-            _put(c2["throwable_caster"], "throwable_caster")
-            _put(c2.get("block"), "block")
-            self.config.p2_hud_layout = layout
+        _slot_i = 0
+        if isinstance(target, str) and target.startswith("P") and target[1:].isdigit():
+            _slot_i = int(target[1:])
+        if _slot_i >= 2 and self.controls_of_slot(_slot_i):
+            for _k in ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
+                       "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel"):
+                _put(self.control_of_slot(_slot_i, _k), _k)
+            # v2.22.0：每人一套布局（3/4 人拓扑与 2 人不同，不能互相覆盖）
+            _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
+            _all[str(_slot_i)] = layout
+            self.config.slot_hud_layouts = _all
+            if _slot_i == 2:
+                self.config.p2_hud_layout = layout
         elif target == "P1":
-            _put(self.joystick, "joystick")
-            _put(self.aim_button, "aim")
-            _put(self.touch_buttons.get("shoot"), "shoot")
-            _put(self.touch_buttons.get("pause"), "pause")
-            _put(self.touch_buttons.get("sprint"), "sprint")
-            _put(self.skill_selector, "skill_selector")
-            _put(self.skill_caster, "skill_caster")
-            _put(self.throwable_switch_btn, "throwable_switch")
-            _put(self.throwable_caster, "throwable_caster")
-            _put(self.block_stick, "block")
+            for _k in ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
+                       "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel"):
+                _put(self.control_of_slot(1, _k), _k)
             self.config.mp_p1_layout = layout
+            # v2.22.0：P1 也存一份槽位布局（3/4 人拓扑用）
+            _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
+            _all["1"] = layout
+            self.config.slot_hud_layouts = _all
         else:
             _put(self.joystick, "joystick")
             _put(self.aim_button, "aim")
@@ -324,7 +326,8 @@ class HudMixin:
             _put(self.skill_caster, "skill_caster")
             _put(self.throwable_switch_btn, "throwable_switch")
             _put(self.throwable_caster, "throwable_caster")
-            _put(self.block_stick, "block")
+            _put(getattr(self, "board_btn", None), "board")
+            _put(getattr(self, "cancel_btn", None), "cancel")
             self.config.hud_layout = layout
         self.config.save()
         logger.info(f"HUD布局已保存({target}): {len(layout)} 个控件")

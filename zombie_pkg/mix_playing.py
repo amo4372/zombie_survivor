@@ -1486,6 +1486,11 @@ class PlayingMixin:
 
             # v2.12.0：瞄准摇杆（只改朝向，不再开火）
             self.aim_button.handle_touch(_tev, self.scale)
+            # v2.22.0：P1 的「乘坐 / 取消」按钮（触控）
+            try:
+                self._handle_slot_action_buttons(1, _tev)
+            except Exception:
+                pass
             mouse_angle = self.aim_button.get_angle()
             # 只有手指真的拖出了死区才改朝向；点一下中心不会让人物乱转。
             _aim_has_dir = bool(self.aim_button.active and (
@@ -4121,26 +4126,16 @@ class PlayingMixin:
         #   · 期间松开的摇杆/射击手指事件被丢掉，控制权回来时摇杆 touch_id
         #     指向一根已经不存在的手指 → 摇杆卡死（用户报的"猎隼后摇杆卡死"）。
         # 现在输入永远处理，只把"位移"在 _update_player2 内部清零。
-        _gr2_cam = self.missile_of(getattr(self, "player2", None))
-        if _gr2_cam and self.camera2:
-            self.camera2.follow(_gr2_cam["x"], _gr2_cam["y"], dt, bounds=_wbo)
-            if not getattr(self.player2, 'upgrade_paused', False):
-                self._update_player2(dt)
-        elif self.player2 and self.camera2:
-            self.camera2.follow(self.player2.x, self.player2.y, dt, bounds=_wbo)
-            # v2.1.3：P2 升级选卡时暂停 P2 游戏进程（怪物已脱锁，选卡完成后恢复）
-            if not (self.player2 is not None and getattr(self.player2, 'upgrade_paused', False)):
-                self._update_player2(dt)
-        # v2.2.7：3/4 号玩家（同屏补位 / AI 队友）更新
+        # v2.22.0：同屏 1-4 人统一按槽位更新（P3/P4 复用 P2 的完整输入/技能逻辑）
+        _lhc = self.local_human_count() if getattr(self, 'multiplayer_mode', None) == 'same_screen' else 1
+        if _lhc >= 2 and self.player2 is not None and self.camera2 is not None:
+            self._update_local_slot(2, dt)
         for _i in (3, 4):
-            _pn = getattr(self, f"player{_i}", None)
-            _cam = getattr(self, f"camera{_i}", None)
-            if _pn is not None and _cam is not None:
-                _cam.follow(_pn.x, _pn.y, dt, bounds=_wbo)
+            if _lhc >= _i and self.player_of_slot(_i) is not None:
                 try:
-                    self._update_ai_companion(_pn, dt)
-                except Exception:
-                    pass
+                    self._update_local_slot(_i, dt)
+                except Exception as _e4:
+                    logger.warning("P%d 更新异常: %s" % (_i, _e4))
 
         if getattr(self, "net_role", None) == "client":
             # v2.10.5：客户端不跑救援/死亡判定。倒地、永久死亡、团灭全部由主机

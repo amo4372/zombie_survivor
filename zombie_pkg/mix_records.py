@@ -95,6 +95,15 @@ mod_loader.mod_hooks._global_classes = {
     "Enemy": Enemy,
 }
 
+def _ss_mode_key(game):
+    """本局归到哪个存档模式（story/endless/timed/splitscreen/net）"""
+    try:
+        from . import save_slots as _ss
+        return _ss.mode_key_of_game(game)
+    except Exception:
+        return "endless"
+
+
 class Config:
     def __init__(self):
         self.control_mode = ControlMode.KEYBOARD
@@ -197,11 +206,20 @@ class Config:
 logger = GameLogger()
 
 class RecordsMixin:
-    def save_game_state(self):
-        """保存当前对局状态到文件（退出时自动调用）"""
+    def save_game_state(self, name=None, slot_id=None, new_slot=False):
+        """保存当前对局状态
+
+        v2.22.0：从「一模式一槽自动写」改成**命名多槽**：
+          * `slot_id=None, new_slot=False` → 覆盖本局当前槽（没有就新建）
+          * `new_slot=True` → 永远新建一份（同名允许，靠时间戳区分文件）
+          * `name` → 玩家在保存面板里起的名字
+        阵亡/失败结算时会由 `discard_current_save()` 把这个槽删掉。
+        """
         import json
         try:
-            if self.state != GameState.PLAYING or self.player is None:
+            # v2.22.0：暂停里也能存（用户在暂停菜单点「保存进度」时 state=PAUSED，
+            # 旧守卫只放行 PLAYING → 面板点确认必然失败）
+            if self.state not in (GameState.PLAYING, GameState.PAUSED) or self.player is None:
                 return False
             save_data = {
                 "game_mode": self.config.game_mode.name if hasattr(self.config.game_mode, 'name') else str(self.config.game_mode),
@@ -229,6 +247,7 @@ class RecordsMixin:
                 "special_event_triggered": getattr(self, 'special_event_triggered', False),
                 "story_collected": list(getattr(self, 'story_collected_fragments', [])),
                 "current_map_index": getattr(self, 'current_map_index', 0),
+                "map_seed": getattr(self, 'map_seed', None),
                 "weapons": [w.weapon_type.name if hasattr(w.weapon_type, 'name') else str(w.weapon_type) 
                            for w in self.player.weapons],
                 "current_weapon_idx": getattr(self.player, "current_weapon_idx", 0),
@@ -250,14 +269,28 @@ class RecordsMixin:
                 "enemies": self._serialize_enemies(),
                 "save_time": __import__('datetime').datetime.now().isoformat(),
             }
-            # v2.21.0：写入「本模式自己的槽」。以前全模式共用一个 savegame.zss，
-            # 谁最后退出谁覆盖谁；现在 story/endless/timed/splitscreen/net 各一个槽。
-            meta = self._build_save_meta(save_data)
-            slot = meta.get("slot_id") or "endless"
+            # v2.22.0：命名多槽。文件才是真相，meta 里额外带一份可改的名字。
             store = getattr(self, "save_store", None)
+            _cur = getattr(self, "current_save_slot", None)
+            if slot_id:
+                _sid = str(slot_id)
+            elif new_slot or not _cur:
+                _sid = store.new_slot_id(_ss_mode_key(self)) if store is not None else None
+            else:
+                _sid = _cur
+                # 手动/外部删掉了当前槽 → 别把状态写进一个新的同名空文件里
+                try:
+                    if store is not None and not store.exists(_sid):
+                        _sid = store.new_slot_id(_ss_mode_key(self))
+                except Exception:
+                    pass
+            meta = self._build_save_meta(save_data, name=name, slot_id=_sid)
+            slot = _sid or meta.get("slot_id") or "endless"
             if store is not None:
                 ok, path, size, err = store.save(slot, save_data, meta)
                 if ok:
+                    self.current_save_slot = slot
+                    self.current_save_name = meta.get("name") or slot
                     self.last_save_info = {"ok": True, "slot": slot, "path": path,
                                            "bytes": size, "at": time.time(), "err": ""}
                     logger.info(f"存档已写入槽 [{slot}] {size}B -> {path}")
@@ -355,8 +388,8 @@ class RecordsMixin:
             return []
 
     # ==================== v2.21.0 分槽存档 ====================
-    def _build_save_meta(self, save_data):
-        """给列表页用的元信息（模式/难度/进度/时长/存档时间）"""
+    def _build_save_meta(self, save_data, name=None, slot_id=None):
+        """给列表页用的元信息（名字/模式/难度/进度/时长/存档时间）"""
         from . import save_slots as _ss
         mode = _ss.mode_key_of_game(self)
         gm = getattr(self.config, "game_mode", None)
@@ -392,8 +425,18 @@ class RecordsMixin:
         except Exception:
             prog = ""
         p = getattr(self, "player", None)
-        return {
-            "slot_id": mode,
+        # v2.22.0：名字（列表页标题）。没给就沿用老名字，再没有就用「模式 + 时间」。
+        _nm = str(name or "").strip()
+        if not _nm:
+            _old = getattr(self, "current_save_name", None) or ""
+            _nm = str(_old).strip()
+        if not _nm:
+            import time as _t
+            _nm = "%s %s" % (_ss.MODE_LABEL.get(mode, mode),
+                             _t.strftime("%m-%d %H:%M", _t.localtime()))
+        _meta = {
+            "slot_id": slot_id or mode,
+            "name": _nm,
             "mode": mode,
             "mode_label": _ss.MODE_LABEL.get(mode, mode),
             "game_mode": gm_name,
@@ -404,7 +447,9 @@ class RecordsMixin:
             "saved_at": time.time(),
             "version": __import__("updater").get_current_version(),
             "score": int(getattr(p, "score", 0) or 0) if p is not None else 0,
+            "map_seed": getattr(self, "map_seed", None),
         }
+        return _meta
 
     def saves_list(self):
         """所有可用存档（列表页数据源），附带是否可继续的判定"""
@@ -497,6 +542,11 @@ class RecordsMixin:
             self.config.difficulty = save_data.get("difficulty", "普通")
             
             # 开始游戏
+            # v2.22.0：先给 start_game 塞种子，让它在建世界时就用存档那套地形
+            try:
+                self._pending_map_seed = save_data.get("map_seed")
+            except Exception:
+                self._pending_map_seed = None
             self.start_game()
             
             # 恢复玩家状态
@@ -550,7 +600,8 @@ class RecordsMixin:
                 if map_idx < len(STORY_MAP_ORDER):
                     self.current_map = STORY_MAP_ORDER[map_idx]
                     self.map_config = MAP_CONFIGS[self.current_map]
-                    self.world = GameWorld(map_type=self.current_map)
+                    self.world = GameWorld(map_type=self.current_map,
+                                           seed=getattr(self, "map_seed", None))
 
             # 恢复武器
             weapon_names = save_data.get("weapons", [])
@@ -663,6 +714,16 @@ class RecordsMixin:
                         continue
                 logger.info(f"已恢复 {len(self.enemies)} 个敌人")
 
+            # v2.22.0：记住本局属于哪个槽 ——「保存」默认覆盖它，阵亡时删的也是它
+            try:
+                if slot_id and slot_id != "__legacy__":
+                    self.current_save_slot = slot_id
+                    _st = getattr(self, "save_store", None)
+                    _meta = ((_st.read(slot_id) or {}).get("meta") or {}) if _st is not None else {}
+                    self.current_save_name = _meta.get("name") or slot_id
+                    logger.info("本局存档槽: %s (%s)" % (slot_id, self.current_save_name))
+            except Exception:
+                pass
             logger.info(f"存档已加载，模式: {mode_name}, 时间: {save_data.get('total_time', 0):.0f}s")
             # v2.2.7：加载后强制清除换弹状态（换弹时退出→重载后不再卡死无法开火）
             try:
@@ -688,11 +749,10 @@ class RecordsMixin:
         targets = []
         if slot_id:
             targets = [slot_id]
-        elif store is not None:
-            try:
-                targets = [_ss.mode_key_of_game(self)]
-            except Exception:
-                targets = []
+        elif getattr(self, "current_save_slot", None):
+            # v2.22.0：多槽之后「按模式删」不再成立（同一模式可能有好几份），
+            # 默认只删本局自己那一份。
+            targets = [self.current_save_slot]
         done = []
         if store is not None:
             for sid in targets:
@@ -702,6 +762,13 @@ class RecordsMixin:
                         done.append(sid)
                 except Exception:
                     pass
+            # v2.22.0：删的就是本局当前槽 → 别让下一局又把状态写进这个名字
+            try:
+                if getattr(self, "current_save_slot", None) in targets:
+                    self.current_save_slot = None
+                    self.current_save_name = None
+            except Exception:
+                pass
         # 旧单文件存档：只有在"没有槽了"时才清，避免顺手删掉别模式的迁移来源
         try:
             if not targets:
@@ -714,6 +781,26 @@ class RecordsMixin:
         if done:
             logger.info("已销毁存档: %s" % ", ".join(done))
         return done
+
+    def discard_current_save(self):
+        """v2.22.0：本局结束（阵亡/失败/胜利结算）→ 销毁本局存档
+
+        「继续游戏」里不该出现一个已经打完/已经死掉的档，所以结局落定时删掉。
+        返回被删掉的槽名列表（空表示这一局从来没有落过盘）。
+        """
+        sid = getattr(self, "current_save_slot", None)
+        if not sid:
+            return []
+        try:
+            done = self.delete_saved_game(sid)
+        except Exception:
+            done = []
+        try:
+            self.current_save_slot = None
+            self.current_save_name = None
+        except Exception:
+            pass
+        return done or []
 
     def _unlock_achievement(self, key):
         """即时解锁成就并显示提示（实时弹窗toast + 浮字）"""

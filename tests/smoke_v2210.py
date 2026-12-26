@@ -150,7 +150,10 @@ if g is not None:
         g.config.game_mode = GameMode.ENDLESS
         _saved = g.save_game_state()
         chk("save_game_state 写入 endless 槽", bool(_saved), str(getattr(g, "last_save_info", None)))
-        chk("save_store 里出现 endless", g.save_store.exists("endless"))
+        # v2.22.0：多槽之后文件名是 <模式>_<时间戳>，不再是固定的模式名
+        _sid = getattr(g, "current_save_slot", None)
+        chk("save_store 里出现 endless 槽", bool(_sid) and g.save_store.exists(_sid)
+            and _sid.startswith("endless"), str(_sid))
         _rows = g.saves_list()
         chk("saves_list 有内容", bool(_rows), str(_rows))
         chk("列表带模式与进度", bool(_rows and _rows[0].get("mode_label")))
@@ -158,8 +161,9 @@ if g is not None:
 
         # 死亡删槽只删本模式
         g.save_store.save("story", {"d": 1}, {"mode": "story", "saved_at": time.time()})
+        _cur_sid = getattr(g, "current_save_slot", None)
         g.delete_saved_game()
-        chk("删本模式槽", not g.save_store.exists("endless"))
+        chk("删本局当前槽", bool(_cur_sid) and not g.save_store.exists(_cur_sid), str(_cur_sid))
         chk("不影响其它模式槽", g.save_store.exists("story"))
 
         # 列表页渲染

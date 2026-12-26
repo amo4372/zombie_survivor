@@ -48,7 +48,7 @@ def src(*parts):
 print("\n[A] 键位映射")
 keybind.reset_defaults()
 _acts = [a for a, _, _ in keybind.actions()]
-check("动作表包含 12 项", len(_acts) == 12, len(_acts))
+check("动作表包含 12 项以上（v2.22 起多了 board/cancel）", len(_acts) >= 12, len(_acts))
 for _need in ("move_up", "move_down", "move_left", "move_right",
               "sprint", "fire", "skill", "throw",
               "switch_skill", "switch_throwable", "skill_tree", "pause"):

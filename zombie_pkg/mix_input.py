@@ -851,6 +851,24 @@ class InputMixin:
     # v2.9.23：地图编辑器已独立为 tools/map_editor_standalone.py，游戏内无入口
     def _handle_dev_keys(self, events):
         """处理开发者密码输入与局内调试面板开关（键盘）"""
+        # v2.22.0：保存面板（命名输入）优先级最高 —— 开着它时不吃别的按键
+        if getattr(self, "save_dialog_active", False):
+            for ev in events:
+                if ev.type == pygame.TEXTINPUT:
+                    if getattr(self, "save_dialog_focus", True):
+                        if len(getattr(self, "save_dialog_text", "") or "") < 20:
+                            self.save_dialog_text = (getattr(self, "save_dialog_text", "") or "") + ev.text
+                    continue
+                if ev.type == pygame.KEYDOWN:
+                    if ev.key == pygame.K_BACKSPACE:
+                        self.save_dialog_text = (getattr(self, "save_dialog_text", "") or "")[:-1]
+                    elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        self.confirm_save_dialog(new_slot=bool(ev.mod & pygame.KMOD_SHIFT))
+                    elif ev.key == pygame.K_ESCAPE:
+                        self.close_save_dialog()
+                    elif ev.key == pygame.K_TAB:
+                        self.save_dialog_focus = True
+            return
         # v2.2.11 同屏多人房间配置：逐玩家名字输入（SDL_IME 系统输入法）
         if self.state == GameState.MULTI_ROOM_CONFIG and getattr(self, 'room_name_focus', False):
             try:
@@ -1381,10 +1399,26 @@ class InputMixin:
         # v2.10.0 联机聊天/输入框聚焦时，键盘只用于打字，不触发技能/暂停热键
         if getattr(self, "net_field", None):
             return
-        # v2.9.12 主动格挡：B(P1) / M(P2)，轻点短格挡、按住长按蓄力
-        if key in (pygame.K_b, pygame.K_m):
-            self.on_block_key(key, True)
-            return
+        # v2.22.0：「乘坐」/「取消」键（格挡系统 v2.9.31 已删除，这两个键位改作他用）
+        #   P1 → keybind 的 board / cancel（默认 B / X）
+        #   P2 → 固定 M（乘坐）/ N（取消），不与 P1 冲突
+        try:
+            if self.state == GameState.PLAYING:
+                import keybind as _kb2
+                if key == pygame.K_m and self.is_multiplayer_active():
+                    self._try_board(getattr(self, 'player2', None))
+                    return
+                if key == pygame.K_n and self.is_multiplayer_active():
+                    self._cancel_aim_for(getattr(self, 'player2', None))
+                    return
+                if _kb2.is_action_key("board", key):
+                    self._try_board(getattr(self, 'player', None))
+                    return
+                if _kb2.is_action_key("cancel", key):
+                    self._cancel_aim_for(getattr(self, 'player', None))
+                    return
+        except Exception:
+            pass
         # Mod 按键钩子：返回 True 则阻止默认处理
         try:
             results = trigger_hook(HOOK_KEYDOWN, key)
@@ -1616,10 +1650,7 @@ class InputMixin:
 
 
     def _handle_keyup(self, key):
-        # v2.9.12 主动格挡抬键
-        if key in (pygame.K_b, pygame.K_m):
-            self.on_block_key(key, False)
-            return
+        # v2.22.0：格挡抬键处理已随格挡系统一起删除（B/M 现用于乘坐/取消，按下即生效）
         import time
         # 技能树方向键释放
         if self.state == GameState.SKILL_TREE and hasattr(self, 'skill_tree_renderer'):

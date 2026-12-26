@@ -507,15 +507,17 @@ class PlayMixin:
             pygame.draw.rect(self.screen, (255, 255, 255), (bx, _ty2, bar_w, int(6 * scale)), 1)
         # ===== 触控控件（仅触控模式） =====
         if g.config.control_mode == ControlMode.TOUCH:
-            if label == "P1":
-                self._draw_touch_controls_split(g, left=True)
-            else:
-                self._draw_touch_controls_split(g, left=False)
+            try:
+                _slot = g.slot_of_player(player) or (1 if label == "P1" else 2)
+            except Exception:
+                _slot = 1 if label == "P1" else 2
+            self._draw_touch_controls_split(g, _slot)
 
-    def _draw_touch_controls_split(self, g, left):
-        """把触控控件画进对应半屏（left=True 用 P1 控件；否则 P2 控件），与单机触控 UI 同款"""
+    def _draw_touch_controls_split(self, g, slot=1):
+        """把触控控件画进对应视口（slot=1 用 P1 控件；2-4 用该槽位的控件字典）"""
         scale = g.scale
         fs = g.font_small
+        left = (int(slot) == 1)
         if left:
             pl = g.player
             g.joystick.draw(self.screen, scale)
@@ -551,44 +553,55 @@ class PlayMixin:
                 self.screen.blit(_bb, (int(_bx + _br - _bt.get_width() - 4), int(_by - _br + 2)))
                 self.screen.blit(_bt, (int(_bx + _br - _bt.get_width()), int(_by - _br + 4)))
         else:
-            c2 = g.p2_controls
-            pl = g.player2
-            # v2.10.4：非分屏（含联机）时 p2_controls 可能压根没建，直接兜底返回
+            # v2.22.0：P2/P3/P4 共用这一份绘制（控件字典来自各自槽位）
+            c2 = g.controls_of_slot(slot) or {}
+            pl = g.player_of_slot(slot)
             if not c2 or pl is None:
                 return
-            # v2.1.3：P2 控件 base_x 为右半屏全屏坐标（_setup_multiplayer_controls 已 +half），
-            # _draw_hud_split 在全屏 screen 上绘制，坐标直接使用，无需额外平移；
-            # 跨屏串染根因是 _draw_playing_core 在分屏时也画全屏控件（已在 core 加多人守卫），
-            # 双人控件全屏只此一份，杜绝"P1 按钮在 P2 侧重合"
-            c2["joystick"].draw(self.screen, scale)
-            c2["aim"].draw(self.screen, fs, scale)
+            if c2.get("joystick") is not None:
+                c2["joystick"].draw(self.screen, scale)
+            if c2.get("aim") is not None:
+                c2["aim"].draw(self.screen, fs, scale)
             sb = c2.get("shoot")
             if sb and pl.riot_gear.equipped:
                 _ol, _oc = sb.label, sb.color
                 sb.label, sb.color = "肘击", PURPLE
                 sb.draw(self.screen, fs, scale)
                 sb.label, sb.color = _ol, _oc
-            else:
+            elif sb is not None:
                 sb.draw(self.screen, fs, scale)
-            c2["pause"].draw(self.screen, fs, scale)
-            c2["sprint"].draw(self.screen, fs, scale)
-            _sk = getattr(g, 'p2_selected_skill', None)
+            for _k in ("pause", "sprint"):
+                if c2.get(_k) is not None:
+                    c2[_k].draw(self.screen, fs, scale)
+            _sk = g.slot_selected_skill(slot) if hasattr(g, 'slot_selected_skill') else None
             _sobj = pl.skill_tree.get_skill(_sk) if _sk else None
-            c2["skill_selector"].draw(self.screen, fs, _sobj.name if _sobj else "空", _sobj.icon_color if _sobj else BLUE, scale)
-            c2["skill_caster"].draw(self.screen, fs, _sk, _sobj.name if _sobj else "空", _sobj.icon_color if _sobj else ORANGE, scale)
-            _tt = getattr(g, 'p2_selected_throwable', "incendiary")
+            if c2.get("skill_selector") is not None:
+                c2["skill_selector"].draw(self.screen, fs, _sobj.name if _sobj else "空",
+                                          _sobj.icon_color if _sobj else BLUE, scale)
+            if c2.get("skill_caster") is not None:
+                c2["skill_caster"].draw(self.screen, fs, _sk, _sobj.name if _sobj else "空",
+                                        _sobj.icon_color if _sobj else ORANGE, scale)
+            _tt = g.slot_selected_throwable(slot) if hasattr(g, 'slot_selected_throwable') else "incendiary"
             _t_abbr = {"incendiary": "燃", "smoke": "烟", "cluster": "束", "emp": "E"}.get(_tt, "投")
             _t_col = g.throwable_colors.get(_tt, ORANGE)
-            c2["throwable_switch"].draw(self.screen, fs, scale)
-            c2["throwable_caster"].draw(self.screen, fs, None, _t_abbr, _t_col, scale)
-            _t_count = getattr(pl, 'throwables', {}).get(_tt, 0)
-            if _t_count > 0:
-                _bx, _by, _br = c2["throwable_caster"].get_scaled_pos(scale)
-                _bt = fs.render(str(_t_count), True, WHITE)
-                _bb = pygame.Surface((_bt.get_width() + 8, _bt.get_height() + 4), pygame.SRCALPHA)
-                _bb.fill((0, 0, 0, 180))
-                self.screen.blit(_bb, (int(_bx + _br - _bt.get_width() - 4), int(_by - _br + 2)))
-                self.screen.blit(_bt, (int(_bx + _br - _bt.get_width()), int(_by - _br + 4)))
+            if c2.get("throwable_switch") is not None:
+                c2["throwable_switch"].draw(self.screen, fs, scale)
+            _tc = c2.get("throwable_caster")
+            if _tc is not None:
+                _tc.draw(self.screen, fs, None, _t_abbr, _t_col, scale)
+                _t_count = getattr(pl, 'throwables', {}).get(_tt, 0)
+                if _t_count > 0:
+                    _bx, _by, _br = _tc.get_scaled_pos(scale)
+                    _bt = fs.render(str(_t_count), True, WHITE)
+                    _bb = pygame.Surface((_bt.get_width() + 8, _bt.get_height() + 4), pygame.SRCALPHA)
+                    _bb.fill((0, 0, 0, 180))
+                    self.screen.blit(_bb, (int(_bx + _br - _bt.get_width() - 4), int(_by - _br + 2)))
+                    self.screen.blit(_bt, (int(_bx + _br - _bt.get_width()), int(_by - _br + 4)))
+        # v2.22.0：「乘坐 / 取消」只在该槽位可用时出现（P1-P4 一致）
+        try:
+            g.draw_slot_extra_buttons(self.screen, slot, fs, scale)
+        except Exception:
+            pass
 
     def _draw_player_death_fx(self, cam_x, cam_y, scale):
         """v2.10.9：玩家阵亡/倒地的现场过渡特效（按真实时间推进，慢放时不冻结）。"""
@@ -1862,12 +1875,14 @@ class PlayMixin:
         # v2.9.34：只用「本视口实际主人」判断 P1/P2，彻底避免标签错位导致
         # P2 的预瞄线被画进 P1 半屏（或反过来）。
         _owner = getattr(self, '_view_owner', None) or player
-        _is_p2 = (_owner is getattr(_g, 'player2', None))
         _is_p1 = (_owner is getattr(_g, 'player', None))
-        if _is_p2 and _g.p2_controls:
-            _sc2 = _g.p2_controls.get("skill_caster")
+        # v2.22.0：同屏 1-4 人 —— 除 P1 外的每个视口都画「自己那套控件」的预瞄
+        _slot = 0 if _is_p1 else (getattr(_g, 'slot_of_player', lambda p: 0)(_owner) or 0)
+        _owner_ctl = (getattr(_g, 'controls_of_slot', lambda i: None)(_slot) or {}) if _slot >= 2 else {}
+        if _slot >= 2 and _owner_ctl:
+            _sc2 = _owner_ctl.get("skill_caster")
             if _sc2 is not None and getattr(_sc2, "is_aiming", False):
-                _sk2 = _g.p2_selected_skill or None
+                _sk2 = getattr(_g, 'slot_selected_skill', lambda i: None)(_slot) or None
                 # v2.9.42：P2 没这个技能时不许画预瞄（否则等于开局自带视野）
                 if _sk2 is not None and _g.player_has_skill(_owner, _sk2):
                     try:
@@ -1877,7 +1892,7 @@ class PlayMixin:
                     # 注意：分屏绘制是在 subsurface 局部坐标系里，不能再加全屏 ox
                     _sc2._draw_aim_preview(self.screen, _sk2, _world_scale,
                                           cam_x=cam_x, cam_y=cam_y, player=_owner)
-            _tc2 = _g.p2_controls.get("throwable_caster")
+            _tc2 = _owner_ctl.get("throwable_caster")
             if _tc2 is not None and getattr(_tc2, "is_aiming", False):
                 try:
                     _tc2.aim_radius = _g.skill_effect_radius(SkillType.GRENADE, _owner)
@@ -2269,6 +2284,11 @@ class PlayMixin:
 
     def _draw_hud(self):
         scale = self.game.scale
+        # v2.22.0：单机/联机整屏时也要显示「乘坐 / 取消」（可用时）
+        try:
+            self.game.draw_slot_extra_buttons(self.screen, 1, self.game.font_small, scale)
+        except Exception:
+            pass
         # v2.9.13：格挡摇杆（触控）——同屏双人时 P1/P2 各一份
         try:
             self.game.draw_block_stick(self.screen, self.game.font_small, scale,

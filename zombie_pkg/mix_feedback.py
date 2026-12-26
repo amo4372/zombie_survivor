@@ -238,6 +238,12 @@ class FeedbackMixin:
     def _finish_death(self):
         """反应时间结束 → 正常结算流程"""
         try:
+            # v2.22.0：这一局结束了 → 存档自动销毁（否则"继续游戏"里躺着尸体档）
+            try:
+                if hasattr(self, "discard_current_save"):
+                    self.discard_current_save()
+            except Exception:
+                pass
             from config import GameMode, GameState
             self.state = GameState.PLAYING   # 结算函数要求当前处于 PLAYING
             # v2.9.42：PvP 里对面赢了 —— 死亡过渡播完后必须先进「阵营胜利」结算。

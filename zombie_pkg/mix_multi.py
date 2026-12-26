@@ -199,95 +199,156 @@ logger = GameLogger()
 
 class MultiplayerMixin:
     def _setup_multiplayer_controls(self):
-        """同屏双人：P1 控件移到左半屏，新建 P2 控件（右半屏）；默认布局各自半屏内分散，避免误触"""
-        # P1 控件重定位（左半屏 0-640 逻辑坐标）
-        self.joystick = VirtualJoystick(130, BASE_HEIGHT - 120, 70)
-        # v2.12.0：瞄准摇杆（只转向）与射击键分开
-        self.aim_button = AimButton(600, BASE_HEIGHT - 250, 68)
-        self.touch_buttons["shoot"] = TouchButton(500, BASE_HEIGHT - 150, 52, "射击", RED)
-        self.touch_buttons["pause"] = TouchButton(60, 55, 38, "II", GRAY)
-        self.touch_buttons["sprint"] = TouchButton(220, BASE_HEIGHT - 135, 40, "疾跑", AMBER)
-        self.skill_selector = SkillSelector(490, BASE_HEIGHT - 340, 42)
-        self.skill_caster = SkillCaster(590, BASE_HEIGHT - 100, 52)
-        self.throwable_switch_btn = TouchButton(370, BASE_HEIGHT - 340, 42, "投掷", ORANGE)
-        self.throwable_caster = SkillCaster(415, BASE_HEIGHT - 120, 48)
-        # v2.9.16：P1 格挡摇杆（左半屏内），复用 VirtualJoystick
-        from ui_pkg import BlockStick
-        from zombie_pkg.mix_block import BLOCK_STICK_R
-        # v2.9.16：旧默认 (500, 455) 与射击按钮 (500,570) / 技能切换
-        # (490,380) 重叠，手指按下去先被射击抢走 → "有格挡却用不了"。
-        # 移到半屏内完全空闲的中左区（HUD 编辑器仍可自由拖动）。
-        self.block_stick = BlockStick(330, BASE_HEIGHT - 250, BLOCK_STICK_R)
-        # 注意：双人模式禁用已保存的全屏 HUD 布局（会覆盖 P1 控件回右半屏与 P2 重叠）
-        # P2 控件（右半屏 640-1280 逻辑坐标）
-        self.p2_controls = {
-            "joystick": VirtualJoystick(640 + 130, BASE_HEIGHT - 120, 70),
-            "aim": AimButton(640 + 600, BASE_HEIGHT - 250, 68),
-            "shoot": TouchButton(640 + 500, BASE_HEIGHT - 150, 52, "射击", RED),
-            "pause": TouchButton(640 + 60, 55, 38, "II", GRAY),
-            "sprint": TouchButton(640 + 220, BASE_HEIGHT - 135, 40, "疾跑", AMBER),
-            "skill_selector": SkillSelector(640 + 490, BASE_HEIGHT - 340, 42),
-            "skill_caster": SkillCaster(640 + 580, BASE_HEIGHT - 100, 52),
-            "throwable_switch": TouchButton(640 + 370, BASE_HEIGHT - 340, 42, "投掷", ORANGE),
-            "throwable_caster": SkillCaster(640 + 415, BASE_HEIGHT - 120, 48),
-            # v2.9.16：P2 格挡摇杆（右半屏内），与 P1 完全对称
-            "block": BlockStick(640 + 330, BASE_HEIGHT - 250, BLOCK_STICK_R),
-        }
-        # v2.2.7：P2 默认技能按实际解锁列表初始化（不再硬编码手雷——
-        # 手雷需技能树解锁，与 P1 一致；未解锁任何技能则置空）
-        try:
-            _init_sts = self._get_unlocked_skills_for(self.player2) if getattr(self, 'player2', None) else []
-            self.p2_selected_skill = _init_sts[0] if _init_sts else None
-        except Exception:
-            self.p2_selected_skill = None
-        # P2 键控技能 U 长按预瞄状态（照 G 键模板）
+        """同屏 1-4 人：为每个槽位装配一套完整触控控件（v2.22.0 扩到 P1-P4）
+
+        * 2 人：完全沿用 v2.21.0 的左右半屏坐标（玩家已习惯，不改动）
+        * 3/4 人：每人 640x360 象限，用一套压缩过、互不重叠的规范布局
+        * 每人都多一个「乘坐」和一个「取消」按钮（HUD 编辑器里也能拖）
+        """
+        _n = self.local_human_count()
+        _compress = (_n >= 3)
+        if not _compress:
+            # ---------- 2 人：P1 左半屏（沿用旧坐标） ----------
+            self.joystick = VirtualJoystick(130, BASE_HEIGHT - 120, 70)
+            self.aim_button = AimButton(600, BASE_HEIGHT - 250, 68)
+            self.touch_buttons["shoot"] = TouchButton(500, BASE_HEIGHT - 150, 52, "射击", RED)
+            self.touch_buttons["pause"] = TouchButton(60, 55, 38, "II", GRAY)
+            self.touch_buttons["sprint"] = TouchButton(220, BASE_HEIGHT - 135, 40, "疾跑", AMBER)
+            self.skill_selector = SkillSelector(490, BASE_HEIGHT - 340, 42)
+            self.skill_caster = SkillCaster(590, BASE_HEIGHT - 100, 52)
+            self.throwable_switch_btn = TouchButton(370, BASE_HEIGHT - 340, 42, "投掷", ORANGE)
+            self.throwable_caster = SkillCaster(415, BASE_HEIGHT - 120, 48)
+        else:
+            # ---------- 3/4 人：P1 在左上象限 ----------
+            # 布局原则：**四宫格中间必须空出来**（玩家本体就在象限正中心，
+            # 旧坐标把「投掷/手雷」摆在正中间，一开局人物被按钮埋住）
+            _r = self.player_view_rect(1)
+            self.joystick = VirtualJoystick(_r[0] + 105, _r[1] + 265, 54)
+            self.aim_button = AimButton(_r[0] + 520, _r[1] + 185, 50)
+            self.touch_buttons["shoot"] = TouchButton(_r[0] + 590, _r[1] + 300, 42, "射击", RED)
+            self.touch_buttons["pause"] = TouchButton(_r[0] + 40, _r[1] + 30, 28, "II", GRAY)
+            self.touch_buttons["sprint"] = TouchButton(_r[0] + 205, _r[1] + 255, 32, "疾跑", AMBER)
+            self.skill_selector = SkillSelector(_r[0] + 120, _r[1] + 100, 32)
+            self.skill_caster = SkillCaster(_r[0] + 450, _r[1] + 305, 40)
+            self.throwable_switch_btn = TouchButton(_r[0] + 250, _r[1] + 50, 30, "投掷", ORANGE)
+            self.throwable_caster = SkillCaster(_r[0] + 300, _r[1] + 320, 36)
+        # v2.22.0：P1 的「乘坐 / 取消」（坐标在各自半屏/象限内）
+        _ex1 = self.make_extra_buttons(1, *self.player_view_rect(1)[:2], compress=_compress)
+        self.board_btn = _ex1["board"]
+        self.cancel_btn = _ex1["cancel"]
+
+        # ---------- 其他槽位（P2..P4） ----------
+        for _i in (2, 3, 4):
+            _pl = self.player_of_slot(_i)
+            if _pl is None or _i > _n:
+                if _i == 2:
+                    # P2 槽位总是保留（旧代码到处直接读 p2_controls）
+                    setattr(self, "p%d_controls" % _i, None)
+                else:
+                    setattr(self, "p%d_controls" % _i, None)
+                continue
+            _r = self.player_view_rect(_i)
+            _ctl = self._build_slot_controls(_r, _compress)
+            setattr(self, "p%d_controls" % _i, _ctl)
+            # 该槽位的技能/投掷默认选择
+            _bag = self._slot_state_bag(_i)
+            try:
+                _sts = self._get_unlocked_skills_for(_pl) or []
+                _bag["p2_selected_skill"] = _sts[0] if _sts else None
+            except Exception:
+                _bag["p2_selected_skill"] = None
+
+        # 兼容旧代码：p2_selected_* / key_u_* 这些直接挂在 self 上的状态
+        self.p2_selected_skill = None
+        self.p2_selected_throwable = "incendiary"
+        self.p2_fire_held = False
+        self._p2_finger_ids = set()
         self.key_u_press_start = 0
         self.key_u_held = False
         self.u_aim_started = False
         self.key_u_long_threshold = 0.4
-        self.p2_selected_throwable = "incendiary"
-        self.p2_fire_held = False
-        self._p2_finger_ids = set()  # P2 触控手指（右半屏）
-        # 双人独立 HUD 布局：P1 用 mp_p1_layout，P2 用 p2_hud_layout（单机 hud_layout 完全独立）
-        if getattr(self.config, 'mp_p1_layout', None):
-            self._apply_layout_to(self.config.mp_p1_layout)
-        lay2 = getattr(self.config, 'p2_hud_layout', None) or {}
-        if lay2:
-            def _set2(ctrl, key):
-                if ctrl is not None and key in lay2:
-                    try:
-                        _v2 = lay2[key]
-                        ctrl.base_x = int(_v2[0])
-                        ctrl.base_y = int(_v2[1])
-                        # v2.14.0：P2 此前只还原坐标，尺寸/透明度被丢掉 ——
-                        # HUD 编辑器对 P2 保存了 4 个值，进游戏却只生效前两个。
-                        if len(_v2) >= 3:
-                            ctrl.size_scale = max(0.5, min(2.0, float(_v2[2])))
-                        if len(_v2) >= 4:
-                            ctrl.alpha = max(40, min(255, int(_v2[3])))
-                    except (TypeError, IndexError, ValueError):
-                        pass
-            c2 = self.p2_controls
-            _set2(c2["joystick"], "joystick")
-            _set2(c2["aim"], "aim")
-            _set2(c2["shoot"], "shoot")
-            # v2.12.1：P2 布局同样不强制分离，完全以玩家 HUD 设置为准。
-            _set2(c2["pause"], "pause")
-            _set2(c2["sprint"], "sprint")
-            _set2(c2["skill_selector"], "skill_selector")
-            _set2(c2["skill_caster"], "skill_caster")
-            _set2(c2["throwable_switch"], "throwable_switch")
-            _set2(c2["throwable_caster"], "throwable_caster")
-            _set2(c2.get("block"), "block")
-            for _k, _c in (("block", c2.get("block")),):
-                if _c is not None and _k in lay2 and len(lay2[_k]) >= 3:
-                    try:
-                        _c.size_scale = max(0.5, min(2.0, float(lay2[_k][2])))
-                        if len(lay2[_k]) >= 4:
-                            _c.alpha = max(40, min(255, int(lay2[_k][3])))
-                    except (TypeError, ValueError):
-                        pass
-        logger.info("同屏双人控件初始化完成")
+        try:
+            if self.player2 is not None:
+                _cl = self.controls_of_slot(2) or {}
+                if _cl:
+                    self.p2_selected_skill = self._slot_state_bag(2).get("p2_selected_skill")
+        except Exception:
+            pass
+
+        # ---------- 布局还原 ----------
+        # 2 人：P1 用 mp_p1_layout、P2 用 p2_hud_layout（与旧版一致）
+        # 3/4 人：P1..P4 各自用 p1..p4_* 槽位布局；没有保存过的用规范布局
+        if _compress:
+            # v2.22.0：规范布局按 640x360 象限设计，实际象限可能是 512x360（1024 宽窗口）
+            # 或更小（安卓分屏）→ 建完先按真实象限缩放并夹紧，否则按钮会跑到邻座屏幕上
+            for _i in (1, 2, 3, 4):
+                if self.player_of_slot(_i) is None:
+                    continue
+                self.fit_slot_controls(_i, self.player_view_rect(_i))
+                self.apply_slot_layout(_i, getattr(self.config, "slot_hud_layouts", {}).get(str(_i)))
+        else:
+            if getattr(self.config, 'mp_p1_layout', None):
+                self._apply_layout_to(self.config.mp_p1_layout)
+            _lay2 = getattr(self.config, 'p2_hud_layout', None) or {}
+            if _lay2:
+                self.apply_slot_layout(2, _lay2)
+        logger.info("同屏多人控件初始化完成（%d 人）" % _n)
+
+    def _build_slot_controls(self, rect, compress):
+        """按视口矩形给某个槽位建一整套控件（P2/P3/P4 同构）"""
+        ox, oy = rect[0], rect[1]
+        if not compress:
+            # 2 人右半屏：v2.21.0 原坐标（+640 偏移）
+            _c = {
+                "joystick": VirtualJoystick(ox + 130, oy + BASE_HEIGHT - 120, 70),
+                "aim": AimButton(ox + 600, oy + BASE_HEIGHT - 250, 68),
+                "shoot": TouchButton(ox + 500, oy + BASE_HEIGHT - 150, 52, "射击", RED),
+                "pause": TouchButton(ox + 60, oy + 55, 38, "II", GRAY),
+                "sprint": TouchButton(ox + 220, oy + BASE_HEIGHT - 135, 40, "疾跑", AMBER),
+                "skill_selector": SkillSelector(ox + 490, oy + BASE_HEIGHT - 340, 42),
+                "skill_caster": SkillCaster(ox + 580, oy + BASE_HEIGHT - 100, 52),
+                "throwable_switch": TouchButton(ox + 370, oy + BASE_HEIGHT - 340, 42, "投掷", ORANGE),
+                "throwable_caster": SkillCaster(ox + 415, oy + BASE_HEIGHT - 120, 48),
+            }
+        else:
+            # 象限布局：中间（玩家本体所在）留空，控件贴四条边
+            _c = {
+                "joystick": VirtualJoystick(ox + 105, oy + 265, 54),
+                "aim": AimButton(ox + 520, oy + 185, 50),
+                "shoot": TouchButton(ox + 590, oy + 300, 42, "射击", RED),
+                "pause": TouchButton(ox + 40, oy + 30, 28, "II", GRAY),
+                "sprint": TouchButton(ox + 205, oy + 255, 32, "疾跑", AMBER),
+                "skill_selector": SkillSelector(ox + 120, oy + 100, 32),
+                "skill_caster": SkillCaster(ox + 450, oy + 305, 40),
+                "throwable_switch": TouchButton(ox + 250, oy + 50, 30, "投掷", ORANGE),
+                "throwable_caster": SkillCaster(ox + 300, oy + 320, 36),
+            }
+        _c.update(self.make_extra_buttons(0, ox, oy, compress=compress))
+        return _c
+
+    def apply_slot_layout(self, idx, layout):
+        """把保存过的 HUD 布局应用到某槽位（坐标/尺寸/透明度）"""
+        if not layout:
+            return
+        _keys = ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
+                 "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel")
+        for _k in _keys:
+            _c = self.control_of_slot(idx, _k)
+            if _c is None or _k not in layout:
+                continue
+            try:
+                _v = layout[_k]
+                _c.base_x = int(_v[0])
+                _c.base_y = int(_v[1])
+                if len(_v) >= 3:
+                    _c.size_scale = max(0.5, min(2.0, float(_v[2])))
+                if len(_v) >= 4:
+                    _c.alpha = max(40, min(255, int(_v[3])))
+                # v2.22.0：象限布局下夹回自己的象限（保存时的窗口尺寸可能和现在不同）
+                if self.local_human_count() >= 3:
+                    self._clamp_control(_c, self.player_view_rect(idx))
+            except (TypeError, IndexError, ValueError):
+                pass
 
     def _update_player2(self, dt):
         """更新第二位玩家：移动/射击/技能/投掷/拾取（同屏键控或网络输入）"""
@@ -300,12 +361,14 @@ class MultiplayerMixin:
         self._p2_cast_angle = 0.0
         self._p2_cast_ratio = 1.0
         # ===== 输入来源 =====
-        # 触控模式：先把触摸事件分发给 P2 控件（右半屏）
+        # v2.22.0：本槽位号（P3/P4 复用时由 _slot_alias 换过别名，读到的就是自己）
+        _slot = self.slot_of_player(p2) or 2
+        _slot_label = "P%d" % _slot
+        # 触控模式：先把触摸事件分发给本槽位控件（2 人=右半屏 / 4 人=各自象限）
         if self.config.control_mode == ControlMode.TOUCH and self.p2_controls:
             for _tev in self.touch_events:
                 if _tev["type"] == "down":
-                    x, y = _tev["pos"]
-                    if x >= self.scaled_width // 2:
+                    if self.touch_in_slot(_slot, _tev["pos"]):
                         self._p2_finger_ids.add(_tev["id"])
                 elif _tev["type"] == "up":
                     self._p2_finger_ids.discard(_tev["id"])
@@ -313,7 +376,7 @@ class MultiplayerMixin:
             try:
                 if p2.grappled and p2.qte_window > 0 and p2.qte_break_tap is None:
                     for _e2 in self.touch_events:
-                        if _e2.get("type") == "down" and _e2.get("pos", (0, 0))[0] >= self.scaled_width // 2:
+                        if _e2.get("type") == "down" and self.touch_in_slot(_slot, _e2.get("pos", (0, 0))):
                             _sx, _sy = _e2["pos"]
                             # v2.9.39：QTE 打断点也是"屏幕 → 世界"，必须走本帧 zoom 变换
                             # （旧版直接 camera2.x + 屏差/scale，镜头一缩放就点不到绳索）
@@ -324,8 +387,15 @@ class MultiplayerMixin:
             self.p2_controls["joystick"].handle_touch(self.touch_events, self.scale, self._p2_finger_ids)
             self.p2_controls["aim"].handle_touch(self.touch_events, self.scale)
             for name in ("shoot", "sprint", "skill_selector", "skill_caster", "throwable_switch", "throwable_caster"):
-                self.p2_controls[name].handle_touch(self.touch_events, self.scale)
-        mx, my, shoot, skill, throw, sprint = self._get_p2_local_input()
+                if self.p2_controls.get(name) is not None:
+                    self.p2_controls[name].handle_touch(self.touch_events, self.scale)
+            # v2.22.0：乘坐 / 取消（每个槽位一套按钮）
+            self._handle_slot_action_buttons(_slot, self.touch_events)
+        if getattr(self, "_no_slot_keyboard", False):
+            # P3/P4 不做键控（4 人共用一个键盘没法玩），只响应触控
+            mx, my, shoot, skill, throw, sprint = 0, 0, False, False, False, False
+        else:
+            mx, my, shoot, skill, throw, sprint = self._get_p2_local_input()
         # v2.15.3：P2 键控点按锁存（KEYDOWN 极短或掉帧时 get_pressed 采不到）
         if float(getattr(self, '_p2_key_shoot_latch', 0.0)) > 0:
             shoot = True
@@ -429,7 +499,7 @@ class MultiplayerMixin:
                     skill_obj = p2.skill_tree.get_skill(self.p2_selected_skill)
                     self.floating_texts.append(FloatingText(
                         p2.x, p2.y - 40,
-                        f"P2技能: {skill_obj.name if skill_obj else '空'}", color=GOLD, lifetime=1.5))
+                        f"{_slot_label}技能: {skill_obj.name if skill_obj else '空'}", color=GOLD, lifetime=1.5))
         # ===== 瞄准角度：触控摇杆 / 最近敌人 / 保持原朝向 =====
         angle = p2.facing_angle
         if self.config.control_mode == ControlMode.TOUCH and self.p2_controls:

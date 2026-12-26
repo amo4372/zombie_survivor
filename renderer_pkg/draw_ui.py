@@ -2980,7 +2980,11 @@ class UiMixin:
             target = "单机"
         tabs = [("单机", "单机布局")]
         if mp_active:
-            tabs = [("单机", "单机布局"), ("P1", "双人P1"), ("P2", "双人P2")]
+            _nh = int(getattr(self.game, "local_human_count", lambda: 2)() or 2)
+            tabs = [("单机", "单机布局"), ("P1", "P1")]
+            for _i in (2, 3, 4):
+                if _i <= _nh and getattr(self.game, "player_of_slot", lambda n: None)(_i) is not None:
+                    tabs.append(("P%d" % _i, "P%d" % _i))
         tab_rects = []
         tab_w = int(100 * scale)
         tab_h = int(34 * scale)
@@ -3007,19 +3011,41 @@ class UiMixin:
             self.screen.blit(lbl, lbl.get_rect(center=tr.center))
 
         # 可编辑控件元数据：(键名, 中文名, 控件, 半径, 标签方位) —— shoot 排在 aim 前，重叠时优先选中可操作按钮
-        if target == "P2" and self.game.p2_controls:
-            c2 = self.game.p2_controls
+        _slot_i = 0
+        if target.startswith("P") and target[1:].isdigit():
+            _slot_i = int(target[1:])
+        if _slot_i >= 2 and getattr(self.game, "controls_of_slot", lambda n: None)(_slot_i):
+            c2 = self.game.controls_of_slot(_slot_i)
+            _cm = self.game.control_of_slot
             items = [
-                ("joystick", "移动摇杆", c2["joystick"], 70, "above"),
-                ("shoot", "射击", c2["shoot"], 62, "above"),
-                ("aim", "瞄准", c2["aim"], 62, "below"),
-                ("pause", "暂停", c2["pause"], 38, "above"),
-                ("sprint", "疾跑", c2["sprint"], 40, "above"),
-                ("skill_selector", "技能切换", c2["skill_selector"], 42, "above"),
-                ("skill_caster", "技能释放", c2["skill_caster"], 52, "above"),
-                ("throwable_switch", "投掷切换", c2["throwable_switch"], 42, "above"),
-                ("throwable_caster", "投掷释放", c2["throwable_caster"], 48, "above"),
-                ("block", "格挡摇杆", c2.get("block"), 52, "above"),
+                ("joystick", "移动摇杆", _cm(_slot_i, "joystick"), 70, "above"),
+                ("shoot", "射击", _cm(_slot_i, "shoot"), 62, "above"),
+                ("aim", "瞄准", _cm(_slot_i, "aim"), 62, "below"),
+                ("pause", "暂停", _cm(_slot_i, "pause"), 38, "above"),
+                ("sprint", "疾跑", _cm(_slot_i, "sprint"), 40, "above"),
+                ("skill_selector", "技能切换", _cm(_slot_i, "skill_selector"), 42, "above"),
+                ("skill_caster", "技能释放", _cm(_slot_i, "skill_caster"), 52, "above"),
+                ("throwable_switch", "投掷切换", _cm(_slot_i, "throwable_switch"), 42, "above"),
+                ("throwable_caster", "投掷释放", _cm(_slot_i, "throwable_caster"), 48, "above"),
+                # v2.22.0：新增「乘坐 / 取消」两个按钮（可拖、可缩放、可调透明度）
+                ("board", "乘坐载具", _cm(_slot_i, "board"), 44, "above"),
+                ("cancel", "取消预瞄", _cm(_slot_i, "cancel"), 40, "below"),
+            ]
+            del c2
+        elif target == "P1" and mp_active:
+            _cm = self.game.control_of_slot
+            items = [
+                ("joystick", "移动摇杆", _cm(1, "joystick"), 70, "above"),
+                ("shoot", "射击", _cm(1, "shoot"), 62, "above"),
+                ("aim", "瞄准", _cm(1, "aim"), 62, "below"),
+                ("pause", "暂停", _cm(1, "pause"), 38, "above"),
+                ("sprint", "疾跑", _cm(1, "sprint"), 40, "above"),
+                ("skill_selector", "技能切换", _cm(1, "skill_selector"), 42, "above"),
+                ("skill_caster", "技能释放", _cm(1, "skill_caster"), 52, "above"),
+                ("throwable_switch", "投掷切换", _cm(1, "throwable_switch"), 42, "above"),
+                ("throwable_caster", "投掷释放", _cm(1, "throwable_caster"), 48, "above"),
+                ("board", "乘坐载具", _cm(1, "board"), 44, "above"),
+                ("cancel", "取消预瞄", _cm(1, "cancel"), 40, "below"),
             ]
         else:
             items = [
@@ -3032,7 +3058,9 @@ class UiMixin:
                 ("skill_caster", "技能释放", self.game.skill_caster, 52, "above"),
                 ("throwable_switch", "投掷切换", self.game.throwable_switch_btn, 42, "above"),
                 ("throwable_caster", "投掷释放", self.game.throwable_caster, 48, "above"),
-                # v2.9.31 格挡摇杆已删除，HUD 不再提供该控件
+                # v2.22.0：单机也提供「乘坐 / 取消」（单机坐不了车，但取消预瞄同样有用）
+                ("board", "乘坐载具", getattr(self.game, "board_btn", None), 44, "above"),
+                ("cancel", "取消预瞄", getattr(self.game, "cancel_btn", None), 40, "below"),
             ]
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
@@ -3225,9 +3253,9 @@ class UiMixin:
     def _hud_edit_load_target(self, target):
         """切换HUD编辑目标时，把对应布局载入控件（无自定义则回默认）"""
         g = self.game
-        if target == "P2":
+        if target in ("P2", "P3", "P4"):
+            # _setup_multiplayer_controls 会按「人数」重建全部槽位控件并套用已保存布局
             g._setup_multiplayer_controls()
-            # P2 布局已由 _setup_multiplayer_controls 应用；无需再动
         elif target == "P1":
             g._setup_multiplayer_controls()
         else:  # 单机
@@ -3923,8 +3951,23 @@ class UiMixin:
             self.screen.blit(hint, (sw // 2 - 40, self.game.scaled_height - 30))
 
     def _draw_dialogue(self):
-        self.game.dialogue.draw(self.screen, self.game.font, self.game.font_large, 
-                                self.game.scaled_width, self.game.scaled_height)
+        g = self.game
+        # v2.22.0：3/4 人四宫格时，全屏宽的字幕框会横跨下排两个视口，
+        # 直接盖掉 P3/P4 的画面 —— 改成只画进 P1 的象限里。
+        try:
+            if g.local_human_count() >= 3:
+                _r = g.player_view_rect(1)
+                _sw, _sh = int(_r[2]), int(_r[3])
+                _srf = _sc.overlay("dlg_quad", (_sw, _sh))
+                if _srf is not None:
+                    _srf.fill((0, 0, 0, 0))
+                    g.dialogue.draw(_srf, g.font, g.font_large, _sw, _sh)
+                    self.screen.blit(_srf, (int(_r[0] * g.scale), int(_r[1] * g.scale)))
+                    return
+        except Exception:
+            pass
+        g.dialogue.draw(self.screen, g.font, g.font_large,
+                        g.scaled_width, g.scaled_height)
 
     def _draw_skill_select(self):
         """绘制技能卡选择界面"""
@@ -3946,7 +3989,11 @@ class UiMixin:
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
 
+        _dlg = bool(getattr(self.game, "save_dialog_active", False))
         for i, btn in enumerate(self.game.pause_buttons):
+            if _dlg:
+                # 保存面板打开时不再响应底下的暂停按钮（否则点到"继续"就把面板丢了）
+                continue
             # 非开发者模式下隐藏"开发者面板"按钮
             if btn.text == "开发者面板" and not getattr(self.game, 'dev_mode', False):
                 continue
@@ -3990,6 +4037,12 @@ class UiMixin:
                     except Exception:
                         pass
                     self.game.state = GameState.PLAYING
+                elif btn.text == "保存进度":
+                    # v2.22.0：任意模式都能在这里手动存档并给存档起名字
+                    try:
+                        self.game.open_save_dialog()
+                    except Exception as _e:
+                        self.game.logger.log_exception(_e)
                 elif btn.text == "返回菜单":
                     # v2.21.0：暂停里退出也要落盘（以前直接跳菜单，什么都没存）
                     try:
@@ -4001,6 +4054,70 @@ class UiMixin:
                         pass
                     self.game.state = GameState.MENU
             btn.draw(self.screen, self.game.font_large, self.game.scale)
+
+        if _dlg:
+            self._draw_save_dialog(mouse_pos, mouse_pressed)
+
+    def _draw_save_dialog(self, mouse_pos, mouse_pressed):
+        """v2.22.0 保存进度：命名输入框 + 保存 / 另存为新档 / 取消"""
+        g = self.game
+        scale = g.scale
+        P = lambda v: int(v * scale)
+        cx = BASE_WIDTH / 2
+
+        _shade = _sc.overlay("save_dlg_shade", (g.scaled_width, g.scaled_height))
+        if _shade is not None:
+            _shade.fill((0, 0, 0, 150))
+            self.screen.blit(_shade, (0, 0))
+        _box = pygame.Rect(P(cx - 300), P(300), P(600), P(300))
+        _bg = _sc.overlay("save_dlg_bg", (_box.w, _box.h))
+        if _bg is not None:
+            _bg.fill((0, 0, 0, 0))
+            pygame.draw.rect(_bg, (18, 20, 27, 246), _bg.get_rect(), border_radius=P(14))
+            pygame.draw.rect(_bg, (70, 120, 160, 255), _bg.get_rect(),
+                             width=max(1, P(2)), border_radius=P(14))
+            self.screen.blit(_bg, _box.topleft)
+        else:
+            pygame.draw.rect(self.screen, (18, 20, 27), _box, border_radius=P(14))
+
+        _t = g.font_large.render("保存进度", True, (120, 210, 240))
+        self.screen.blit(_t, _t.get_rect(center=(P(cx), P(336))))
+
+        # 输入框
+        _nr = pygame.Rect(P(cx - 230), P(372), P(460), P(46))
+        g.save_dialog_rect = _nr
+        _focus = bool(getattr(g, "save_dialog_focus", True))
+        pygame.draw.rect(self.screen, (30, 46, 58) if _focus else (26, 30, 40), _nr,
+                         border_radius=P(8))
+        pygame.draw.rect(self.screen, (110, 200, 240) if _focus else (70, 78, 96), _nr,
+                         width=max(1, P(2)), border_radius=P(8))
+        _val = str(getattr(g, "save_dialog_text", "") or "")
+        _shown = _val if _val else "给这个存档起个名字…"
+        _txt = g.font.render(_shown, True, (238, 242, 250) if _val else (140, 148, 165))
+        self.screen.blit(_txt, _txt.get_rect(midleft=(_nr.x + P(14), _nr.centery)))
+        if _focus and int(time.time() * 2) % 2 == 0:
+            _cx = _nr.x + P(14) + _txt.get_width() + P(4)
+            pygame.draw.line(self.screen, (150, 235, 255),
+                             (_cx, _nr.centery - P(11)), (_cx, _nr.centery + P(11)),
+                             max(1, P(2)))
+        # 点击输入框 → 聚焦
+        if g.touch_events and any(_nr.collidepoint(_e.get("pos", (0, 0)))
+                                  for _e in g.touch_events if _e.get("type") == "down"):
+            g.save_dialog_focus = True
+
+        _hint = g.font_small.render("同名可以重复存 · 存档在阵亡/结算时自动销毁", True, (150, 156, 172))
+        self.screen.blit(_hint, _hint.get_rect(center=(P(cx), P(428))))
+
+        _b_save, _b_new, _b_cancel = g.save_dialog_btns
+        _b_new.base_y = 452
+        if _b_save.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+            g.confirm_save_dialog(new_slot=False)
+        elif _b_new.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+            g.confirm_save_dialog(new_slot=True)
+        elif _b_cancel.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+            g.close_save_dialog()
+        for _b in (_b_save, _b_new, _b_cancel):
+            _b.draw(self.screen, g.font_medium, scale)
 
     def _draw_rune_view(self):
         """符文查看界面：显示玩家拥有的符文，点击符文查看详情"""
@@ -4989,14 +5106,13 @@ class UiMixin:
         BW, BS, BY, BH = 240, 16, 632, 46
         BX0 = int(BASE_WIDTH / 2 - (3 * BW + 2 * BS) / 2)
         _human = int(getattr(g, 'human_player_count', 1) or 1)
-        if _btn('human', BX0, BY, BW, BH,
-                "人类：" + ("同屏双人" if _human >= 2 else "仅 1 人"), (55, 80, 110)):
-            if _human >= 2:
-                g.human_player_count = 1
-                g.multiplayer_mode = None
-            else:
-                g.human_player_count = 2
-                g.multiplayer_mode = "same_screen"
+        _hlab = {1: "仅 1 人", 2: "同屏双人", 3: "同屏三人", 4: "同屏四人"}.get(_human, "同屏%d人" % _human)
+        if _btn('human', BX0, BY, BW, BH, "人类：" + _hlab, (55, 80, 110)):
+            # v2.22.0：1 → 2 → 3 → 4 → 1 循环（3/4 人时每人一套触控控件，P3/P4 不做键控）
+            _next = 1 if _human >= 4 else _human + 1
+            g.human_player_count = _next
+            g.coop_player_count = max(2, _next)
+            g.multiplayer_mode = None if _next <= 1 else "same_screen"
         if _btn('toggle_all', BX0 + BW + BS, BY, BW, BH,
                 "全部启用 / 关闭", (70, 70, 95)):
             _any = any(p.enabled for p in _mgr.profiles)
@@ -5066,7 +5182,7 @@ class UiMixin:
         # 标题
         _t = g.font_large.render("继续游戏", True, CYAN)
         self.screen.blit(_t, _t.get_rect(center=(P(cx), P(46))))
-        _hint = g.font_small.render("每个模式独立存档 · 该局阵亡后自动销毁", True, (150, 150, 165))
+        _hint = g.font_small.render("可重复存档 · 名字可改 · 该局阵亡/结算后自动销毁", True, (150, 150, 165))
         self.screen.blit(_hint, _hint.get_rect(center=(P(cx), P(74))))
 
         rows = getattr(g, "save_rows_meta", [])
@@ -5082,8 +5198,9 @@ class UiMixin:
             except Exception:
                 _dir = ""
             _tips = [
-                "开一局（故事 / 无尽 / 限时 / 同屏双人 / 联机）后，",
-                "返回主菜单或退出游戏时会自动保存。",
+                "开局后按 ESC / 暂停 →「保存进度」，可以自己给存档起名字，",
+                "同一个模式想存几份都行：再点一次选「另存为新档」。",
+                "返回主菜单或退出程序时也会自动存一份。",
                 "",
                 "导入：把 .zsv 存档文件放到下面的目录，再点「导入存档」",
             ]
@@ -5115,12 +5232,21 @@ class UiMixin:
             pygame.draw.rect(self.screen, _acc,
                              pygame.Rect(_rect.x, _rect.y, P(6), _rect.h))
             _label = _it.get("mode_label") or MODE_LABEL.get(_mode, _mode)
-            _title = g.font_medium.render(_label, True, (235, 238, 245))
+            # v2.22.0：标题 = 玩家起的存档名（改名后这里立刻变），模式/进度移到副行
+            _nm = str(_it.get("name") or "").strip()
+            if not _nm:
+                try:
+                    _st = self._save_store()
+                    _nm = _st.name_of(_it) if _st is not None else _label
+                except Exception:
+                    _nm = _label
+            _title = g.font_medium.render(_nm if _ok else (_nm + "（损坏）"), True,
+                                          (235, 238, 245) if _ok else (220, 150, 150))
             self.screen.blit(_title, (P(cx - 240), P(_y + 8)))
             _prog = _it.get("progress") or ""
             if _prog:
-                _p2 = g.font_small.render(_prog, True, _acc)
-                self.screen.blit(_p2, (P(cx - 240 + 110), P(_y + 13)))
+                _p2 = g.font_small.render("%s · %s" % (_label, _prog), True, _acc)
+                self.screen.blit(_p2, (P(cx - 240), P(_y + 46)))
             _sub = "%s · Lv.%s · %s · %s" % (
                 _it.get("difficulty") or "普通",
                 _it.get("level") or 1,
@@ -5130,15 +5256,16 @@ class UiMixin:
             if not _ok:
                 _sub = "存档损坏 · " + _sub
             _s2 = g.font_small.render(_sub, True, (160, 165, 180))
-            self.screen.blit(_s2, (P(cx - 240), P(_y + 48)))
+            self.screen.blit(_s2, (P(cx - 240), P(_y + 66)))
             _sz = _it.get("bytes") or 0
             if _sz:
                 _s3 = g.font_small.render("%.0fKB" % (_sz / 1024.0), True, (120, 125, 140))
                 self.screen.blit(_s3, (P(cx + 106), P(_y + 48)))
 
-            _b_in, _b_ex = g.save_row_btns[_i]
-            _b_in.base_y = _y + 10
-            _b_ex.base_y = _y + 46
+            _b_in, _b_ex, _b_del = g.save_row_btns[_i]
+            _b_in.base_y = _y + 8
+            _b_ex.base_y = _y + 48
+            _b_del.base_y = _y + 48
             _b_in.enabled = _ok
             _b_in.color = (60, 150, 90) if _ok else (80, 80, 80)
             _b_ex.enabled = bool(_it.get("slot_id")) and _it.get("slot_id") != "__legacy__"
@@ -5154,8 +5281,33 @@ class UiMixin:
                     g.save_slots_dirty = True
             if _b_ex.update(mouse_pos, mouse_pressed, g.touch_events, scale):
                 self._do_export_saves([_it.get("slot_id")])
+            # 删除：两段式确认（第一下变「确认?」，4 秒内再点才真删）
+            _b_del.enabled = bool(_it.get("slot_id"))
+            _pending = (time.time() - float(getattr(_b_del, "confirm_at", 0.0) or 0.0)) < 4.0
+            _b_del.text = "确认删除" if _pending else "删除"
+            _b_del.color = (200, 60, 60) if _pending else (150, 80, 80)
+            if _b_del.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+                if _pending:
+                    _sid = _it.get("slot_id")
+                    _b_del.confirm_at = 0.0
+                    if _sid == "__legacy__":
+                        self._save_toast("旧版存档请先进一次再删")
+                    else:
+                        try:
+                            g.delete_saved_game(_sid)
+                            if getattr(g, "current_save_slot", None) == _sid:
+                                g.current_save_slot = None
+                                g.current_save_name = None
+                            self._save_toast("已删除存档：%s" % _nm, 4.0)
+                        except Exception as _e:
+                            g.logger.log_exception(_e)
+                            self._save_toast("删除失败：%s" % _e, 6.0)
+                        g.save_slots_dirty = True
+                else:
+                    _b_del.confirm_at = time.time()
             _b_in.draw(self.screen, g.font_small, scale)
             _b_ex.draw(self.screen, g.font_small, scale)
+            _b_del.draw(self.screen, g.font_small, scale)
 
         # 翻页
         _pages = int(getattr(g, "save_pages", 1) or 1)
@@ -5189,6 +5341,20 @@ class UiMixin:
             g.state = GameState.MENU
         for _b in (_b_imp, _b_bulk, _b_back):
             _b.draw(self.screen, g.font_medium, scale)
+
+        # v2.22.0：导入/导出目录常驻显示（用户明确要求"告知玩家目录在哪"）
+        try:
+            _store = self._save_store()
+            _save_dir = str(getattr(_store, "root", "") or "")
+            _exp_dir = str(_store.export_dir()) if _store is not None else ""
+        except Exception:
+            _save_dir, _exp_dir = "", ""
+        if _save_dir:
+            _d1 = g.font_small.render("存档目录：%s" % _save_dir, True, (135, 150, 170))
+            self.screen.blit(_d1, _d1.get_rect(center=(P(cx), P(626))))
+        if _exp_dir:
+            _d2 = g.font_small.render("导出/导入目录：%s" % _exp_dir, True, (140, 200, 220))
+            self.screen.blit(_d2, _d2.get_rect(center=(P(cx), P(650))))
 
         # 提示条（导入/导出的进度与结果）
         _toast = getattr(g, "save_toast", None)

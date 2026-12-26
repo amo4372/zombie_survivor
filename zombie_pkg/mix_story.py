@@ -429,8 +429,12 @@ class StoryMixin:
         self.special_event_active = False
         self.story_fragment_items = []
 
-        # 重新生成世界
-        self.world = GameWorld(map_type=self.current_map)
+        # 重新生成世界（v2.22.0：换图 = 换种子，同一张图可重复刷到同一布局）
+        try:
+            self.map_seed = random.randint(1, 2147483646)
+        except Exception:
+            self.map_seed = None
+        self.world = GameWorld(map_type=self.current_map, seed=getattr(self, "map_seed", None))
         # 重置敌人和投射物
         self.enemies = []
         self.projectiles = []

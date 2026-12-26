@@ -11,6 +11,7 @@ from .mix_combat import CombatMixin
 from .mix_effects import EffectsMixin
 from .mix_playing import PlayingMixin
 from .mix_multi import MultiplayerMixin
+from .mix_local4 import LocalFourMixin
 from .mix_players import PlayerRegistryMixin
 from .mix_replay import ReplayMixin
 from .mix_feedback import FeedbackMixin
@@ -36,7 +37,7 @@ from .mix_pets import PetsMixin
 
 class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin, HudMixin,
            InputMixin, SkillsMixin, CombatMixin, EffectsMixin, PlayingMixin,
-           MultiplayerMixin, RecordsMixin, ShopMixin, StoryMixin,
+           MultiplayerMixin, LocalFourMixin, RecordsMixin, ShopMixin, StoryMixin,
            BlockMixin, TargetMixin, BotMixin, NetMixin, MirrorMixin,
            SoldierMixin, WorldEventMixin, BossKitMixin, A150Mixin,
            GadgetsMixin, StealthMixin, PetsMixin, SpawnMixin,
@@ -51,4 +52,4 @@ class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin,
 
 __all__ = ["Game", "GameCore", "Config", "logger",
            "_save_encrypt", "_save_decrypt", "PlayerRegistryMixin",
-           "ReplayMixin", "FeedbackMixin"]
+           "ReplayMixin", "FeedbackMixin", "LocalFourMixin"]

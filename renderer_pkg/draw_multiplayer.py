@@ -174,53 +174,70 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
 
 
 def build_split_viewports(game):
-    """v2.9.19：视口数 **严格等于人类玩家数**，AI 永远不占视口。
+    """按「本机人类玩家数」构建视口（v2.22.0：支持 1-4 人）
 
-    旧版遍历 player/player2/player3/player4 属性，而 BotManager 会把 AI
-    注册进这些槽位 —— 于是"创建几个 AI 就多渲染几个视口"。现在从玩家
-    注册表里过滤掉 is_bot，只取前 human_player_count 个人类。
+    * 2 人：左右各半屏（与 v2.21.0 完全一致）
+    * 3/4 人：2x2 网格，空槽位不建视口（整块留黑）
+    AI 永远不占视口（BotManager 也会把 AI 注册进 player3/4 槽位）。
     """
-    sw = game.scaled_width
-    sh = game.scaled_height
-    _humans = max(1, min(2, int(getattr(game, "human_player_count", 1) or 1)))
-    try:
-        _all = list(game.registered_players())
-    except Exception:
-        _all = [p for p in (getattr(game, "player", None), getattr(game, "player2", None)) if p is not None]
-    _hp = [p for p in _all if p is not None and not getattr(p, "is_bot", False)][:_humans]
+    _humans = int(getattr(game, "local_human_count", lambda: 2)() or 1)
+    _humans = max(1, min(4, _humans))
+    _hp = []
+    for _i in range(1, _humans + 1):
+        _p = None
+        try:
+            _p = game.player_of_slot(_i)
+        except Exception:
+            _p = getattr(game, "player" if _i == 1 else "player%d" % _i, None)
+        if _p is not None and not getattr(_p, "is_bot", False):
+            _hp.append((_i, _p))
     if not _hp and getattr(game, "player", None) is not None:
-        _hp = [game.player]
+        _hp = [(1, game.player)]
     _ensure_cam = getattr(game, "camera_for", None)
-    players = []
-    for _i, _p in enumerate(_hp):
-        _cam = _ensure_cam(_p) if _ensure_cam else (game.camera if _i == 0 else None)
+    viewports = []
+    for _idx, _p in _hp:
+        _cam = _ensure_cam(_p) if _ensure_cam else (game.camera if _idx == 1 else None)
         if _cam is None:
             continue
-        players.append(("P%d" % (_i + 1), _p, _cam))
-    n = max(1, len(players))
-    half = sw // n
-    viewports = []
-    for idx, (label, player, camera) in enumerate(players):
+        try:
+            _r = game.player_view_rect(_idx)
+        except Exception:
+            _r = (0, 0, game.scaled_width, game.scaled_height)
         viewports.append(SplitViewport(
-            player=player, camera=camera, label=label,
-            rect=pygame.Rect(idx * half, 0, half, sh), index=idx))
+            player=_p, camera=_cam, label="P%d" % _idx,
+            rect=pygame.Rect(int(_r[0]), int(_r[1]), int(_r[2]), int(_r[3])),
+            index=_idx - 1))
     return viewports
 
 
 def draw_separators(renderer, game, viewports):
-    """分隔线 + 顶部玩家标签（所有视口渲染完成后绘制在全屏上）"""
+    """分隔线 + 左上角玩家标签（2 人竖线 / 3-4 人十字线，空象限画「空位」）"""
     screen = renderer.screen
-    n = len(viewports)
+    scale = game.scale
     sw = game.scaled_width
     sh = game.scaled_height
-    scale = game.scale
-    for idx in range(1, n):
-        x = viewports[0].rect.width * idx
-        pygame.draw.line(screen, (120, 90, 140), (x, 0), (x, sh), max(2, int(2 * scale)))
+    n = len(viewports)
+    if n <= 1:
+        return
+    _grid = (n >= 3)
+    if _grid:
+        pygame.draw.line(screen, (120, 90, 140), (sw // 2, 0), (sw // 2, sh), max(2, int(2 * scale)))
+        pygame.draw.line(screen, (120, 90, 140), (0, sh // 2), (sw, sh // 2), max(2, int(2 * scale)))
+    else:
+        pygame.draw.line(screen, (120, 90, 140), (sw // 2, 0), (sw // 2, sh), max(2, int(2 * scale)))
     for vp in viewports:
         tag = game.font_small.render(vp.label, True, (255, 215, 0))
-        screen.blit(tag, (vp.rect.x + 8, 6))
-    del sw, sh  # 预留：N 人时可在此处绘制整体安全区等
+        screen.blit(tag, (vp.rect.x + 8, vp.rect.y + 6))
+    # 3 人时右下角是空位：明确标出来，避免玩家以为是黑屏 bug
+    if n == 3:
+        try:
+            _e = pygame.Rect(sw // 2, sh // 2, sw - sw // 2, sh - sh // 2)
+            screen.fill((10, 9, 14), _e)
+            _t = game.font.render("空位（最多 4 人同屏）", True, (90, 88, 100))
+            screen.blit(_t, _t.get_rect(center=_e.center))
+        except Exception:
+            pass
+    del n
 
 
 def render_split_viewports(renderer, game, viewports):
@@ -236,7 +253,8 @@ def render_split_viewports(renderer, game, viewports):
         # 场景渲染在 subsurface（视口偏移由 viewport_x 补偿）
         # v2.2.7：aim_owner 区分视口——P1 视口画 P1 预瞄、P2 视口画 P2 预瞄，
         # 修复"P2技能/投掷物预瞄线全部画在P1上"（原来 _draw_playing_core 无条件画 P1）
-        aim_owner = "P2" if (i == 1 and vp.label == "P2") else "P1"
+        # v2.22.0：预瞄归属按视口真实槽位（P1..P4），不再只有 P1/P2 两种
+        aim_owner = vp.label
         renderer.screen = orig_screen.subsurface(vp.rect)
         renderer._draw_playing_core(vp.player, vp.camera, viewport_x=vp.rect.x, aim_owner=aim_owner)
         # v2.8.0 打击反馈：命中标记按本视口摄像机绘制（双人各自看到自己的命中）
@@ -252,29 +270,6 @@ def render_split_viewports(renderer, game, viewports):
         # 且双人触控控件 base_x 本身含半屏偏移）
         renderer.screen = orig_screen
         renderer._draw_hud_split(vp.player, vp.label, vp.rect)
-        # v2.9.15：分屏走 _draw_hud_split，**从不调用单人版 _draw_hud**，
-        # 所以格挡摇杆 / 格挡 CD 在多人模式里根本没被画出来。
-        # 这里按视口主人补上（screen 已切回全屏，_block_stick_geom 用绝对坐标）。
-        try:
-            from config import ControlMode
-            _touch = (getattr(game.config, "control_mode", None) == ControlMode.TOUCH
-                      or getattr(game, "is_android", False))
-            if _touch:
-                # v2.9.16：格挡摇杆已是真正的 VirtualJoystick 控件，
-                # 位置从控件读取，与输入判定、HUD 编辑器完全一致。
-                game.draw_block_stick(renderer.screen, game.font_small,
-                                     game.scale, vp.player)
-                _cx, _cy, _r = game._block_stick_geom(vp.player)
-                game.draw_block_cd(renderer.screen, vp.player,
-                                   int(_cx), int(_cy - _r - 26 * game.scale),
-                                   game.scale, game.font_small)
-                # 键控模式下也常驻 CD（不画摇杆，但 CD 要看得见）
-            if not _touch:
-                _cx, _cy, _r = game._block_stick_geom(vp.player)
-                game.draw_block_cd(renderer.screen, vp.player,
-                                   int(_cx), int(_cy - _r - 26 * game.scale),
-                                   game.scale, game.font_small)
-        except Exception:
-            pass
+        # v2.22.0：格挡系统已删除，这里不再补画 P1/P2 的格挡摇杆与 CD 环
     renderer.screen = orig_screen
     draw_separators(renderer, game, viewports)

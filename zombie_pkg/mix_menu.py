@@ -365,9 +365,11 @@ class MenuMixin:
         for _i in range(4):
             _y = _row_y0 + _i * (_row_h + _row_gap)
             self.save_row_btns.append([
-                Button(790, _y + 10, 96, 30, "进入", color=(60, 150, 90)),
-                Button(790, _y + 46, 96, 30, "导出", color=(90, 110, 160)),
+                Button(800, _y + 8, 100, 30, "进入", color=(60, 150, 90)),
+                Button(770, _y + 48, 72, 28, "导出", color=(90, 110, 160)),
+                Button(848, _y + 48, 64, 28, "删除", color=(150, 80, 80)),
             ])
+            self.save_row_btns[-1][2].confirm_at = 0.0   # 删除的两段式确认计时
         self.save_nav_btns = [
             Button(500, 500, 100, 34, "上一页", color=GRAY),
             Button(680, 500, 100, 34, "下一页", color=GRAY),
@@ -379,16 +381,31 @@ class MenuMixin:
         ]
         self.save_toast = None       # {"text":..., "until":ts}
         self.save_busy_text = ""     # 导入/导出进行中的一行提示
+        # v2.22.0：暂停菜单插入「保存」——任意模式都能手动存、自己起名字
         self.pause_buttons = [
             Button(cx, 170, 200, 50, "继续", color=GREEN),
-            Button(cx, 235, 200, 50, "符文", color=GOLD),
-            Button(cx, 300, 200, 50, "技能树", color=BLUE),
-            Button(cx, 365, 200, 50, "设置", color=GRAY),
-            Button(cx, 430, 200, 50, "返回菜单", color=RED),
-            Button(cx, 495, 200, 50, "开发者面板", color=(80, 180, 90)),
+            Button(cx, 235, 200, 50, "保存进度", color=(60, 140, 190)),
+            Button(cx, 300, 200, 50, "符文", color=GOLD),
+            Button(cx, 365, 200, 50, "技能树", color=BLUE),
+            Button(cx, 430, 200, 50, "设置", color=GRAY),
+            Button(cx, 495, 200, 50, "返回菜单", color=RED),
+            Button(cx, 560, 200, 50, "开发者面板", color=(80, 180, 90)),
             # v2.5.8：P2 独立开发者面板（仅多人模式显示）
-            Button(cx, 560, 200, 50, "P2开发者面板", color=(80, 140, 200)),
+            Button(cx, 625, 200, 50, "P2开发者面板", color=(80, 140, 200)),
         ]
+        # ---------------- v2.22.0 保存面板（命名 + 覆盖/另存） ----------------
+        self.save_dialog_active = False
+        self.save_dialog_text = ""
+        self.save_dialog_slot = None      # 覆盖目标（None = 新档）
+        self.save_dialog_focus = True
+        self.save_dialog_rect = None      # 输入框矩形（逻辑坐标，绘制时写回）
+        self.save_dialog_btns = [
+            Button(cx - 118, 452, 210, 44, "保存", color=(60, 150, 90)),
+            Button(cx + 118, 452, 210, 44, "另存为新档", color=(90, 110, 170)),
+            Button(cx, 506, 210, 42, "取消", color=RED),
+        ]
+        self.current_save_slot = None     # 本局当前所属槽（继续游戏/保存后写入）
+        self.current_save_name = None
         self.settings_from_pause = False  # 标记设置是否从暂停菜单进入
         # 符文查看界面状态
         self.rune_view_scroll = 0
@@ -410,6 +427,74 @@ class MenuMixin:
             self._start_auto_update_check()
         except Exception:
             pass
+
+    # ==================== v2.22.0 保存进度面板 ====================
+    def open_save_dialog(self):
+        """暂停里点「保存进度」：开命名输入框（默认名字 = 旧名字 / 模式+时间）"""
+        try:
+            from . import save_slots as _ss
+            mode = _ss.mode_key_of_game(self)
+            store = getattr(self, "save_store", None)
+            _default = getattr(self, "current_save_name", None)
+            if not _default and store is not None:
+                try:
+                    _default = store.suggest_name(mode, store.list())
+                except Exception:
+                    _default = None
+            if not _default:
+                _default = _ss.MODE_LABEL.get(mode, "存档")
+            self.save_dialog_text = str(_default)
+            self.save_dialog_slot = getattr(self, "current_save_slot", None)
+            self.save_dialog_active = True
+            self.save_dialog_focus = True
+            try:
+                pygame.key.start_text_input()
+            except Exception:
+                pass
+            return True
+        except Exception as e:
+            try:
+                self.logger.log_exception(e)
+            except Exception:
+                pass
+            return False
+
+    def close_save_dialog(self):
+        self.save_dialog_active = False
+        self.save_dialog_focus = False
+        try:
+            pygame.key.stop_text_input()
+        except Exception:
+            pass
+
+    def confirm_save_dialog(self, new_slot=False):
+        """确认保存：new_slot=True 时永远新开一份，否则覆盖本局当前槽"""
+        try:
+            name = str(getattr(self, "save_dialog_text", "") or "").strip()
+            if not name:
+                name = "未命名存档"
+            ok = self.save_game_state(
+                name=name,
+                slot_id=None if new_slot else getattr(self, "save_dialog_slot", None),
+                new_slot=bool(new_slot))
+            self.close_save_dialog()
+            if ok:
+                self.update_status_text = "已保存：%s" % name
+                try:
+                    self.save_toast = {"text": "已保存：%s\n%s" % (
+                        name, getattr(self, "current_save_name", "") or ""), "until": time.time() + 4.0}
+                except Exception:
+                    pass
+            else:
+                self.update_status_text = "保存失败（当前不在对局中？）"
+            return bool(ok)
+        except Exception as e:
+            try:
+                self.logger.log_exception(e)
+            except Exception:
+                pass
+            self.close_save_dialog()
+            return False
 
     def _on_sound_volume_slider(self, v):
         # Slider 跑 0~100，配置里存 0~1

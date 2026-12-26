@@ -1,0 +1,580 @@
+# -*- coding: utf-8 -*-
+"""v2.22.0 本地多人通用层（LocalFourMixin）
+
+把「同屏双人」升级成「同屏 1-4 人」，并收敛三件此前互相耦合的事情：
+
+1) **槽位模型**：P1..P4 都有玩家实体 / 摄像机 / 控件集合 / 选中技能；
+   槽位 → 实体、槽位 → 视口矩形、屏幕点 → 槽位 的换算统一在这里。
+2) **每人额外按钮**：「乘坐」（靠近同阵营载具才亮）与「取消」（长按预瞄中才亮），
+   键控也走同一套入口（keybind: board / cancel）。
+3) **P2 逻辑复用**：P3/P4 的每帧更新不复制一遍 `_update_player2`，而是把
+   `p2_*` 那一整套状态临时换到目标槽位后直接调用同一份实现（别名交换），
+   这样 P2 后续任何修复都会自动作用于 P3/P4。
+
+设计约束：
+* 不改 `_update_player2` 内部结构（它已经被多轮修复打磨过），只在外部换别名；
+* 2 人时布局/视口与 v2.21.0 完全一致（左右各半屏），3/4 人才切 2×2 网格；
+* 控件坐标一律是**未缩放的全屏逻辑坐标**（与 `_setup_multiplayer_controls` 同口径）。
+"""
+
+import math
+from contextlib import contextmanager
+
+import pygame
+
+MAX_LOCAL_PLAYERS = 4
+
+_MISSING = object()
+
+
+class LocalFourMixin:
+    """同屏 1-4 人的槽位/控件/输入/更新驱动"""
+
+    # ==================================================================
+    # 1) 槽位基础
+    # ==================================================================
+    def local_human_count(self):
+        """本局真实人类玩家数（1-4）；非 same_screen 恒为 1"""
+        try:
+            if getattr(self, "multiplayer_mode", None) != "same_screen":
+                return 1
+        except Exception:
+            return 1
+        _n = int(getattr(self, "human_player_count", 1) or 1)
+        return max(1, min(MAX_LOCAL_PLAYERS, _n))
+
+    def player_of_slot(self, idx):
+        if idx is None or idx < 1 or idx > MAX_LOCAL_PLAYERS:
+            return None
+        try:
+            return getattr(self, "player" if idx == 1 else "player%d" % idx, None)
+        except Exception:
+            return None
+
+    def camera_of_slot(self, idx):
+        if idx is None or idx < 1 or idx > MAX_LOCAL_PLAYERS:
+            return None
+        try:
+            return getattr(self, "camera" if idx == 1 else "camera%d" % idx, None)
+        except Exception:
+            return None
+
+    def controls_of_slot(self, idx):
+        """P1 的控件是 game 自身的属性（返回 None），P2..P4 是 dict"""
+        if idx is None or idx == 1:
+            return None
+        if idx < 1 or idx > MAX_LOCAL_PLAYERS:
+            return None
+        try:
+            return getattr(self, "p%d_controls" % idx, None)
+        except Exception:
+            return None
+
+    def slot_of_player(self, player):
+        if player is None:
+            return 0
+        for _i in range(1, MAX_LOCAL_PLAYERS + 1):
+            if self.player_of_slot(_i) is player:
+                return _i
+        return 0
+
+    _P1_CONTROL_ATTRS = {
+        "joystick": "joystick",
+        "aim": "aim_button",
+        "skill_selector": "skill_selector",
+        "skill_caster": "skill_caster",
+        "throwable_switch": "throwable_switch_btn",
+        "throwable_caster": "throwable_caster",
+        "board": "board_btn",
+        "cancel": "cancel_btn",
+    }
+
+    def control_of_slot(self, idx, key):
+        """取某槽位的某个控件对象（P1 走属性表，P2..P4 走 dict）"""
+        if idx is None:
+            return None
+        if idx == 1:
+            _attr = self._P1_CONTROL_ATTRS.get(key)
+            if _attr:
+                return getattr(self, _attr, None)
+            try:
+                return (getattr(self, "touch_buttons", None) or {}).get(key)
+            except Exception:
+                return None
+        _c = self.controls_of_slot(idx) or {}
+        return _c.get(key)
+
+    def slot_selected_skill(self, idx):
+        """该槽位当前选中的主动技能（P1=selected_skill / P2=p2_selected_skill / P3-P4=状态包）"""
+        if idx == 1:
+            return getattr(self, "selected_skill", None)
+        if idx == 2:
+            return getattr(self, "p2_selected_skill", None)
+        return self._slot_state_bag(idx).get("p2_selected_skill")
+
+    def slot_selected_throwable(self, idx):
+        if idx == 1:
+            return getattr(self, "selected_throwable", "incendiary")
+        if idx == 2:
+            return getattr(self, "p2_selected_throwable", "incendiary")
+        return self._slot_state_bag(idx).get("p2_selected_throwable", "incendiary")
+
+    def _refresh_local_slot_state(self):
+        """玩家实体就位后，为 2-4 号槽位选好默认主动技能
+
+        v2.22.0：控件是在玩家创建之前装配的，那时 `_get_unlocked_skills_for`
+        还拿不到技能树 → 各槽位 `p2_selected_skill` 全是 None，
+        表现为"P2/P3/P4 按技能没反应"。开局收尾统一补一次。
+        """
+        try:
+            from config import SkillType
+            _def = getattr(self, "selected_skill", None) or SkillType.GRENADE
+        except Exception:
+            _def = None
+        _n = max(2, min(MAX_LOCAL_PLAYERS, self.local_human_count()))
+        for _i in range(2, _n + 1):
+            _bag = self._slot_state_bag(_i)
+            try:
+                _sts = self._get_unlocked_skills_for(self.player_of_slot(_i)) or []
+            except Exception:
+                _sts = []
+            _cur = _bag.get("p2_selected_skill")
+            if _cur not in _sts:
+                _bag["p2_selected_skill"] = (_sts[0] if _sts else _def)
+            if _i == 2:
+                try:
+                    self.p2_selected_skill = _bag.get("p2_selected_skill")
+                except Exception:
+                    pass
+
+    def player_view_rect(self, idx):
+        """该槽位视口矩形（未缩放逻辑坐标；基于 scaled_width/height）"""
+        sw = int(getattr(self, "scaled_width", 1280) or 1280)
+        sh = int(getattr(self, "scaled_height", 720) or 720)
+        n = self.local_human_count()
+        if n <= 1:
+            return (0, 0, sw, sh)
+        if n == 2:
+            half = sw // 2
+            return (0, 0, half, sh) if idx == 1 else (half, 0, sw - half, sh)
+        # 3/4 人：2×2 网格（缺人的那格留黑）
+        w = sw // 2
+        h = sh // 2
+        _c = (int(idx) - 1) % 2
+        _r = (int(idx) - 1) // 2
+        return (_c * w, _r * h, w, h)
+
+    def touch_in_slot(self, idx, pos):
+        """屏幕点（已缩放像素）是否属于该槽位的操作区"""
+        try:
+            _s = max(0.01, float(self.scale or 1.0))
+            x0, y0, w, h = self.player_view_rect(idx)
+            x, y = pos
+            return (x0 * _s) <= x < ((x0 + w) * _s) and (y0 * _s) <= y < ((y0 + h) * _s)
+        except Exception:
+            return False
+
+    # ==================================================================
+    # 2) 视口同步（摄像机宽高）
+    # ==================================================================
+    def sync_local_viewports(self):
+        """按当前人数把各摄像机视口设成真实可视区域（2 人左右半屏 / 3-4 人 2×2）"""
+        try:
+            _s = max(0.01, float(self.scale or 1.0))
+            _sw = float(getattr(self, "scaled_width", 1280) or 1280)
+            _sh = float(getattr(self, "scaled_height", 720) or 720)
+            _n = self.local_human_count()
+            for _i in range(1, MAX_LOCAL_PLAYERS + 1):
+                _cam = self.camera_of_slot(_i)
+                _pl = self.player_of_slot(_i)
+                if _cam is None or _pl is None:
+                    continue
+                _r = self.player_view_rect(_i)
+                _cam.width = float(_r[2]) / _s
+                _cam.height = float(_r[3]) / _s
+            del _sw, _sh, _n
+        except Exception:
+            pass
+
+    # ==================================================================
+    # 3) 乘坐 / 取消
+    # ==================================================================
+    def _pvp_on(self):
+        """PvP 开关（历史上多处写成 self.pvp_enabled，那个属性并不存在）"""
+        return bool(getattr(getattr(self, "config", None), "pvp_enabled", False))
+
+    def _board_candidate_for(self, player):
+        """附近（<150px）可乘坐的同阵营载具；不可乘坐返回 None
+
+        v2.22.0 修复：旧实现读 `self.pvp_enabled`（Game 上没有这个属性）→
+        AttributeError 被 except 吞掉 → 永远返回 None → **多人模式根本坐不上载具**。
+        现在统一读 config，并且合作模式（非 PvP）里谁的车都能坐（同阵营判定照旧）。
+        """
+        try:
+            if player is None:
+                return None
+            if getattr(player, "vehicle", None) is not None:
+                return None
+            if getattr(player, "riding_vehicle", None) is not None:
+                return None
+            if not self.is_multiplayer_active():
+                return None
+            _pvp = self._pvp_on()
+            _pteam = int(getattr(player, "team_id", 0) or 0)
+            _best = None
+            _bd = 1e9
+            for _other in self._alive_players():
+                if _other is None or _other is player:
+                    continue
+                _v = getattr(_other, "vehicle", None)
+                if _v is None or not getattr(_v, "alive", False):
+                    continue
+                if getattr(_v, "owner", None) is player:
+                    continue
+                _vteam = getattr(_v, "owner_team", None)
+                if _vteam is None:
+                    _vteam = int(getattr(_other, "team_id", 0) or 0)
+                if _pvp and int(_vteam or 0) != _pteam:
+                    continue
+                _cap = int(getattr(_v, "max_passengers", 3) or 3)
+                if len(getattr(_v, "passengers", []) or []) >= _cap:
+                    continue
+                _d = math.hypot(_v.x - player.x, _v.y - player.y)
+                if _d < 150.0 and _d < _bd:
+                    _bd, _best = _d, _v
+            return _best
+        except Exception:
+            return None
+
+    def _try_board(self, player):
+        """点「乘坐」：上车；附近没车就给一句提示"""
+        if player is None:
+            return False
+        if getattr(player, "riding_vehicle", None) is not None:
+            self._exit_vehicle(player)
+            return True
+        _veh = self._board_candidate_for(player)
+        if _veh is None:
+            try:
+                self.floating_texts.append(type(self.floating_texts[0])(
+                    player.x, player.y - 46, "附近没有可乘坐的载具",
+                    color=(170, 170, 170), lifetime=1.0)) if self.floating_texts else None
+            except Exception:
+                pass
+            return False
+        return bool(self._board_vehicle(player, _veh))
+
+    def _cancel_aim_for(self, player):
+        """取消该玩家正在进行的长按预瞄（技能 / 投掷），不释放"""
+        _slot = self.slot_of_player(player)
+        if _slot <= 0:
+            return False
+        _cancelled = False
+        for _key in ("skill_caster", "throwable_caster"):
+            _c = self.control_of_slot(_slot, _key)
+            if _c is None:
+                continue
+            if getattr(_c, "pressed", False) or getattr(_c, "is_aiming", False):
+                try:
+                    _c.cancel()
+                    _cancelled = True
+                except Exception:
+                    _c.pressed = False
+                    _c.is_aiming = False
+                    _c.touch_id = None
+        # P1/P2 的键控瞄准标记一并清掉（否则松键那一帧仍会按"预瞄释放"施放）
+        try:
+            if _slot == 1:
+                self.g_aim_started = False
+                self.q_aim_started = False
+            else:
+                self._p2_cast_aimed = False
+                self.u_aim_started = False
+                self.key_u_held = False
+        except Exception:
+            pass
+        if _cancelled:
+            try:
+                from effects import FloatingText
+                self.floating_texts.append(FloatingText(
+                    player.x, player.y - 46, "已取消", color=(210, 210, 210), lifetime=0.8))
+            except Exception:
+                pass
+        return _cancelled
+
+    def _handle_slot_action_buttons(self, idx, tev):
+        """乘坐 / 取消：触控事件分发 + 单击响应（每个槽位各一套）"""
+        try:
+            _pl = self.player_of_slot(idx)
+            if _pl is None:
+                return False
+            _hit = False
+            _b = self.control_of_slot(idx, "board")
+            if _b is not None:
+                _b.handle_touch(tev, self.scale)
+                if getattr(_b, "just_released", False):
+                    if self._board_candidate_for(_pl) is not None or \
+                            getattr(_pl, "riding_vehicle", None) is not None:
+                        self._try_board(_pl)
+                        _hit = True
+            _c = self.control_of_slot(idx, "cancel")
+            if _c is not None:
+                _c.handle_touch(tev, self.scale)
+                if getattr(_c, "just_released", False):
+                    _cancelled = self._cancel_aim_for(_pl)
+                    _hit = _hit or _cancelled
+            return _hit
+        except Exception:
+            return False
+
+    def slot_has_board_target(self, idx):
+        """该槽位此刻是否应该显示「乘坐」按钮"""
+        _pl = self.player_of_slot(idx)
+        if _pl is None or not getattr(_pl, "alive", True):
+            return False
+        if getattr(_pl, "riding_vehicle", None) is not None:
+            return True
+        return self._board_candidate_for(_pl) is not None
+
+    def slot_is_aiming(self, idx):
+        """该槽位此刻是否应该显示「取消」按钮"""
+        for _key in ("skill_caster", "throwable_caster"):
+            _c = self.control_of_slot(idx, _key)
+            if _c is not None and (getattr(_c, "pressed", False) or getattr(_c, "is_aiming", False)):
+                return True
+        return False
+
+    def draw_slot_extra_buttons(self, screen, idx, font, scale=1.0):
+        """画该槽位的「乘坐」「取消」：只在当前可用时出现，避免常态占屏
+
+        * 乘坐：附近有可乘坐载具（或自己正在当乘客 → 变成下车）才显示
+        * 取消：正在长按预瞄（技能/投掷）才显示
+        """
+        try:
+            _b = self.control_of_slot(idx, "board")
+            if _b is not None and self.slot_has_board_target(idx):
+                _lab = "下车" if getattr(self.player_of_slot(idx), "riding_vehicle", None) is not None else "乘坐"
+                _prev = _b.label
+                _b.label = _lab
+                _b.draw(screen, font, scale)
+                _b.label = _prev
+            _c = self.control_of_slot(idx, "cancel")
+            if _c is not None and self.slot_is_aiming(idx):
+                _c.draw(screen, font, scale)
+        except Exception:
+            pass
+
+    # ==================================================================
+    # 4) 每槽位额外按钮（乘坐 / 取消）
+    # ==================================================================
+    # 2 人布局沿用 v2.21.0 的半屏坐标；3/4 人用 640×360 的象限规范布局
+    _EXTRA_BTN_TMPL = {
+        "board": ("乘坐", (60, 160, 120), 44),
+        "cancel": ("取消", (170, 80, 80), 40),
+    }
+
+    def make_extra_buttons(self, idx, ox, oy, compress=False):
+        """创建某槽位的乘坐/取消按钮（ox/oy 为该视口原点，逻辑坐标）"""
+        from ui_pkg import TouchButton
+        _w = 640 if not compress else 640
+        if compress:
+            # 右上角留白处（象限中心是玩家本体，绝不压在上面）
+            _pos = {"board": (575, 90, 30), "cancel": (500, 45, 28)}
+        else:
+            _pos = {"board": (330, 470, 44), "cancel": (240, 470, 40)}
+        _out = {}
+        for _k, (_label, _col, _r) in self._EXTRA_BTN_TMPL.items():
+            _x = ox + _pos[_k][0]
+            _y = oy + _pos[_k][1]
+            _rr = _pos[_k][2] if compress else _pos[_k][2]
+            _out[_k] = TouchButton(_x, _y, _rr, _label, _col)
+        del _w
+        return _out
+
+    # ==================================================================
+    # 4.5) 控件自适应：把「640×360 规范布局」装进真实象限
+    # ==================================================================
+    def _fit_control(self, c, rect, base_w=640.0, base_h=360.0):
+        """把单个控件按象限实际尺寸缩放（原点仍锚在象限左上角）"""
+        try:
+            if c is None:
+                return c
+            ox, oy, w, h = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+            sx, sy = w / base_w, h / base_h
+            if abs(sx - 1.0) < 1e-3 and abs(sy - 1.0) < 1e-3:
+                return c
+            _s = min(sx, sy)
+            for _a, _f, _o in (("base_x", sx, ox), ("base_y", sy, oy)):
+                if hasattr(c, _a):
+                    setattr(c, _a, _o + (float(getattr(c, _a)) - _o) * _f)
+            if hasattr(c, "knob_x"):
+                c.knob_x = ox + (float(c.knob_x) - ox) * sx
+            if hasattr(c, "knob_y"):
+                c.knob_y = oy + (float(c.knob_y) - oy) * sy
+            if hasattr(c, "base_radius"):
+                c.base_radius = float(c.base_radius) * _s
+            return c
+        except Exception:
+            return c
+
+    def _clamp_control(self, c, rect, pad=8.0):
+        """布局还原后把控件夹回象限内（换了窗口尺寸也不会跑到别人屏幕上）"""
+        try:
+            if c is None or not hasattr(c, "base_x"):
+                return c
+            _r = float(getattr(c, "base_radius", 20) or 20) + pad
+            x0, y0, w, h = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+            c.base_x = min(max(float(c.base_x), x0 + _r), x0 + w - _r)
+            c.base_y = min(max(float(c.base_y), y0 + _r), y0 + h - _r)
+            if hasattr(c, "knob_x"):
+                c.knob_x = min(max(float(c.knob_x), x0), x0 + w)
+                c.knob_y = min(max(float(c.knob_y), y0), y0 + h)
+            return c
+        except Exception:
+            return c
+
+    def fit_slot_controls(self, idx, rect):
+        """把某槽位整套控件按象限尺寸缩放 + 夹紧"""
+        try:
+            c = self.controls_of_slot(idx)
+            if c:
+                for _v in c.values():
+                    self._fit_control(_v, rect)
+                    self._clamp_control(_v, rect)
+                return
+            # P1：控件挂在 Game 属性上
+            for _c in self.p1_control_list():
+                self._fit_control(_c, rect)
+                self._clamp_control(_c, rect)
+        except Exception:
+            pass
+
+    def p1_control_list(self):
+        """P1 的全部控件（HUD 编辑器/自适应共用同一份清单）"""
+        out = []
+        for _a in ("joystick", "aim_button", "skill_selector", "skill_caster",
+                   "throwable_switch_btn", "throwable_caster", "board_btn", "cancel_btn"):
+            _v = getattr(self, _a, None)
+            if _v is not None:
+                out.append(_v)
+        try:
+            _tb = getattr(self, "touch_buttons", None) or {}
+            for _k in ("shoot", "pause", "sprint"):
+                if _tb.get(_k) is not None:
+                    out.append(_tb[_k])
+        except Exception:
+            pass
+        return out
+
+    # ==================================================================
+    # 5) 每帧更新（P2 别名交换驱动 P3/P4）
+    # ==================================================================
+    _SLOT_STATE_DEFAULTS = {
+        "p2_selected_skill": None,
+        "p2_selected_throwable": "incendiary",
+        "p2_fire_held": False,
+        "p2_input": None,
+        "_p2_finger_ids": None,
+        "_p2_shoot_latch": 0.0,
+        "_p2_key_shoot_latch": 0.0,
+        "_p2_cast_aimed": False,
+        "_p2_cast_angle": 0.0,
+        "_p2_cast_ratio": 1.0,
+        "key_u_press_start": 0.0,
+        "key_u_held": False,
+        "u_aim_started": False,
+    }
+
+    def _slot_state_bag(self, idx):
+        """某槽位的 P2 同构状态包（首次访问时按默认值/已解锁技能初始化）"""
+        _bags = getattr(self, "_slot_state_bags", None)
+        if _bags is None:
+            _bags = {}
+            object.__setattr__(self, "_slot_state_bags", _bags)
+        _bag = _bags.get(idx)
+        if _bag is None:
+            _bag = {}
+            for _k, _v in self._SLOT_STATE_DEFAULTS.items():
+                _bag[_k] = set() if _k == "_p2_finger_ids" else _v
+            try:
+                _sts = self._get_unlocked_skills_for(self.player_of_slot(idx)) or []
+                _bag["p2_selected_skill"] = _sts[0] if _sts else None
+            except Exception:
+                _bag["p2_selected_skill"] = None
+            _bags[idx] = _bag
+        return _bag
+
+    @contextmanager
+    def _slot_alias(self, idx):
+        """把 P2 那一整套状态/实体/摄像机/控件临时换成 idx 槽位的，退出时原样还回"""
+        if idx == 2:
+            yield
+            return
+        _pl = self.player_of_slot(idx)
+        _cam = self.camera_of_slot(idx)
+        _ctl = self.controls_of_slot(idx)
+        _d = self.__dict__
+        _bag = self._slot_state_bag(idx)
+        _saved = {}
+        for _k in ("player2", "camera2", "p2_controls"):
+            _saved[_k] = _d.get(_k, _MISSING)
+        for _k in self._SLOT_STATE_DEFAULTS:
+            _saved[_k] = _d.get(_k, _MISSING)
+            _v = _bag.get(_k, _MISSING)
+            if _v is _MISSING:
+                _d.pop(_k, None)
+            else:
+                _d[_k] = _v
+        self.player2 = _pl
+        self.camera2 = _cam
+        self.p2_controls = _ctl
+        try:
+            yield
+        finally:
+            for _k in self._SLOT_STATE_DEFAULTS:
+                _v = _d.get(_k, _MISSING)
+                if _v is _MISSING:
+                    _bag.pop(_k, None)
+                else:
+                    _bag[_k] = _v
+                _old = _saved.get(_k, _MISSING)
+                if _old is _MISSING:
+                    _d.pop(_k, None)
+                else:
+                    _d[_k] = _old
+            for _k in ("player2", "camera2", "p2_controls"):
+                _old = _saved.get(_k, _MISSING)
+                if _old is _MISSING:
+                    _d.pop(_k, None)
+                else:
+                    _d[_k] = _old
+
+    def _update_local_slot(self, idx, dt):
+        """同屏槽位每帧更新：镜头跟随（含巡航弹接管）+ 复用 _update_player2"""
+        _pl = self.player_of_slot(idx)
+        _cam = self.camera_of_slot(idx)
+        if _pl is None or _cam is None:
+            return
+        _bounds = getattr(getattr(self, "world", None), "bounds", None)
+        try:
+            _gr = self.missile_of(_pl)
+        except Exception:
+            _gr = None
+        if _gr:
+            _cam.follow(_gr["x"], _gr["y"], dt, bounds=_bounds)
+        else:
+            _cam.follow(_pl.x, _pl.y, dt, bounds=_bounds)
+        if getattr(_pl, "upgrade_paused", False):
+            return
+        if not getattr(_pl, "alive", True):
+            return
+        if idx == 2:
+            self._update_player2(dt)
+        else:
+            _prev_kb = getattr(self, "_no_slot_keyboard", False)
+            self._no_slot_keyboard = True   # P3/P4 不做键控（4 人共用一个键盘没法玩）
+            try:
+                with self._slot_alias(idx):
+                    self._update_player2(dt)
+            finally:
+                self._no_slot_keyboard = _prev_kb

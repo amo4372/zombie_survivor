@@ -222,9 +222,17 @@ class GameWorld:
     LIMITED_SIZE = 14000   # v2.9.31 进一步扩大地图（原 12000），配合小地图与毒圈
     LIMITED_WALL = 240
 
-    def __init__(self, chunk_size=2000, map_type=MapType.SCHOOL, limited=False, map_size=LIMITED_SIZE):
+    def __init__(self, chunk_size=2000, map_type=MapType.SCHOOL, limited=False, map_size=LIMITED_SIZE,
+                 seed=None):
         self.chunk_size = chunk_size
         self.map_type = map_type
+        # v2.22.0 地图种子：地形生成一律走 self.rng，读档时注入同一个 seed
+        # 就能得到一模一样的障碍物/草丛布局（旧版全用模块级 random → 读档后地图全变）。
+        try:
+            self.seed = int(seed) if seed is not None else None
+        except Exception:
+            self.seed = None
+        self.rng = random.Random(self.seed if self.seed is not None else None)
         # v2.4.0 有限地图：limited=True 时一次性生成整张正方形大地图 + 边界墙
         self.limited = bool(limited)
         self.map_size = int(map_size or self.LIMITED_SIZE)
@@ -314,30 +322,30 @@ class GameWorld:
         types = ['wall', 'barricade', 'crate', 'debris_pile', 'trash_bin', 'tree',
                  'sandbag', 'fence', 'sandbag', 'barricade']
         # v2.9.32：掩体刷新量再上调（用户明确要求更多掩体）
-        count = random.randint(30, 42)
+        count = self.rng.randint(30, 42)
         attempts = 0
         placed = 0
         while placed < count and attempts < 60:
             attempts += 1
-            t = random.choice(types)
+            t = self.rng.choice(types)
             if t == 'wall':
-                w = random.randint(30, 80); h = random.randint(12, 18)
+                w = self.rng.randint(30, 80); h = self.rng.randint(12, 18)
             elif t == 'tree':
-                w = random.randint(22, 34); h = random.randint(22, 34)
+                w = self.rng.randint(22, 34); h = self.rng.randint(22, 34)
             else:
-                w = random.randint(16, 34); h = random.randint(16, 34)
+                w = self.rng.randint(16, 34); h = self.rng.randint(16, 34)
             if W - w - 20 <= 0 or H - h - 20 <= 0:
                 continue
-            cx = x0 + random.randint(10, int(W) - w - 10)
-            cy = y0 + random.randint(10, int(H) - h - 10)
-            rot = random.choice([0, 90]) if t == 'wall' else 0
+            cx = x0 + self.rng.randint(10, int(W) - w - 10)
+            cy = y0 + self.rng.randint(10, int(H) - h - 10)
+            rot = self.rng.choice([0, 90]) if t == 'wall' else 0
             self._add_obs(t, cx, cy, w, h, rot=rot)
             placed += 1
 
         # v2.9.32：特殊建筑刷新——每个区块有概率出现一座"地标级"实掩体
         # （大型、solid、挡弹挡视线；爆炸可清除，核弹可铲平）
         try:
-            if random.random() < 0.45:
+            if self.rng.random() < 0.45:
                 _specials = {
                     'reactor': ((120, 160), (100, 140)),
                     'cooling_tower': ((90, 130), (110, 150)),
@@ -346,13 +354,13 @@ class GameWorld:
                     'generator': ((70, 95), (60, 85)),
                     'shed': ((100, 140), (80, 110)),
                 }
-                _st = random.choice(list(_specials.keys()))
+                _st = self.rng.choice(list(_specials.keys()))
                 _swr, _shr = _specials[_st]
-                _sw = random.randint(*_swr)
-                _sh = random.randint(*_shr)
+                _sw = self.rng.randint(*_swr)
+                _sh = self.rng.randint(*_shr)
                 if W - _sw - 40 > 0 and H - _sh - 40 > 0:
-                    _sx = x0 + random.randint(20, int(W) - _sw - 20)
-                    _sy = y0 + random.randint(20, int(H) - _sh - 20)
+                    _sx = x0 + self.rng.randint(20, int(W) - _sw - 20)
+                    _sy = y0 + self.rng.randint(20, int(H) - _sh - 20)
                     self._add_obs(_st, _sx, _sy, _sw, _sh)
         except Exception:
             pass
@@ -363,13 +371,13 @@ class GameWorld:
         W, H = x1 - x0, y1 - y0
         if W < 200 or H < 200:
             return
-        count = random.randint(9, 15)
+        count = self.rng.randint(9, 15)
         for _ in range(count):
-            r = random.randint(58, 100)
+            r = self.rng.randint(58, 100)
             if W - r * 2 - 30 <= 0 or H - r * 2 - 30 <= 0:
                 continue
-            cx = x0 + random.randint(r + 10, int(W) - r - 10)
-            cy = y0 + random.randint(r + 10, int(H) - r - 10)
+            cx = x0 + self.rng.randint(r + 10, int(W) - r - 10)
+            cy = y0 + self.rng.randint(r + 10, int(H) - r - 10)
             # 出生点留一块干净视野，别让玩家一睁眼就蹲在草里
             if getattr(self, '_cx', None) == 0 and getattr(self, '_cy', None) == 0:
                 if pygame.Rect(int(cx - r), int(cy - r), r * 2, r * 2).colliderect(
@@ -384,14 +392,14 @@ class GameWorld:
                 if o['rect'].colliderect(_box):
                     _clash = True
                     break
-            if _clash and random.random() < 0.75:
+            if _clash and self.rng.random() < 0.75:
                 continue
             self._add_bush(cx, cy, r)
 
     def _add_bush(self, cx, cy, r, seed=None):
         # v2.20.0：seed 可由主机下发 —— 联机房客必须长出和主机**一模一样**的草
         bush = {"x": float(cx), "y": float(cy), "r": float(r),
-                "seed": float(seed) if seed is not None else random.random() * 6.28}
+                "seed": float(seed) if seed is not None else self.rng.random() * 6.28}
         self.bushes.append(bush)
         _cs = self._bush_cell
         for gx in range(int((cx - r) // _cs), int((cx + r) // _cs) + 1):
@@ -420,7 +428,7 @@ class GameWorld:
             return _surf
         _d = _key * 2
         _surf = pygame.Surface((_d, _d), pygame.SRCALPHA)
-        _rng = random.Random(_key * 7919)
+        _rng = self.rng.Random(_key * 7919)
         # 底层：深绿冠幅
         for _i in range(7):
             _ox = int(_d / 2 + _rng.uniform(-_key * 0.42, _key * 0.42))

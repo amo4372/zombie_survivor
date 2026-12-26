@@ -31,6 +31,8 @@ ACTIONS = [
     ("throw", pygame.K_q, "投掷物（短按快投/长按瞄准）"),
     ("switch_skill", pygame.K_TAB, "切换技能"),
     ("switch_throwable", pygame.K_e, "切换投掷物"),
+    ("board", pygame.K_b, "登上载具 / 下车"),
+    ("cancel", pygame.K_x, "取消长按预瞄"),
     ("skill_tree", pygame.K_t, "技能树"),
     ("pause", pygame.K_ESCAPE, "暂停"),
 ]
