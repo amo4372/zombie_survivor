@@ -322,30 +322,39 @@ class MenuMixin:
         # 其余只留玩家真会调的项（画质/伤害数字/屏幕震动/Buff特效/控制方式），
         # 「外部图片」「日志记录」这类开发/排查项已移除。
         from ui_pkg.slider import Slider as _Slider
+        # v2.20.2 版式重排：8 个选项 40 高 / 46 步进，从 236 起排到最后 558，
+        # 「返回」单独落在 604——旧版最后一项压在 y=666、返回在 676，
+        # 两块直接叠在一起（用户看到的"设置页错位"）。
         self.settings_buttons = [
-            Button(cx, 330, 240, 46, "画质: 均衡", color=GRAY),
-            Button(cx, 386, 240, 46, "伤害数字: 开", color=GRAY),
-            Button(cx, 442, 240, 46, "屏幕震动: 开", color=GRAY),
-            Button(cx, 498, 240, 46, "Buff特效: 开", color=GRAY),
-            Button(cx, 554, 240, 46, "控制: 键控", color=GRAY),
-            Button(cx, 610, 240, 46, "按键映射", color=BLUE),
-            Button(cx, 666, 240, 46, "HUD布局", color=BLUE),
-            Button(640 - 90, 720 - 44, 180, 38, "返回", color=RED),
+            Button(cx, 236, 260, 40, "画质: 均衡", color=GRAY),
+            Button(cx, 282, 260, 40, "伤害数字: 开", color=GRAY),
+            Button(cx, 328, 260, 40, "屏幕震动: 开", color=GRAY),
+            Button(cx, 374, 260, 40, "Buff特效: 开", color=GRAY),
+            Button(cx, 420, 260, 40, "控制: 键控", color=GRAY),
+            Button(cx, 466, 260, 40, "按键映射", color=BLUE),
+            Button(cx, 512, 260, 40, "HUD布局", color=BLUE),
+            Button(cx, 580, 260, 42, "返回", color=RED),
         ]
         self.settings_sliders = [
-            _Slider(cx - 170, 175, 340, 26, 0.0, 100.0,
+            _Slider(cx - 30, 126, 300, 26, 0.0, 100.0,
                     value=float(getattr(self.config, "sound_volume", 0.7)) * 100.0,
                     label="音效音量", step=1.0, fmt="%d%%",
                     on_change=self._on_sound_volume_slider),
-            _Slider(cx - 170, 245, 340, 26, 0.0, 100.0,
+            _Slider(cx - 30, 186, 300, 26, 0.0, 100.0,
                     value=float(getattr(self.config, "music_volume", 0.5)) * 100.0,
                     label="音乐音量", step=1.0, fmt="%d%%",
                     on_change=self._on_music_volume_slider),
         ]
-        # 按键映射界面
+        # 按键映射界面（v2.20.2：两个按钮改成标准 Button —— 手机端只有
+        # 触摸事件、没有鼠标按下态，旧版手绘矩形 + mouse_pressed 判定在安卓上
+        # 等于"没有返回按钮"，只能杀进程）
         self.keymap_selected = None
         self.keymap_await = None
-        self.keymap_back_btn = Button(640 - 90, 720 - 44, 180, 38, "返回", color=RED)
+        self.keymap_btns = [
+            Button(cx - 110, 660, 210, 42, "恢复默认", color=(96, 84, 46)),
+            Button(cx + 110, 660, 210, 42, "返回设置", color=BLUE),
+        ]
+        self.keymap_back_btn = self.keymap_btns[1]
         self.pause_buttons = [
             Button(cx, 170, 200, 50, "继续", color=GREEN),
             Button(cx, 235, 200, 50, "符文", color=GOLD),

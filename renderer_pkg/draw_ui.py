@@ -2862,7 +2862,11 @@ class UiMixin:
             btn.draw(self.screen, self.game.font_large, scale)
 
     def _draw_keymap(self):
-        """v2.20.1 按键映射：点一行 → 按一个新键完成绑定（存 data/keybinds.json）"""
+        """v2.20.1 按键映射：点一行 → 按一个新键完成绑定（存 data/keybinds.json）
+
+        v2.20.2：底部两个按钮改用标准 `Button`。旧版是手绘矩形 + mouse_pressed
+        判定，手机端只有 FINGER 事件、没有鼠标按下态，等于"这页没有返回按钮"。
+        """
         import keybind as _kb
         scale = self.game.scale
         sw = self.game.scaled_width
@@ -2870,26 +2874,35 @@ class UiMixin:
         self.screen.fill(VOID_BLACK)
 
         title = self.game.font_title.render("按键映射（键控）", True, WHITE)
-        self.screen.blit(title, title.get_rect(center=(sw // 2, int(52 * scale))))
+        self.screen.blit(title, title.get_rect(center=(sw // 2, int(46 * scale))))
         tip_txt = "点一行 → 按下新键完成绑定（同一键会自动从别的动作解绑）"
         if getattr(self.game, "keymap_await", None):
             tip_txt = "正在等待按键…（Esc 取消，本行当前：%s）" % _kb.key_name(
                 _kb.get(self.game.keymap_await))
         tip = self.game.font.render(tip_txt, True, (200, 210, 230))
-        self.screen.blit(tip, tip.get_rect(center=(sw // 2, int(86 * scale))))
+        self.screen.blit(tip, tip.get_rect(center=(sw // 2, int(76 * scale))))
 
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
         rows = _kb.actions()
-        row_h = 40
-        y0 = 118
+
+        # 行布局：10 行放得下就 40 一行；小屏（真机 720 逻辑高）自动压到 34，
+        # 保证 12 个动作 + 底部按钮全在屏内，不需要滚动也能点到返回。
+        row_h = 38 if len(rows) * 38 <= 470 else 34
+        y0 = 104
         col_x = 140
         col_w = sw - 280
-        clip = pygame.Rect(col_x - 10, y0 - 6, col_w + 20, sh - y0 - 70)
+        btn_top = 660          # 与 mix_menu 里 keymap_btns 的 base_y 对齐
+        clip_bottom = int(btn_top * scale) - int(8 * scale)
+        clip = pygame.Rect(int(col_x * scale), int(y0 * scale) - 4,
+                           int(col_w * scale), max(10, clip_bottom - int(y0 * scale) + 4))
         self.screen.set_clip(clip)
         for idx, (act, label, key) in enumerate(rows):
             yy = int((y0 + idx * row_h) * scale)
-            rr = pygame.Rect(int(col_x * scale), yy, int(col_w * scale), int((row_h - 6) * scale))
+            rr = pygame.Rect(int(col_x * scale), yy, int(col_w * scale),
+                             int((row_h - 5) * scale))
+            if not clip.colliderect(rr):
+                continue
             waiting = (getattr(self.game, "keymap_await", None) == act)
             sel = (getattr(self.game, "keymap_selected", None) == act)
             bg = (70, 60, 30) if waiting else ((44, 44, 60) if sel else (28, 28, 38))
@@ -2901,41 +2914,34 @@ class UiMixin:
             _ks = self.game.font.render(_kv, True, (255, 220, 140) if waiting else (150, 220, 255))
             self.screen.blit(_ks, (rr.right - _ks.get_width() - 14,
                                    rr.centery - _ks.get_height() // 2))
+            # 鼠标 / 触摸都算（触摸在 down 当帧就进等待态，抬手不影响）
+            _tap = False
             if mouse_pressed[0] and rr.collidepoint(mouse_pos):
-                self.game.keymap_selected = act
-                self.game.keymap_await = act
-            # 触控：点一下即进入等待
+                _tap = True
             try:
                 for _e in self.game.touch_events:
                     if _e.get("type") == "down" and rr.collidepoint(_e.get("pos", (-1, -1))):
-                        self.game.keymap_selected = act
-                        self.game.keymap_await = act
+                        _tap = True
             except Exception:
                 pass
+            if _tap:
+                self.game.keymap_selected = act
+                self.game.keymap_await = act
         self.screen.set_clip(None)
 
-        # 恢复默认 + 返回
-        _btn_def = pygame.Rect(int((sw // 2 - 210) * scale), int((sh - 58) * scale),
-                               int(190 * scale), int(38 * scale))
-        _btn_back = pygame.Rect(int((sw // 2 + 20) * scale), int((sh - 58) * scale),
-                                int(190 * scale), int(38 * scale))
-        _was = getattr(self.game, "_keymap_btn_was", False)
-        for _r, _txt, _col in ((_btn_def, "恢复默认", (80, 70, 40)),
-                               (_btn_back, "返回设置", (60, 60, 80))):
-            pygame.draw.rect(self.screen, _col, _r, border_radius=4)
-            pygame.draw.rect(self.screen, (140, 140, 170), _r, 1, border_radius=4)
-            _t = self.game.font.render(_txt, True, WHITE)
-            self.screen.blit(_t, _t.get_rect(center=_r.center))
-        if mouse_pressed[0] and not _was:
-            if _btn_def.collidepoint(mouse_pos):
-                _kb.reset_defaults()
-                self.game.keymap_await = None
-            elif _btn_back.collidepoint(mouse_pos):
-                self.game.keymap_await = None
-                self.game.config.save()
-                self.game.state = GameState.SETTINGS
-                getattr(self.game, "sync_settings_sliders", lambda: None)()
-        self.game._keymap_btn_was = mouse_pressed[0]
+        # 底部按钮（Button 自带触控 + 去抖，安卓可用）
+        for _b in getattr(self.game, "keymap_btns", []) or []:
+            if _b.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
+                if _b.text == "恢复默认":
+                    _kb.reset_defaults()
+                    self.game.keymap_await = None
+                    self.game.keymap_selected = None
+                else:
+                    self.game.keymap_await = None
+                    self.game.config.save()
+                    self.game.state = GameState.SETTINGS
+                break
+            _b.draw(self.screen, self.game.font, scale)
 
     def _draw_hud_edit(self):
         """HUD触控按钮自定义布局编辑界面：拖动按钮调整位置（双人模式支持 P1/P2 独立编辑）"""

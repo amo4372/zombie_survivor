@@ -225,37 +225,71 @@ class BossKitMixin:
     SEEKER_HIT_PAD = 8.0    # 命中判定在弹体半径外再放宽 8px，手感更宽容
 
     def _seeker_intercept_projectile(self, proj):
-        """玩家子弹/弹丸打到追踪弹 → 当场打爆（用户口径：追踪弹要能被打掉）"""
+        """玩家子弹/弹丸打到追踪弹 → 当场打爆（用户口径：追踪弹要能被打掉）
+
+        v2.20.2 修复：旧版只比较**当前帧坐标点**。弑星者一发 96px/帧、
+        轨道炮/加特林同样远大于追踪弹半径（10），判定点直接跨过目标，
+        于是"怎么打都打不爆"。现在一律用**上一帧位置 → 这一帧位置的线段**
+        与追踪弹圆求交（激光/光束类用整条光束线段），高速弹也不会漏判。
+        """
         L = getattr(self, "boss_hazards", None)
         if not L:
             return False
         try:
-            px, py = float(proj.x), float(proj.y)
+            from .sweep import segment_circle_hit
+        except Exception:                                   # pragma: no cover
+            from zombie_pkg.sweep import segment_circle_hit
+        try:
+            nx, ny = float(proj.x), float(proj.y)
         except Exception:
             return False
+        # 注意：不能写成 `... or nx` —— 世界坐标 0.0 是合法值，会被 or 当成假值，
+        # 于是"贴着地图左边射出的子弹"永远算不出上一帧位置（扫掠退化成点判定）。
+        _pvx = getattr(proj, "prev_x", None)
+        _pvy = getattr(proj, "prev_y", None)
+        px = nx if _pvx is None else float(_pvx)
+        py = ny if _pvy is None else float(_pvy)
         _pr = 0.0
         try:
-            _pr = float(getattr(proj, "radius", 0.0) or 0.0)
+            _pr = float(getattr(proj, "size", 0.0) or 0.0)
         except Exception:
             _pr = 0.0
+        # 激光/持续光束：本体不动，判定线段是"枪口 → 光束末端"
+        _beams = []
+        if getattr(proj, "is_laser", False):
+            try:
+                _beams.append((float(proj.x), float(proj.y),
+                               float(proj.laser_end_x), float(proj.laser_end_y),
+                               max(6.0, float(getattr(proj, "laser_width", 6) or 6) * 0.5)))
+            except Exception:
+                pass
         for h in list(L):
             if h.get("kind") != "seeker" or h.get("dead"):
                 continue
             try:
-                _hr = float(h.get("r", 10.0))
-                if math.hypot(px - float(h["x"]), py - float(h["y"])) <= _hr + _pr + self.SEEKER_HIT_PAD:
-                    h["dead"] = True
-                    try:
-                        self.particles.spawn_explosion(h["x"], h["y"], CRIMSON, 18)
-                    except Exception:
-                        pass
-                    try:
-                        from ui import FloatingText
-                        self.floating_texts.append(FloatingText(
-                            h["x"], h["y"] - 20, "打爆！", color=(255, 226, 150), lifetime=1.0))
-                    except Exception:
-                        pass
-                    return True
+                _hx, _hy = float(h["x"]), float(h["y"])
+                _hr = float(h.get("r", 10.0)) + _pr + float(self.SEEKER_HIT_PAD)
+                _hit = segment_circle_hit(px, py, nx, ny, _hx, _hy, _hr)
+                if not _hit:
+                    for _bx1, _by1, _bx2, _by2, _bw in _beams:
+                        if segment_circle_hit(_bx1, _by1, _bx2, _by2, _hx, _hy,
+                                              _hr + _bw):
+                            _hit = True
+                            break
+                if not _hit:
+                    continue
+                h["dead"] = True
+                try:
+                    self.particles.spawn_explosion(_hx, _hy, CRIMSON, 18)
+                except Exception:
+                    pass
+                try:
+                    from ui import FloatingText
+                    self.floating_texts.append(FloatingText(
+                        _hx, _hy - 20, "打爆！", color=(255, 226, 150), lifetime=1.0))
+                except Exception:
+                    pass
+                return True
             except Exception:
                 continue
         return False

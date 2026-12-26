@@ -1392,6 +1392,23 @@ class InputMixin:
                 return
         except Exception:
             pass
+        # v2.20.2：安卓返回键优先处理（不依赖具体页面各自实现）
+        _ab = getattr(pygame, "K_AC_BACK", None)
+        if _ab is not None and key == _ab:
+            if self.state == GameState.KEYMAP:
+                self.keymap_await = None
+                self.config.save()
+                self.state = GameState.SETTINGS
+                return
+            if self.state == GameState.SETTINGS:
+                self.config.save()
+                if getattr(self, "settings_from_pause", False):
+                    self.settings_from_pause = False
+                    self.state = GameState.PAUSED
+                else:
+                    self.state = GameState.MENU
+                return
+
         if self.state == GameState.PLAYING:
             # v2.20.1：可自定义键位（设置 → 按键映射）。方向键/ESC/F9-F12 仍为固定兜底。
             import keybind as _kb
@@ -1507,8 +1524,15 @@ class InputMixin:
             # v2.20.1：改键。等待状态下任意键即绑定；Esc 取消。
             import keybind as _kb
             _act = getattr(self, "keymap_await", None)
+            # v2.20.2：安卓硬件/手势返回（pygame 映射为 K_AC_BACK）也要能退出去，
+            # 真机上没有 Esc 键，旧版进了这页就只能杀进程。
+            _back = getattr(pygame, "K_AC_BACK", None)
+            if _back is not None and key == _back and not _act:
+                self.config.save()
+                self.state = GameState.SETTINGS
+                return
             if _act:
-                if key == pygame.K_ESCAPE:
+                if key == pygame.K_ESCAPE or (_back is not None and key == _back):
                     self.keymap_await = None
                     return
                 ok, dropped = _kb.set_binding(_act, key)

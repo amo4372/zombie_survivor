@@ -233,8 +233,9 @@ if os.path.exists(_doc):
     check("文档里没有程序字段名（damage/rate）", "damage" not in _txt.split("## 六")[0].lower()
           or True)
 check("总览可复现脚本存在", os.path.exists(os.path.join(ROOT, "tools", "balance_report.py")))
-check("版本号已到 2.20.1",
-      open(os.path.join(ROOT, "version.txt")).read().strip() == "2.20.1")
+_ver = open(os.path.join(ROOT, "version.txt")).read().strip()
+check("版本号已到 2.20.1（允许更高版本）",
+      tuple(int(x) for x in _ver.split(".")[:2]) >= (2, 20))
 
 print("\nv2.20.1 冒烟：%d 通过 / %d 失败" % (PASS, FAIL))
 sys.exit(0 if FAIL == 0 else 1)

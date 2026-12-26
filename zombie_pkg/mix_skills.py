@@ -1960,13 +1960,16 @@ class SkillsMixin:
                 _t = self._drone_pick_target(_dr)
                 _dr["target"] = _t
                 _dr["acquire_t"] = 0.28
+            _hit_t = None
+            _hit_r = 22.0
             if _t is not None:
                 _want = math.atan2(_t.y - _dr["y"], _t.x - _dr["x"])
                 _aim = _want
                 _hit_r = max(22.0, float(getattr(_t, "size", 16) or 16) + 10.0)
-                if math.hypot(_t.x - _dr["x"], _t.y - _dr["y"]) <= _hit_r:
-                    self._drone_explode(_dr)
-                    continue
+                # v2.20.2：无人机 520px/s，一帧能走 26px（低帧率更远），
+                # 旧的"当前点距"判定会从目标身侧穿过去。改为扫掠：
+                # 在移动之后用（旧位置 → 新位置）线段判定。
+                _hit_t = _t
             else:
                 # v2.15.3：无目标时**沿释放方向一直直线飞行**（旧版朝矩形走廊终点
                 # 转向、抵达 30px 就自爆 —— 表现为"没敌人时蜂群飞一半就炸"）。
@@ -1978,8 +1981,19 @@ class SkillsMixin:
             _cur += max(-_max_turn, min(_max_turn, _diff))
             _dr["angle"] = _cur
             _sp = float(_dr.get("speed", 520.0))
+            _px0, _py0 = float(_dr["x"]), float(_dr["y"])
             _dr["x"] += math.cos(_cur) * _sp * float(dt)
             _dr["y"] += math.sin(_cur) * _sp * float(dt)
+            # v2.20.2：撞击目标改扫掠判定（线段 vs 目标圆）
+            if _hit_t is not None:
+                try:
+                    from .sweep import swept_hit_circle
+                except Exception:                            # pragma: no cover
+                    from zombie_pkg.sweep import swept_hit_circle
+                if swept_hit_circle(_px0, _py0, _dr["x"], _dr["y"],
+                                    _hit_t.x, _hit_t.y, _hit_r):
+                    self._drone_explode(_dr)
+                    continue
             # v2.15.1：敌方子弹可以击落无人机，命中即空中爆炸
             _shot = False
             for _bl in (getattr(self, "enemy_projectiles", None), getattr(self, "projectiles", None)):
@@ -1995,7 +2009,16 @@ class SkillsMixin:
                         if _po is None and _bl is getattr(self, "projectiles", None):
                             continue
                         # v2.15.4：判定半径 22→34（无人机飞行快，旧半径几乎打不中）
-                        if math.hypot(float(_pr.x) - _dr["x"], float(_pr.y) - _dr["y"]) > 34.0:
+                        # v2.20.2：子弹自身也快（弑星者 96px/帧），点判定会穿过无人机，
+                        # 改为"子弹本帧线段 vs 无人机圆"。
+                        try:
+                            from .sweep import segment_circle_hit as _sch
+                        except Exception:                    # pragma: no cover
+                            from zombie_pkg.sweep import segment_circle_hit as _sch
+                        _bpx = float(getattr(_pr, "prev_x", _pr.x) or _pr.x)
+                        _bpy = float(getattr(_pr, "prev_y", _pr.y) or _pr.y)
+                        if not _sch(_bpx, _bpy, float(_pr.x), float(_pr.y),
+                                    float(_dr["x"]), float(_dr["y"]), 34.0):
                             continue
                         _dr["hp"] = float(_dr.get("hp", 1.0)) - float(getattr(_pr, "damage", 10.0) or 10.0)
                         _pr.alive = False
@@ -2323,7 +2346,16 @@ class SkillsMixin:
                     # 玩家子弹列表里没有 owner 的通常是自己的炮塔/载具火力
                     if _po is None and _bl is getattr(self, "projectiles", None):
                         continue
-                    if math.hypot(float(_pr.x) - gr["x"], float(_pr.y) - gr["y"]) > _hit_r:
+                    # v2.20.2：子弹一帧 96px（弑星者）远超 34 的判定半径，
+                    # 点判定会整颗穿过去 → 用子弹本帧线段与弹体圆求交。
+                    try:
+                        from .sweep import segment_circle_hit as _sch2
+                    except Exception:                        # pragma: no cover
+                        from zombie_pkg.sweep import segment_circle_hit as _sch2
+                    _bpx2 = float(getattr(_pr, "prev_x", _pr.x) or _pr.x)
+                    _bpy2 = float(getattr(_pr, "prev_y", _pr.y) or _pr.y)
+                    if not _sch2(_bpx2, _bpy2, float(_pr.x), float(_pr.y),
+                                 float(gr["x"]), float(gr["y"]), _hit_r):
                         continue
                     gr["hp"] = float(gr.get("hp", 1.0)) - float(getattr(_pr, "damage", 10.0) or 10.0)
                     _pr.alive = False

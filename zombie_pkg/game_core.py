@@ -880,9 +880,12 @@ class GameCore:
             return False   # 最小化/非法尺寸：忽略（保持上一帧画面）
         w = max(MIN_WINDOW_WIDTH, w)
         h = max(MIN_WINDOW_HEIGHT, h)
+        # v2.20.2：安卓全屏下绝不能带 RESIZABLE（会退化成可缩放窗口，
+        # 导航栏收起后系统给的新尺寸就变成"多出来一条黑边"）；直接按全屏重建。
+        _flags = (pygame.FULLSCREEN | pygame.DOUBLEBUF) if getattr(self, "is_android", False) \
+            else (pygame.RESIZABLE | pygame.DOUBLEBUF)
         try:
-            self.screen = pygame.display.set_mode(
-                (w, h), pygame.RESIZABLE | pygame.DOUBLEBUF)
+            self.screen = pygame.display.set_mode((w, h), _flags)
         except Exception as e:
             logger.warning(f"窗口调整失败({w}x{h}): {e}")
             return False
