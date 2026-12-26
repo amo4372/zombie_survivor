@@ -5121,8 +5121,8 @@ class UiMixin:
             self.screen.blit(_sm, (P(FX), P(_cy + 124)))
 
         # ---------- 底部全局操作（y=632，独立留白）----------
-        BW, BS, BY, BH = 240, 16, 632, 46
-        BX0 = int(BASE_WIDTH / 2 - (3 * BW + 2 * BS) / 2)
+        BW, BS, BY, BH = 190, 12, 632, 46
+        BX0 = int(BASE_WIDTH / 2 - (5 * BW + 4 * BS) / 2)
         _human = int(getattr(g, 'human_player_count', 1) or 1)
         _hlab = {1: "仅 1 人", 2: "同屏双人", 3: "同屏三人", 4: "同屏四人"}.get(_human, "同屏%d人" % _human)
         if _btn('human', BX0, BY, BW, BH, "人类：" + _hlab, (55, 80, 110)):
@@ -5131,12 +5131,32 @@ class UiMixin:
             g.human_player_count = _next
             g.coop_player_count = max(2, _next)
             g.multiplayer_mode = None if _next <= 1 else "same_screen"
-        if _btn('toggle_all', BX0 + BW + BS, BY, BW, BH,
+        # v2.22.2：P3 / P4 单独启用或禁用（关掉的槽位在 2x2 里整格留空）
+        for _si, _sx in ((3, BX0 + BW + BS), (4, BX0 + 2 * (BW + BS))):
+            _on = bool((getattr(g.config, "slot_enabled", None) or {}).get(str(_si), True))
+            if _btn('slot_en%d' % _si, _sx, BY, BW, BH,
+                    "P%d：%s" % (_si, "启用" if _on else "禁用"),
+                    (55, 105, 80) if _on else (95, 65, 65)):
+                _d = dict(getattr(g.config, "slot_enabled", None) or {})
+                _d[str(_si)] = (not _on)
+                g.config.slot_enabled = _d
+                try:
+                    g.config.save()
+                except Exception:
+                    pass
+                try:
+                    _mx = 2 + sum(1 for _k in ("3", "4") if _d.get(_k, True))
+                    g.human_player_count = _mx
+                    g.coop_player_count = max(2, _mx)
+                    g.multiplayer_mode = "same_screen"
+                except Exception:
+                    pass
+        if _btn('toggle_all', BX0 + 3 * (BW + BS), BY, BW, BH,
                 "全部启用 / 关闭", (70, 70, 95)):
             _any = any(p.enabled for p in _mgr.profiles)
             for _p in _mgr.profiles:
                 _p.enabled = not _any
-        if _btn('back', BX0 + 2 * (BW + BS), BY, BW, BH,
+        if _btn('back', BX0 + 4 * (BW + BS), BY, BW, BH,
                 "返回房间", (100, 55, 55)):
             g.state = GameState.MULTI_ROOM_CONFIG
         _cnt = len(_mgr.enabled_profiles())

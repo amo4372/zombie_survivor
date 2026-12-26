@@ -44,6 +44,37 @@ ESSENTIAL_FILES = [
     "requirements.txt", "README.md",
 ]
 
+# v2.22.2：根目录 .py 兜底自动收录。
+# 白名单漏一个文件就是「桌面能跑、安卓闪退」——v2.22.1 的 ModuleNotFoundError:
+# surf_cache 就是这样来的（surf_cache.py 在根目录、却不在 ESSENTIAL_FILES 里，
+# 更新包因此不带它，APK 一启动直接崩）。以后新增模块不用再去改白名单。
+_ROOT_DEV_PREFIX = ("smoke_", "regression_", "test_", "debug_", "bench_")
+_ROOT_DEV_FILES = {
+    "build_encrypted.py", "build_release.py", "build_devtools.py",
+    "crypto_tool.py", "convert_with_sf2.py", "gen_boss_wang.py",
+    "generate_music.py", "generate_music_v2_backup.py", "generate_music_diag.py",
+    "generate_music_manifest.py", "generate_music_race.py", "generate_music_rich.py",
+    "release_via_api.py", "push_via_api.py", "setup.py",
+}
+
+
+def _auto_root_py():
+    _out = []
+    try:
+        for _fn in sorted(os.listdir(PROJECT_DIR)):
+            if not _fn.endswith(".py"):
+                continue
+            if _fn.startswith(_ROOT_DEV_PREFIX) or _fn in _ROOT_DEV_FILES:
+                continue
+            if _fn not in ESSENTIAL_FILES:
+                _out.append(_fn)
+    except Exception:
+        pass
+    return _out
+
+
+ESSENTIAL_FILES = list(ESSENTIAL_FILES) + _auto_root_py()
+
 # 必要目录（打包时包含）
 ESSENTIAL_DIRS = [
     "assets",      # 游戏资源（图片、音效、音乐）

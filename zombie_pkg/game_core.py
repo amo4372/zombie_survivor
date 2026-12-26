@@ -135,6 +135,9 @@ class Config:
         self.p2_hud_layout = {}  # 双人模式 P2 触控布局
         # v2.22.0：同屏 3/4 人时每人一套布局（键 "1".."4"，值为 {控件名: [x,y,scale,alpha]}）
         self.slot_hud_layouts = {}
+        # v2.22.2：同屏多人「哪位玩家参战」由玩家自己勾选（P3/P4 可单独禁用）
+        # 键 "1".."4"，缺省全开；关掉的槽位整格留空（2x2 里就是一块黑）
+        self.slot_enabled = {"1": True, "2": True, "3": True, "4": True}
         self.hud_layout_version = 0  # HUD 布局方案版本：v2.0.6 起=2（双人默认布局大改，旧布局需重置）
         # v2.5.7 同屏多人房间配置持久化（名字/武器/角色/阵营）：
         #   此前每次进房间配置页都要重选一遍，这里保存到 config.json
@@ -201,6 +204,11 @@ class Config:
                                 self.slot_hud_layouts[str(_k)] = {
                                     _kk: list(_vv) for _kk, _vv in _v.items()
                                     if isinstance(_vv, (list, tuple)) and len(_vv) >= 2}
+                    _se = data.get("slot_enabled", {})
+                    if isinstance(_se, dict):
+                        for _k in ("1", "2", "3", "4"):
+                            if _k in _se:
+                                self.slot_enabled[_k] = bool(_se[_k])
                     self.hud_layout_version = data.get("hud_layout_version", 0)
                     # v2.9.39：getattr 兜底 + 结构校验，损坏的 hud_bars 不再拖垮整份配置
                     _hb = data.get("hud_bars")
@@ -254,6 +262,7 @@ class Config:
             "mp_p1_layout": self.mp_p1_layout,
             "p2_hud_layout": self.p2_hud_layout,
             "slot_hud_layouts": getattr(self, 'slot_hud_layouts', {}) or {},
+            "slot_enabled": getattr(self, 'slot_enabled', {}) or {},
             "hud_layout_version": getattr(self, 'hud_layout_version', 2),
             "mp_room_cfgs": getattr(self, 'mp_room_cfgs', {}) or {},
         }
@@ -1597,6 +1606,9 @@ class GameCore:
                     # 出生点四向分散：P2 右 / P3 下 / P4 左，且逐个过地形校验
                     for _i, _off in ((3, (0, 140)), (4, (-140, 0))):
                         if _ccnt < _i:
+                            continue
+                        # v2.22.2：被玩家禁用的槽位不建实体（该格留黑）
+                        if not self.slot_is_enabled(_i):
                             continue
                         try:
                             _pw = getattr(self, f'selected_weapon_p{_i}', None) or self.selected_weapon

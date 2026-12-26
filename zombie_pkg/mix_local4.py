@@ -33,6 +33,23 @@ class LocalFourMixin:
     # ==================================================================
     # 1) 槽位基础
     # ==================================================================
+    def slot_is_enabled(self, idx):
+        """该槽位本局是否参战（P3/P4 可在多人配置页单独关掉）"""
+        try:
+            _d = getattr(self.config, "slot_enabled", None) or {}
+            return bool(_d.get(str(int(idx)), True))
+        except Exception:
+            return True
+
+    def enabled_slots(self):
+        """本局参战的槽位号列表（按序）。2 人局至少含 1、2"""
+        _n = max(2, min(4, int(getattr(self, "coop_player_count", 2) or 2)))
+        _out = [i for i in range(1, _n + 1) if self.slot_is_enabled(i)]
+        for _i in (1, 2):
+            if _i not in _out and _i <= _n:
+                _out.append(_i)
+        return sorted(set(_out))
+
     def local_human_count(self):
         """本局真实人类玩家数（1-4）；非 same_screen 恒为 1"""
         try:
@@ -42,9 +59,8 @@ class LocalFourMixin:
             return 1
         # v2.22.1：人数分配取「人类数」与「同屏坑位数」的较大值 ——
         # 少 2 人多 4 人都要正确摆视口/控件（1 人类 + 1 陪玩也算双人分屏）
-        _n = max(int(getattr(self, "human_player_count", 1) or 1),
-                 int(getattr(self, "coop_player_count", 1) or 1))
-        return max(1, min(MAX_LOCAL_PLAYERS, _n))
+        # v2.22.2：再按 slot_enabled 扣掉被禁用的槽位（P3/P4 可单独关）
+        return max(1, min(MAX_LOCAL_PLAYERS, len(self.enabled_slots())))
 
     def player_of_slot(self, idx):
         if idx is None or idx < 1 or idx > MAX_LOCAL_PLAYERS:
