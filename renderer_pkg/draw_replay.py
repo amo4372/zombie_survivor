@@ -16,6 +16,11 @@ import math
 
 import pygame
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 
 def _to_f(v, default=0.0):
     """强制转 float（任何异常回退默认值）"""
@@ -172,8 +177,8 @@ class ReplayRenderMixin:
     # ==================================================================
     def _draw_damage_feedback(self):
         g = self.game
-        if not isinstance(getattr(self, '_vignette_cache', None), dict):
-            self._vignette_cache = {}
+        if not hasattr(self, '_vignette_cache') or not isinstance(self._vignette_cache, _sc.CacheDict):
+            self._vignette_cache = _sc.cdict("replay_vig")
         _flash = getattr(g, 'damage_flash', 0.0)
         if _flash <= 0.01:
             return
@@ -221,8 +226,8 @@ class ReplayRenderMixin:
     # ==================================================================
     def _draw_dying(self):
         g = self.game
-        if not isinstance(getattr(self, '_vignette_cache', None), dict):
-            self._vignette_cache = {}
+        if not isinstance(getattr(self, '_vignette_cache', None), _sc.CacheDict):
+            self._vignette_cache = _sc.cdict("replay_vig2")
         sw, sh, _s = g.scaled_width, g.scaled_height, g.scale
         _k = 1.0 - max(0.0, min(1.0, getattr(g, 'death_timer', 0.0) / 2.6))
         # v2.16.2 性能：死亡暗红遮罩 + 黑边暗角同样按尺寸缓存
@@ -780,6 +785,48 @@ class ReplayRenderMixin:
         self._draw_replay_timeline(_d, sw, sh, _s)
         # --- 触控按钮 ---
         self._draw_replay_touch_buttons(_d, sw, sh, _s)
+        # --- v2.21.0：保存进度 / 保存结果提示（以前赋值了却从不渲染）---
+        self._draw_replay_save_feedback(sw, sh, _s)
+
+    def _draw_replay_save_feedback(self, sw, sh, _s):
+        import time as _tm
+        g = self.game
+        _tip = getattr(g, "replay_save_tip", None)
+        if isinstance(_tip, tuple):          # 兼容旧的 (text, secs) 写法
+            _tip = {"text": _tip[0], "until": _tm.time() + float(_tip[1] or 3.0)}
+            g.replay_save_tip = _tip
+        if _tip and _tm.time() >= float(_tip.get("until") or 0):
+            g.replay_save_tip = None
+            _tip = None
+        _prog = getattr(g, "replay_save_progress", None)
+        _y = int(sh * 0.90)
+
+        if _prog:
+            _pct = max(0.0, min(1.0, float(_prog.get("pct") or 0.0)))
+            _bw, _bh = int(sw * 0.44), max(6, int(10 * _s))
+            _bx = (sw - _bw) // 2
+            pygame.draw.rect(self.screen, (30, 34, 42), (_bx, _y, _bw, _bh), border_radius=int(_bh / 2))
+            pygame.draw.rect(self.screen, (90, 200, 230),
+                             (_bx, _y, max(2, int(_bw * _pct)), _bh), border_radius=int(_bh / 2))
+            _t1 = g.font_small.render(str(_prog.get("text") or "正在保存 ..."), True, (225, 235, 245))
+            self.screen.blit(_t1, _t1.get_rect(center=(sw // 2, _y - int(18 * _s))))
+
+        if _tip:
+            _txt = str(_tip.get("text") or "")
+            _ok = "失败" not in _txt
+            _col = (120, 230, 165) if _ok else (250, 130, 130)
+            _font = g.font_small
+            _sur = _font.render(_txt, True, _col)
+            _w, _h = _sur.get_size()
+            _pad = int(10 * _s)
+            _bx2 = (sw - _w) // 2 - _pad
+            _by2 = _y + int(20 * _s)
+            _bg = pygame.Surface((_w + _pad * 2, _h + _pad), pygame.SRCALPHA)
+            _bg.fill((14, 16, 20, 220))
+            self.screen.blit(_bg, (_bx2, _by2))
+            pygame.draw.rect(self.screen, _col, (_bx2, _by2, _w + _pad * 2, _h + _pad), 1,
+                             border_radius=int(6 * _s))
+            self.screen.blit(_sur, (_bx2 + _pad, _by2 + _pad // 2))
 
     def _draw_replay_data_panel(self, _d, sw, sh, _s):
         g = self.game
@@ -880,10 +927,10 @@ class ReplayRenderMixin:
                 g.replay_show_data = not getattr(g, 'replay_show_data', False)
             elif _k == "save":
                 try:
-                    _ok = g.save_current_replay()
-                    g.replay_save_tip = ("已保存到回放列表", 2.5) if _ok else ("保存失败", 2.5)
-                except Exception:
-                    g.replay_save_tip = ("保存失败", 2.5)
+                    # 保存自身会写 replay_save_progress 与 replay_save_tip
+                    g.save_current_replay()
+                except Exception as _e:
+                    g._replay_save_tip("保存失败：%s" % _e, 8.0)
             elif _k == "exit":
                 g.exit_replay()
                 return

@@ -26,6 +26,9 @@ from logger import GameLogger
 from zombie_pkg.grenade_math import flight_velocity, clamp_to_range
 import updater
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
 # ============ 存档加密工具（内联，避免加密打包后外部依赖） ============
 _SAVE_CRYPT_KEY = b"Z0mb13_Surv1v0r_Save_Crypt_2024!@#$%"
 _SAVE_CRYPT_SALT = b"ZombieSaveSalt_2024"
@@ -78,6 +81,8 @@ from entities import Player, Enemy, ExpOrb, RiotGear
 from buff import BuffType
 from world import GameWorld, HordeManager, SpecialItem, TextItem
 from lighting import LightingSystem
+
+
 from runes import RuneManager, random_rune, RUNE_CONFIG, RuneType
 import mod_loader
 from dialogue import DialogueSystem

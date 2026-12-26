@@ -9,6 +9,11 @@ import os
 import time
 from config import *
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 
 class ScrollablePanel:
     """可滚动文本面板 - 支持滚轮/触控拖动，用于显示大量信息"""

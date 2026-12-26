@@ -230,6 +230,7 @@ class GameState(Enum):
     GACHA = auto()         # v2.8.9：军械库补给（武器抽取，米哈游式保底）
     SLOT_MACHINE = auto()  # v2.8.9：老虎机
     BOT_CONFIG = auto()    # v2.9.17：多人模式玩家 AI 配置（最多 9 个）
+    SAVE_SLOTS = auto()    # v2.21.0：继续游戏 → 存档槽列表（进入/导入/导出/返回）
     # v2.10.0 网络联机
     NET_ROOM_LIST = auto()   # 局域网房间列表
     NET_CREATE_ROOM = auto() # 创建房间配置页

@@ -416,33 +416,118 @@ class ReplayMixin:
         """Boss 技能专用记录"""
         self.record_skill_event(str(boss_name), str(skill))
 
+    # ---------------- v2.21.0：回放保存的进度与结果提示 ----------------
+    @staticmethod
+    def _replay_size_str(n):
+        try:
+            n = float(n or 0)
+        except Exception:
+            n = 0.0
+        if n >= 1048576:
+            return "%.1fMB" % (n / 1048576.0)
+        if n >= 1024:
+            return "%.0fKB" % (n / 1024.0)
+        return "%dB" % int(n)
+
+    def _replay_save_tip(self, text, secs=6.0):
+        """保存结果提示（回放页底部会画出来，以前只赋值没人渲染）"""
+        self.replay_save_tip = {"text": str(text), "until": time.time() + secs}
+        self.replay_save_progress = None
+
+    def _replay_save_pump(self, pct, text):
+        """同步写盘时手动刷一帧进度条。没有 renderer（无头测试）就只记状态。"""
+        self.replay_save_progress = {"pct": max(0.0, min(1.0, float(pct))), "text": str(text)}
+        try:
+            _r = getattr(self, "renderer", None)
+            _s = getattr(self, "screen", None)
+            if _r is None or _s is None:
+                return
+            import pygame as _pg
+            _sw, _sh = _s.get_width(), _s.get_height()
+            _w, _h = int(_sw * 0.46), int(_sh * 0.028)
+            _x, _y = (_sw - _w) // 2, int(_sh * 0.86)
+            _sh_s = _pg.Surface((_w, _h), _pg.SRCALPHA)
+            _sh_s.fill((0, 0, 0, 170))
+            _s.blit(_sh_s, (_x, _y))
+            _fill = _pg.Surface((max(2, int(_w * self.replay_save_progress["pct"])), _h), _pg.SRCALPHA)
+            _fill.fill((90, 200, 230, 230))
+            _s.blit(_fill, (_x, _y))
+            _txt = self.font_small.render(text, True, (235, 240, 245))
+            _s.blit(_txt, _txt.get_rect(center=(_sw // 2, _y - int(_sh * 0.024))))
+            _pg.display.flip()
+            _pg.event.pump()
+        except Exception:
+            pass
+
+    def _replay_write_bytes(self, dst, data):
+        """分块写，边写边报进度（大录像不至于一帧卡死）"""
+        _n = len(data) or 1
+        _step = max(64 * 1024, _n // 20)
+        with open(dst, "wb") as f:
+            _done = 0
+            while _done < _n:
+                f.write(data[_done:_done + _step])
+                _done += _step
+                self._replay_save_pump(min(1.0, _done / _n) * 0.9, "正在写入回放 %d%%" % int(min(1.0, _done / _n) * 90))
+        return len(data)
+
+    def _replay_copy_file(self, src, dst):
+        """分块拷贝 + 进度"""
+        try:
+            _size = os.path.getsize(src) or 1
+        except Exception:
+            _size = 1
+        _done = 0
+        with open(src, "rb") as fi, open(dst, "wb") as fo:
+            while True:
+                _buf = fi.read(256 * 1024)
+                if not _buf:
+                    break
+                fo.write(_buf)
+                _done += len(_buf)
+                self._replay_save_pump(min(1.0, _done / _size) * 0.9,
+                                       "正在写入回放 %d%%" % int(min(1.0, _done / _size) * 90))
+        return _done
+
     def save_current_replay(self, name=None):
         """v2.9.1：把当前回放保存成"可收藏"的录像
 
         保存到 replays/saved/ 并在 records 里登记元信息，
         之后可在主菜单「回放列表」里反复观看（不止死亡回放，通关录像同样可存）。
+
+        v2.21.0：改为分块写盘 + 进度条 + 明确的成功/失败提示
+        （旧实现只有返回值，按钮点了没有任何反馈）。
         """
+        self.replay_save_tip = None
         try:
-            import os
             import shutil as _sh
+            self._replay_save_pump(0.02, "准备保存回放 ...")
             _d = getattr(self, 'replay_data', None)
-            # v2.9.17：旧实现只认 replay_data，且 ReplayData 没有
-            # save()/path 时直接 return False —— 这就是"回放无法保存"。
-            # 现在支持：① 已加载文件 ② 内存回放(to_bytes) ③ 录制器直出。
             _dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 'replays', 'saved')
             os.makedirs(_dir, exist_ok=True)
             if _d is None:
                 _r = getattr(self, 'replay_recorder', None)
                 if _r is None or not getattr(_r, 'frames', None):
+                    self._replay_save_tip("保存失败：当前没有可保存的录像")
                     return False
-                _nm0 = str(name or 'replay_%s' % int(__import__('time').time()))
+                _nm0 = str(name or 'replay_%s' % int(time.time()))
                 _dst0 = os.path.join(_dir, _nm0 + '.zsr')
+                _i0 = 1
+                _base0 = _dst0[:-4]
+                while os.path.exists(_dst0):
+                    _dst0 = "%s_%d.zsr" % (_base0, _i0)
+                    _i0 += 1
+                self._replay_save_pump(0.1, "正在导出正在录制的回放 ...")
                 try:
                     _r.save(_dst0)
-                except Exception:
+                except Exception as e:
+                    self._replay_save_tip("保存失败：%s" % e)
                     return False
                 self._register_saved_replay(_dst0, 'manual', 0.0)
+                _sz = os.path.getsize(_dst0) if os.path.exists(_dst0) else 0
+                self._replay_save_tip("已保存：%s（%s）"
+                                      % (os.path.basename(_dst0), self._replay_size_str(_sz)))
                 return True
             _src = getattr(_d, 'path', None)
             _kind = str(getattr(_d, 'kind', '') or getattr(self, 'replay_kind', '') or 'death')
@@ -453,18 +538,37 @@ class ReplayMixin:
             while os.path.exists(_dst):
                 _dst = os.path.join(_dir, f"{_nm}_{_i}.zsr")
                 _i += 1
+            _bytes = 0
             if _src and os.path.exists(_src):
-                _sh.copy2(_src, _dst)
+                self._replay_save_pump(0.05, "正在复制回放文件 ...")
+                _bytes = self._replay_copy_file(_src, _dst)
             elif hasattr(_d, 'to_bytes'):
-                with open(_dst, 'wb') as _f:
-                    _f.write(_d.to_bytes())
+                self._replay_save_pump(0.05, "正在序列化回放 ...")
+                _data = _d.to_bytes()
+                self._replay_save_pump(0.1, "正在写入回放 0%")
+                _bytes = self._replay_write_bytes(_dst, _data)
             elif hasattr(_d, 'save'):
+                self._replay_save_pump(0.3, "正在写入回放 ...")
                 _d.save(_dst)
+                try:
+                    _bytes = os.path.getsize(_dst)
+                except Exception:
+                    _bytes = 0
             else:
+                self._replay_save_tip("保存失败：录像格式不支持导出")
                 return False
+            self._replay_save_pump(0.96, "正在登记回放 ...")
             self._register_saved_replay(_dst, _kind, _t)
+            self.replay_last_saved = _dst
+            self._replay_save_tip("已保存：%s（%s）"
+                                  % (os.path.basename(_dst), self._replay_size_str(_bytes)), 7.0)
             return True
-        except Exception:
+        except Exception as e:
+            try:
+                self.logger.log_exception(e)
+            except Exception:
+                pass
+            self._replay_save_tip("保存失败：%s" % e, 8.0)
             return False
 
     def _register_saved_replay(self, path, kind, duration):

@@ -14,6 +14,11 @@ from buff import BuffType
 from codex import codex_unlock_manager
 from weapons import Weapon
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 class DevMixin:
     def _dev_confirm(self, g):
         """确认开发者密码（触控/鼠标按钮兜底，键盘用回车）"""
@@ -36,7 +41,7 @@ class DevMixin:
         sw = g.scaled_width
         sh = g.scaled_height
         # 半透明遮罩
-        ov = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        ov = _sc.overlay("dev_shade", (sw, sh)) or pygame.Surface((sw, sh), pygame.SRCALPHA)
         ov.fill((0, 0, 0, 180))
         self.screen.blit(ov, (0, 0))
         # 文本输入框
@@ -164,9 +169,10 @@ class DevMixin:
                 min_x, max_x = rx + rw - 190, rx + rw - 20
                 min_y, max_y = ry + 40, ry + 90
             bg = pygame.Rect(int(min_x), int(min_y), int(max_x - min_x), int(max_y - min_y))
-            panel_bg = pygame.Surface((max(1, bg.width), max(1, bg.height)), pygame.SRCALPHA)
-            panel_bg.fill((0, 0, 0, 150))
-            self.screen.blit(panel_bg, bg.topleft)
+            panel_bg = _sc.overlay("dev_panel", (max(1, bg.width), max(1, bg.height)))
+            if panel_bg is not None:
+                panel_bg.fill((0, 0, 0, 150))
+                self.screen.blit(panel_bg, bg.topleft)
             pygame.draw.rect(self.screen, (60, 220, 60), bg, 2, border_radius=6)
             # 标题 + 状态
             head = g.font.render(f"开发者面板 {st.label}", True, (60, 220, 60))
@@ -178,6 +184,16 @@ class DevMixin:
                 pass
             tip = g.font_small.render("F9/F10 开关面板", True, (150, 150, 160))
             self.screen.blit(tip, (bg.left + 6, bg.bottom + 2))
+            # v2.21.0：Surface 缓存占用（排查"玩久了内存暴涨/闪退"用）
+            try:
+                _st = _sc.stats()
+                _mem = g.font_small.render(
+                    "Surface %.1f/%.1fMB 峰%.1f 遮罩%.1f" % (
+                        _st["cache_mb"], _st["budget_mb"], _st["peak_mb"], _st["overlay_mb"]),
+                    True, (150, 210, 150))
+                self.screen.blit(_mem, (bg.left + 6, bg.bottom + 18))
+            except Exception:
+                pass
             # 按钮（只画视口内的那一段）
             _top = bg.top + pad
             _bot = bg.bottom - pad

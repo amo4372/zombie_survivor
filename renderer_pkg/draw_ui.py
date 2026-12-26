@@ -16,6 +16,11 @@ from buff import BuffType
 from codex import codex_unlock_manager
 from weapons import Weapon
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 class UiMixin:
     def _draw_menu(self):
         # 播放菜单音乐
@@ -72,9 +77,11 @@ class UiMixin:
             if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
                 self.game.logger.info(f"菜单按钮 '{btn.text}' 被点击")
                 if i == 0:
-                    # 继续游戏
+                    # 继续游戏 → v2.21.0 先进槽位列表（多模式各有存档，不能盲读一个）
                     if self.game.has_saved_game():
-                        self.game.load_game_state()
+                        self.game.save_page = 0
+                        self.game.save_slots_dirty = True
+                        self.game.state = GameState.SAVE_SLOTS
                 elif i == 1:
                     # 开始游戏 → 单人/多人 分流（v2.10.1 修：上一版误接成网络联机）
                     self.game.net_leave_session(quiet=True)
@@ -1739,7 +1746,7 @@ class UiMixin:
         sh = self.game.scaled_height
         
         # 半透明遮罩
-        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        overlay = _sc.overlay("text_viewer", (sw, sh)) or pygame.Surface((sw, sh), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 180))
         self.screen.blit(overlay, (0, 0))
         
@@ -2827,6 +2834,13 @@ class UiMixin:
                             self.game.lighting.set_quality(self.game.config.graphics_quality)
                         except Exception:
                             pass
+                    # v2.21.0：画质档决定 Surface 缓存预算，切档立即重算并回收
+                    try:
+                        _sc.trim("quality_change", drop_overlays=False)
+                        _sc.configure(quality=self.game.config.graphics_quality,
+                                      is_android=getattr(self.game, 'is_android', False))
+                    except Exception:
+                        pass
                     for attr in ['_trauma_cache_key', '_blood_template_cache', '_buff_edge_cache',
                                  '_heat_cache', '_frost_cache', '_hb_cache']:
                         if hasattr(self, attr):
@@ -2949,7 +2963,7 @@ class UiMixin:
         sw = self.game.scaled_width
         sh = self.game.scaled_height
         # 半透明暗底
-        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        overlay = _sc.overlay("hud_edit", (sw, sh)) or pygame.Surface((sw, sh), pygame.SRCALPHA)
         overlay.fill((10, 10, 20, 200))
         self.screen.blit(overlay, (0, 0))
 
@@ -3920,9 +3934,10 @@ class UiMixin:
             )
 
     def _draw_pause(self):
-        overlay = pygame.Surface((self.game.scaled_width, self.game.scaled_height), pygame.SRCALPHA)
-        overlay.fill((*VOID_BLACK[:3], 200))
-        self.screen.blit(overlay, (0, 0))
+        overlay = _sc.overlay("pause_shade", (self.game.scaled_width, self.game.scaled_height))
+        if overlay is not None:
+            overlay.fill((*VOID_BLACK[:3], 200))
+            self.screen.blit(overlay, (0, 0))
 
         title = self.game.font_title.render("暂停", True, WHITE)
         title_rect = title.get_rect(center=(self.game.scaled_width // 2, int(150 * self.game.scale)))
@@ -3976,6 +3991,14 @@ class UiMixin:
                         pass
                     self.game.state = GameState.PLAYING
                 elif btn.text == "返回菜单":
+                    # v2.21.0：暂停里退出也要落盘（以前直接跳菜单，什么都没存）
+                    try:
+                        _prev = self.game.state
+                        self.game.state = GameState.PLAYING
+                        self.game.save_game_state()
+                        self.game.state = _prev
+                    except Exception:
+                        pass
                     self.game.state = GameState.MENU
             btn.draw(self.screen, self.game.font_large, self.game.scale)
 
@@ -3984,7 +4007,7 @@ class UiMixin:
         g = self.game
         scale = g.scale
         sw, sh = g.scaled_width, g.scaled_height
-        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        overlay = _sc.overlay("rune_view", (sw, sh)) or pygame.Surface((sw, sh), pygame.SRCALPHA)
         overlay.fill((*VOID_BLACK[:3], 215))
         self.screen.blit(overlay, (0, 0))
 
@@ -4107,7 +4130,7 @@ class UiMixin:
         import math as _m
         sw, sh = self.game.scaled_width, self.game.scaled_height
         cx, cy = sw // 2, int(sh * 0.38)
-        _bg = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        _bg = _sc.overlay("falsegod_go", (sw, sh)) or pygame.Surface((sw, sh), pygame.SRCALPHA)
         # 深红径向底色
         for _i in range(9, 0, -1):
             _r = int(min(sw, sh) * 0.16 * _i)
@@ -4990,3 +5013,261 @@ class UiMixin:
         # 旧位置 y=606 正好压在第三张卡片（470~618）的下边框上。
         self.screen.blit(_info, _info.get_rect(center=(P(BASE_WIDTH / 2), P(696))))
 
+
+    # ==================== v2.21.0 继续游戏：分槽存档列表 ====================
+    def _save_store(self):
+        return getattr(self.game, "save_store", None)
+
+    def _save_toast(self, text, secs=5.0):
+        self.game.save_toast = {"text": text, "until": time.time() + secs}
+
+    def _refresh_save_slots(self):
+        """重新读槽并切页（进入页面/导入导出后调用）"""
+        g = self.game
+        items = []
+        try:
+            items = g.saves_list() or []
+        except Exception as e:
+            g.logger.log_exception(e)
+        items = [it for it in items if it]
+        items.sort(key=lambda it: -(it.get("saved_at") or 0))
+        g.save_rows_cache = items
+        per = 4
+        g.save_pages = max(1, (len(items) + per - 1) // per)
+        g.save_page = max(0, min(int(getattr(g, "save_page", 0) or 0), g.save_pages - 1))
+        st = g.save_page * per
+        g.save_rows_meta = items[st:st + per]
+        g.save_slots_dirty = False
+
+    def _fmt_play_time(self, sec):
+        try:
+            sec = int(sec or 0)
+        except Exception:
+            sec = 0
+        return "%d:%02d" % (sec // 60, sec % 60)
+
+    def _fmt_when(self, ts):
+        try:
+            return time.strftime("%m-%d %H:%M", time.localtime(float(ts)))
+        except Exception:
+            return "—"
+
+    def _draw_save_slots(self):
+        g = self.game
+        scale = g.scale
+        cx = BASE_WIDTH / 2
+        P = lambda v: int(v * scale)
+
+        self.screen.fill((12, 13, 18))
+
+        if getattr(g, "save_slots_dirty", True) or not hasattr(g, "save_rows_meta"):
+            self._refresh_save_slots()
+
+        # 标题
+        _t = g.font_large.render("继续游戏", True, CYAN)
+        self.screen.blit(_t, _t.get_rect(center=(P(cx), P(46))))
+        _hint = g.font_small.render("每个模式独立存档 · 该局阵亡后自动销毁", True, (150, 150, 165))
+        self.screen.blit(_hint, _hint.get_rect(center=(P(cx), P(74))))
+
+        rows = getattr(g, "save_rows_meta", [])
+
+        if not rows:
+            _e = g.font_medium.render("还没有任何存档", True, (200, 200, 210))
+            self.screen.blit(_e, _e.get_rect(center=(P(cx), P(240))))
+            _dir = ""
+            try:
+                _store = self._save_store()
+                if _store is not None:
+                    _dir = str(getattr(_store, "export_dir", lambda: "")() or _store.root)
+            except Exception:
+                _dir = ""
+            _tips = [
+                "开一局（故事 / 无尽 / 限时 / 同屏双人 / 联机）后，",
+                "返回主菜单或退出游戏时会自动保存。",
+                "",
+                "导入：把 .zsv 存档文件放到下面的目录，再点「导入存档」",
+            ]
+            for _i, _ln in enumerate(_tips):
+                _s = g.font_small.render(_ln, True, (165, 170, 185))
+                self.screen.blit(_s, _s.get_rect(center=(P(cx), P(300 + _i * 26))))
+            if _dir:
+                _s = g.font_small.render(_dir, True, (140, 200, 220))
+                self.screen.blit(_s, _s.get_rect(center=(P(cx), P(414))))
+
+        try:
+            from zombie_pkg.save_slots import MODE_COLOR, MODE_LABEL
+        except Exception:
+            MODE_COLOR, MODE_LABEL = {}, {}
+
+        mouse_pos = pygame.mouse.get_pos()
+        mouse_pressed = pygame.mouse.get_pressed()   # Button.update 要的是三元组
+
+        # 列表行
+        for _i, _it in enumerate(rows[:4]):
+            _y = 96 + _i * 94
+            _rect = pygame.Rect(P(cx - 260), P(_y), P(520), P(86))
+            _mode = _it.get("mode") or "legacy"
+            _acc = MODE_COLOR.get(_mode, (110, 120, 140))
+            _ok = bool(_it.get("ok", True))
+            pygame.draw.rect(self.screen, (24, 26, 33), _rect, border_radius=P(10))
+            pygame.draw.rect(self.screen, _acc if _ok else (90, 70, 70), _rect,
+                             width=max(1, P(2)), border_radius=P(10))
+            pygame.draw.rect(self.screen, _acc,
+                             pygame.Rect(_rect.x, _rect.y, P(6), _rect.h))
+            _label = _it.get("mode_label") or MODE_LABEL.get(_mode, _mode)
+            _title = g.font_medium.render(_label, True, (235, 238, 245))
+            self.screen.blit(_title, (P(cx - 240), P(_y + 8)))
+            _prog = _it.get("progress") or ""
+            if _prog:
+                _p2 = g.font_small.render(_prog, True, _acc)
+                self.screen.blit(_p2, (P(cx - 240 + 110), P(_y + 13)))
+            _sub = "%s · Lv.%s · %s · %s" % (
+                _it.get("difficulty") or "普通",
+                _it.get("level") or 1,
+                self._fmt_play_time(_it.get("play_time")),
+                self._fmt_when(_it.get("saved_at")),
+            )
+            if not _ok:
+                _sub = "存档损坏 · " + _sub
+            _s2 = g.font_small.render(_sub, True, (160, 165, 180))
+            self.screen.blit(_s2, (P(cx - 240), P(_y + 48)))
+            _sz = _it.get("bytes") or 0
+            if _sz:
+                _s3 = g.font_small.render("%.0fKB" % (_sz / 1024.0), True, (120, 125, 140))
+                self.screen.blit(_s3, (P(cx + 106), P(_y + 48)))
+
+            _b_in, _b_ex = g.save_row_btns[_i]
+            _b_in.base_y = _y + 10
+            _b_ex.base_y = _y + 46
+            _b_in.enabled = _ok
+            _b_in.color = (60, 150, 90) if _ok else (80, 80, 80)
+            _b_ex.enabled = bool(_it.get("slot_id")) and _it.get("slot_id") != "__legacy__"
+            _b_ex.color = (90, 110, 160) if _b_ex.enabled else (80, 80, 80)
+            if _b_in.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+                _sid = _it.get("slot_id")
+                g.logger.info("继续游戏：进入槽 %s" % _sid)
+                self._save_toast("正在载入 %s ..." % _label, 3.0)
+                if g.load_game_state(_sid):
+                    pass
+                else:
+                    self._save_toast("载入失败：存档可能已损坏", 6.0)
+                    g.save_slots_dirty = True
+            if _b_ex.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+                self._do_export_saves([_it.get("slot_id")])
+            _b_in.draw(self.screen, g.font_small, scale)
+            _b_ex.draw(self.screen, g.font_small, scale)
+
+        # 翻页
+        _pages = int(getattr(g, "save_pages", 1) or 1)
+        if _pages > 1:
+            _b_prev, _b_next = g.save_nav_btns
+            _b_prev.enabled = g.save_page > 0
+            _b_next.enabled = g.save_page < _pages - 1
+            if _b_prev.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+                g.save_page = max(0, g.save_page - 1)
+                g.save_slots_dirty = True
+            if _b_next.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+                g.save_page += 1
+                g.save_slots_dirty = True
+            _b_prev.draw(self.screen, g.font_small, scale)
+            _b_next.draw(self.screen, g.font_small, scale)
+            _pn = g.font_small.render("第 %d / %d 页" % (g.save_page + 1, _pages),
+                                      True, (170, 175, 190))
+            self.screen.blit(_pn, _pn.get_rect(center=(P(cx), P(517))))
+
+        # 底部动作
+        _b_imp, _b_bulk, _b_back = g.save_action_btns
+        if _b_imp.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+            self._do_import_saves()
+        _b_bulk.enabled = bool(getattr(g, "save_rows_cache", []))
+        if _b_bulk.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+            _ids = [it.get("slot_id") for it in getattr(g, "save_rows_cache", [])
+                    if it.get("slot_id") and it.get("slot_id") != "__legacy__"]
+            self._do_export_saves(_ids)
+        if _b_back.update(mouse_pos, mouse_pressed, g.touch_events, scale):
+            g.save_toast = None
+            g.state = GameState.MENU
+        for _b in (_b_imp, _b_bulk, _b_back):
+            _b.draw(self.screen, g.font_medium, scale)
+
+        # 提示条（导入/导出的进度与结果）
+        _toast = getattr(g, "save_toast", None)
+        if _toast and time.time() < (_toast.get("until") or 0):
+            _lines = str(_toast.get("text") or "").split("\n")
+            _box_h = 16 + 22 * len(_lines)
+            _box = pygame.Rect(P(cx - 300), P(724 - _box_h), P(600), P(_box_h))
+            _ov = _sc.overlay("save_toast_bg", (_box.w, _box.h))
+            if _ov is not None:
+                _ov.fill((0, 0, 0, 0))
+                pygame.draw.rect(_ov, (18, 20, 26, 235), _ov.get_rect(), border_radius=P(8))
+                self.screen.blit(_ov, _box.topleft)
+            for _i, _ln in enumerate(_lines):
+                _s = g.font_small.render(_ln, True, (215, 220, 230))
+                self.screen.blit(_s, _s.get_rect(center=(P(cx), P(732 - _box_h + 14 + _i * 22))))
+        elif _toast:
+            g.save_toast = None
+
+    def _do_export_saves(self, slot_ids):
+        g = self.game
+        store = self._save_store()
+        if store is None:
+            self._save_toast("导出失败：存档模块不可用")
+            return
+        slot_ids = [s for s in (slot_ids or []) if s]
+        if not slot_ids:
+            self._save_toast("没有可导出的存档")
+            return
+        self._save_toast("正在导出 %d 个存档 ..." % len(slot_ids), 8.0)
+        try:
+            n, ok, fails, dest = store.export(slot_ids, None)
+        except Exception as e:
+            g.logger.log_exception(e)
+            self._save_toast("导出失败：%s" % e, 8.0)
+            return
+        if ok:
+            lines = ["导出成功 %d 个存档" % n, "目录：%s" % dest]
+            if fails:
+                lines.append("失败 %d 个：%s" % (len(fails), os.path.basename(str(fails[0][0]))))
+            self._save_toast("\n".join(lines), 9.0)
+            g.logger.info("存档导出 %d 个 -> %s" % (n, dest))
+        else:
+            self._save_toast("导出失败：目录不可写\n%s" % dest, 9.0)
+
+    def _do_import_saves(self):
+        g = self.game
+        store = self._save_store()
+        if store is None:
+            self._save_toast("导入失败：存档模块不可用")
+            return
+        try:
+            paths = store.scan_importables()
+        except Exception as e:
+            g.logger.log_exception(e)
+            paths = []
+        if not paths:
+            _d = ""
+            try:
+                _d = str(store.export_dir())
+            except Exception:
+                _d = str(getattr(store, "root", ""))
+            self._save_toast("没有找到 .zsv 存档文件\n请放到：%s" % _d, 8.0)
+            return
+        self._save_toast("发现 %d 个存档文件，正在导入 ..." % len(paths), 10.0)
+        try:
+            ok, fails = store.import_files(paths)
+        except Exception as e:
+            g.logger.log_exception(e)
+            self._save_toast("导入失败：%s" % e, 8.0)
+            return
+        if ok:
+            _first = ok[0][1] if ok else ""
+            lines = ["导入成功 %d 个" % len(ok)]
+            if _first:
+                lines.append("示例：%s" % _first)
+            if fails:
+                lines.append("跳过 %d 个（文件无效）" % len(fails))
+            self._save_toast("\n".join(lines), 9.0)
+            g.logger.info("存档导入 %d 个，失败 %d 个" % (len(ok), len(fails)))
+        else:
+            self._save_toast("导入失败：%d 个文件都无法识别" % len(fails), 8.0)
+        g.save_slots_dirty = True

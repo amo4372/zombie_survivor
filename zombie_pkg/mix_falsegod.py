@@ -24,6 +24,11 @@ import pygame
 
 from config import EnemyType
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 # ---------------------------------------------------------------- 常量
 APOSTLE_COUNT = 4
 

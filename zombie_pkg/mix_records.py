@@ -250,18 +250,34 @@ class RecordsMixin:
                 "enemies": self._serialize_enemies(),
                 "save_time": __import__('datetime').datetime.now().isoformat(),
             }
-            # 加密保存（多层加密）
+            # v2.21.0：写入「本模式自己的槽」。以前全模式共用一个 savegame.zss，
+            # 谁最后退出谁覆盖谁；现在 story/endless/timed/splitscreen/net 各一个槽。
+            meta = self._build_save_meta(save_data)
+            slot = meta.get("slot_id") or "endless"
+            store = getattr(self, "save_store", None)
+            if store is not None:
+                ok, path, size, err = store.save(slot, save_data, meta)
+                if ok:
+                    self.last_save_info = {"ok": True, "slot": slot, "path": path,
+                                           "bytes": size, "at": time.time(), "err": ""}
+                    logger.info(f"存档已写入槽 [{slot}] {size}B -> {path}")
+                    # 旧单文件存档不再维护，顺手清掉避免"两份都像真的"
+                    for _old in (self.savegame_path, self.savegame_json_path):
+                        try:
+                            if os.path.exists(_old):
+                                os.remove(_old)
+                        except Exception:
+                            pass
+                    return True
+                self.last_save_info = {"ok": False, "slot": slot, "path": path,
+                                       "bytes": 0, "at": time.time(), "err": err}
+                logger.error(f"存档写入失败[{slot}]: {err}")
+                return False
+            # 没有 store（极端降级）：退回旧的单文件写法
             json_bytes = json.dumps(save_data, ensure_ascii=False, indent=2).encode('utf-8')
             encrypted = _save_encrypt(json_bytes)
             with open(self.savegame_path, "wb") as f:
                 f.write(encrypted)
-            # 删除旧的明文存档（如果存在）
-            import os
-            if os.path.exists(self.savegame_json_path):
-                try:
-                    os.remove(self.savegame_json_path)
-                except:
-                    pass
             logger.info(f"对局状态已加密保存 ({len(json_bytes)}B -> {len(encrypted)}B)")
             return True
         except Exception as e:
@@ -338,39 +354,141 @@ class RecordsMixin:
             logger.log_exception(e)
             return []
 
+    # ==================== v2.21.0 分槽存档 ====================
+    def _build_save_meta(self, save_data):
+        """给列表页用的元信息（模式/难度/进度/时长/存档时间）"""
+        from . import save_slots as _ss
+        mode = _ss.mode_key_of_game(self)
+        gm = getattr(self.config, "game_mode", None)
+        gm_name = getattr(gm, "name", "ENDLESS")
+        hm = getattr(self, "horde_manager", None)
+        prog = ""
+        try:
+            if mode == "story":
+                idx = int(getattr(self, "current_map_index", 0) or 0) + 1
+                _map = getattr(self, "current_map", None)
+                _map_name = getattr(_map, "name", str(_map or ""))
+                _cn = {"SCHOOL": "校区", "STREET": "街区", "DOWNTOWN": "城区",
+                       "SUBURB": "郊区", "NUCLEAR_PLANT": "核电站"}.get(_map_name, _map_name)
+                prog = "第%d章 %s" % (idx, _cn)
+            elif mode == "timed":
+                left = 0.0
+                try:
+                    left = float(getattr(hm, "endless_countdown_left", 0.0) or 0.0)
+                except Exception:
+                    left = 0.0
+                prog = "剩余 %d:%02d" % (int(left) // 60, int(left) % 60) if left else "限时"
+            else:
+                wave = int(getattr(hm, "horde_count", 0) or 0)
+                prog = "第%d波" % wave
+                if mode == "splitscreen":
+                    n = 1
+                    for _i in (2, 3, 4):
+                        if getattr(self, "player%d" % _i, None) is not None:
+                            n += 1
+                    prog = "%dP · %s" % (n, prog)
+                elif mode == "net":
+                    prog = "联机 · %s" % prog
+        except Exception:
+            prog = ""
+        p = getattr(self, "player", None)
+        return {
+            "slot_id": mode,
+            "mode": mode,
+            "mode_label": _ss.MODE_LABEL.get(mode, mode),
+            "game_mode": gm_name,
+            "difficulty": getattr(self.config, "difficulty", "普通"),
+            "progress": prog,
+            "level": int(getattr(p, "level", 1) or 1) if p is not None else 1,
+            "play_time": float(getattr(hm, "total_time", 0.0) or 0.0) if hm else 0.0,
+            "saved_at": time.time(),
+            "version": __import__("updater").get_current_version(),
+            "score": int(getattr(p, "score", 0) or 0) if p is not None else 0,
+        }
+
+    def saves_list(self):
+        """所有可用存档（列表页数据源），附带是否可继续的判定"""
+        store = getattr(self, "save_store", None)
+        items = []
+        if store is not None:
+            try:
+                items = store.list()
+            except Exception:
+                items = []
+        # 老单文件存档也当成一条可迁移的槽显示出来
+        try:
+            import os
+            if os.path.exists(self.savegame_path) or os.path.exists(self.savegame_json_path):
+                items.append({"slot_id": "__legacy__", "mode": "legacy",
+                              "mode_label": "旧版存档", "ok": True,
+                              "progress": "点进入会自动迁移",
+                              "saved_at": max(os.path.getmtime(p) for p in
+                                              (self.savegame_path, self.savegame_json_path)
+                                              if os.path.exists(p)),
+                              "bytes": sum(os.path.getsize(p) for p in
+                                           (self.savegame_path, self.savegame_json_path)
+                                           if os.path.exists(p))})
+        except Exception:
+            pass
+        return items
+
     def has_saved_game(self):
-        """检查是否存在存档（优先加密存档，兼容明文旧存档）"""
+        """是否至少有一个存档（分槽 + 旧单文件兼容）"""
         import os
+        try:
+            store = getattr(self, "save_store", None)
+            if store is not None and store.list():
+                return True
+        except Exception:
+            pass
         return os.path.exists(self.savegame_path) or os.path.exists(self.savegame_json_path)
 
-    def load_game_state(self):
-        """加载存档并开始游戏（从存档恢复）"""
+    def _read_save_payload(self, slot_id=None):
+        """读一个槽（或旧单文件），统一返回 state dict"""
         import json
+        store = getattr(self, "save_store", None)
+        if slot_id and slot_id != "__legacy__" and store is not None:
+            data = store.read(slot_id)
+            if data:
+                return data.get("state") or {}
+            logger.error("槽 %s 读取失败" % slot_id)
+            return None
+        if slot_id in (None,) and store is not None:
+            try:
+                items = store.list()
+                for it in items:
+                    if it.get("ok", True):
+                        data = store.read(it.get("slot_id"))
+                        if data:
+                            return data.get("state") or {}
+            except Exception:
+                pass
+        # 旧单文件（加密优先，明文兜底）
         try:
-            if not self.has_saved_game():
-                return False
             import os
-            # 优先加载加密存档，兼容明文旧存档
             if os.path.exists(self.savegame_path):
                 with open(self.savegame_path, "rb") as f:
-                    encrypted = f.read()
-                try:
-                    decrypted = _save_decrypt(encrypted)
-                    save_data = json.loads(decrypted.decode('utf-8'))
-                    logger.info("加密存档解密成功")
-                except Exception as e:
-                    logger.log_exception(e)
-                    logger.error("加密存档解密失败，尝试明文存档")
-                    if os.path.exists(self.savegame_json_path):
-                        with open(self.savegame_json_path, "r", encoding="utf-8") as f:
-                            save_data = json.load(f)
-                    else:
-                        return False
-            else:
-                # 明文旧存档
+                    save_data = json.loads(_save_decrypt(f.read()).decode("utf-8"))
+                logger.info("加载旧版加密存档")
+                return save_data
+            if os.path.exists(self.savegame_json_path):
                 with open(self.savegame_json_path, "r", encoding="utf-8") as f:
                     save_data = json.load(f)
-                logger.info("加载明文旧存档")
+                logger.info("加载旧版明文存档")
+                return save_data
+        except Exception as e:
+            logger.log_exception(e)
+        return None
+
+    def load_game_state(self, slot_id=None):
+        """加载存档并开始游戏（slot_id 指定槽；不给则取最新一个）"""
+        import json
+        try:
+            save_data = self._read_save_payload(slot_id)
+            if not save_data:
+                logger.warning("没有可加载的存档")
+                return False
+            self.loading_slot_id = slot_id
             
             # 恢复模式和难度
             mode_name = save_data.get("game_mode", "ENDLESS")
@@ -558,15 +676,44 @@ class RecordsMixin:
             logger.log_exception(e)
             return False
 
-    def delete_saved_game(self):
-        """删除存档（游戏结束时调用）- 同时删除加密和明文存档"""
+    def delete_saved_game(self, slot_id=None):
+        """删除存档（一局结束时调用）
+
+        v2.21.0：只删「这一局所属模式」的槽——以前一局无论什么模式结束都会把
+        唯一的存档删掉，于是玩完无尽退出后再进剧情，"继续游戏"直接没了。
+        """
         import os
-        for save_file in [self.savegame_path, self.savegame_json_path]:
+        from . import save_slots as _ss
+        store = getattr(self, "save_store", None)
+        targets = []
+        if slot_id:
+            targets = [slot_id]
+        elif store is not None:
             try:
-                if os.path.exists(save_file):
-                    os.remove(save_file)
-            except:
-                pass
+                targets = [_ss.mode_key_of_game(self)]
+            except Exception:
+                targets = []
+        done = []
+        if store is not None:
+            for sid in targets:
+                try:
+                    if store.exists(sid):
+                        store.delete(sid)
+                        done.append(sid)
+                except Exception:
+                    pass
+        # 旧单文件存档：只有在"没有槽了"时才清，避免顺手删掉别模式的迁移来源
+        try:
+            if not targets:
+                for save_file in [self.savegame_path, self.savegame_json_path]:
+                    if os.path.exists(save_file):
+                        os.remove(save_file)
+                        done.append(os.path.basename(save_file))
+        except Exception:
+            pass
+        if done:
+            logger.info("已销毁存档: %s" % ", ".join(done))
+        return done
 
     def _unlock_achievement(self, key):
         """即时解锁成就并显示提示（实时弹窗toast + 浮字）"""

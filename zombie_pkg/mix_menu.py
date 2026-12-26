@@ -355,6 +355,30 @@ class MenuMixin:
             Button(cx + 110, 660, 210, 42, "返回设置", color=BLUE),
         ]
         self.keymap_back_btn = self.keymap_btns[1]
+        # ---------------- v2.21.0 继续游戏：多模式分槽存档列表 ----------------
+        # 列表一次显示 4 条（手机 720 逻辑高够用），多了走上一页/下一页。
+        self.save_page = 0
+        self.save_rows_meta = []
+        self.save_rows = []          # [(标题, 副标题, mode, [进入按钮, 导出按钮])]
+        self.save_row_btns = []
+        _row_y0, _row_h, _row_gap = 96, 86, 8
+        for _i in range(4):
+            _y = _row_y0 + _i * (_row_h + _row_gap)
+            self.save_row_btns.append([
+                Button(790, _y + 10, 96, 30, "进入", color=(60, 150, 90)),
+                Button(790, _y + 46, 96, 30, "导出", color=(90, 110, 160)),
+            ])
+        self.save_nav_btns = [
+            Button(500, 500, 100, 34, "上一页", color=GRAY),
+            Button(680, 500, 100, 34, "下一页", color=GRAY),
+        ]
+        self.save_action_btns = [
+            Button(370, 560, 170, 42, "导入存档", color=(70, 140, 170)),
+            Button(555, 560, 170, 42, "批量导出", color=(120, 100, 170)),
+            Button(740, 560, 170, 42, "返回", color=RED),
+        ]
+        self.save_toast = None       # {"text":..., "until":ts}
+        self.save_busy_text = ""     # 导入/导出进行中的一行提示
         self.pause_buttons = [
             Button(cx, 170, 200, 50, "继续", color=GREEN),
             Button(cx, 235, 200, 50, "符文", color=GOLD),

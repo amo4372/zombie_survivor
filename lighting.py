@@ -6,6 +6,11 @@ import math
 import pygame
 from config import *
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 
 class Light:
     """单个光源"""
@@ -98,7 +103,7 @@ class LightingSystem:
         self.lights = []  # 动态光源列表
         self._light_surface = None
         self._dark_surface = None
-        self._gradient_cache = {}  # 预渲染径向渐变缓存
+        self._gradient_cache = _sc.cdict("light_grad")  # 预渲染径向渐变缓存（受全局预算约束）
         self._render_scale = 1  # 降采样系数（性能优化：小表面渲染后放大）
         self._init_surfaces()
         self._flashlight_angle = 0.0
@@ -146,20 +151,32 @@ class LightingSystem:
         # v2.1.5：仅高画质启用动态光照；低档完全关闭（黑屏+性能根因）
         self.enabled = (quality == "quality")
         self._init_surfaces()
-        self._gradient_cache.clear()  # 清除缓存，用新层数重新渲染
+        try:
+            self._gradient_cache.clear()  # 清除缓存，用新层数重新渲染
+        except Exception:
+            pass
 
     def resize(self, w, h):
         """窗口大小变化时重建表面"""
         self.screen_width = w
         self.screen_height = h
         self._init_surfaces()
-        self._gradient_cache.clear()
+        try:
+            self._gradient_cache.clear()
+        except Exception:
+            pass
 
     def _get_gradient(self, radius, color):
         """获取或创建预渲染的径向渐变光（v2.1.3：半径量化 4px 粒度，减少缓存重建）"""
         key = (int(radius / 4.0) * 4, color)
-        if key in self._gradient_cache:
-            return self._gradient_cache[key]
+        # v2.21.0：直接用预制贴图集里的 radial glow（缩放结果进全局预算缓存），
+        # 不再每次现画 16 层圆 —— 旧版这个 _gradient_cache 无字节上限，
+        # 128 档 × (2r)² × 4B 在 quality 档能吃到几百 MB，是闪退主因之一。
+        _r = key[0]
+        _pre = _sc.scaled("glow", _r * 2, _r * 2, tuple(int(c) for c in color[:3]), 255)
+        if _pre is not None:
+            self._gradient_cache[key] = _pre
+            return _pre
         radius = key[0]
 
         # 渲染径向渐变
@@ -189,10 +206,6 @@ class LightingSystem:
                            (int(center), int(center)), core_r)
 
         self._gradient_cache[key] = surf
-        # 限制缓存大小
-        if len(self._gradient_cache) > 128:
-            oldest = list(self._gradient_cache.keys())[0]
-            del self._gradient_cache[oldest]
         return surf
 
     def _get_flashlight_cone(self, length):
@@ -200,7 +213,7 @@ class LightingSystem:
         key = int(length // 16) * 16
         cache = getattr(self, "_cone_cache", None)
         if cache is None:
-            cache = self._cone_cache = {}
+            cache = self._cone_cache = _sc.cdict("flash_cone")
         if key in cache:
             return cache[key]
         L = max(8, key)
@@ -218,8 +231,6 @@ class LightingSystem:
                 pts.append((int(L + math.cos(ang) * r), int(L + math.sin(ang) * r)))
             pygame.draw.polygon(surf, (255, 250, 220, a // 3), pts)
         cache[key] = surf
-        if len(cache) > 24:
-            cache.pop(next(iter(cache)))
         return surf
 
     def add_light(self, x, y, radius, color, intensity=1.0, lifetime=None, flicker=False):
@@ -294,16 +305,17 @@ class LightingSystem:
             player_intensity = _pli
             if _in_view(px, py, player_radius):
                 gradient = self._get_gradient(player_radius, (255, 245, 210))
-                if player_intensity > 1.0:
-                    gradient = gradient.copy()
-                    # 叠加一层增强中心亮度
-                    boost = pygame.Surface(gradient.get_size(), pygame.SRCALPHA)
-                    boost_r = int(player_radius * 0.5 * min(1.5, player_intensity))
-                    pygame.draw.circle(boost, (255, 250, 220, int(80 * (player_intensity - 1))),
-                                       (player_radius, player_radius), boost_r)
-                    gradient.blit(boost, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
                 self._light_surface.blit(gradient, (px - player_radius, py - player_radius),
                                           special_flags=pygame.BLEND_RGBA_ADD)
+                if player_intensity > 1.0:
+                    # v2.21.0：强度叠加改用预制的次级柔光（曾经每帧 copy 整张渐变
+                    # + 新建 boost 表面，等于每帧两次全屏级分配）
+                    _boost_r = max(4, int(player_radius * 0.55))
+                    _boost = _sc.scaled("glow", _boost_r * 2, _boost_r * 2,
+                                        (255, 250, 220), int(min(160, 70 * (player_intensity - 1.0))))
+                    if _boost is not None:
+                        self._light_surface.blit(_boost, (px - _boost_r, py - _boost_r),
+                                                 special_flags=pygame.BLEND_RGBA_ADD)
             # 手电筒：玩家朝向的锥形光源（v2.1.6 取玩家自身朝向；旧版用全局角度兜底）
             if getattr(self, 'flashlight_enabled', False):
                 flash_angle = getattr(_pl, 'aim_angle', getattr(self, '_flashlight_angle', 0.0))
@@ -404,17 +416,23 @@ class LightingSystem:
         # 6. 暗角效果（vignette，降采样表面绘制后随整体缩放）
         if getattr(self, 'vignette_enabled', False):
             dlw, dlh = self._dark_surface.get_size()
-            vignette_surf = pygame.Surface((dlw, dlh), pygame.SRCALPHA)
-            # 四角渐变暗化
-            v_steps = 8
-            for i in range(v_steps, 0, -1):
-                t = i / v_steps
-                margin = int(min(dlw, dlh) * 0.12 * t)
-                alpha = int(50 * (1 - t) ** 1.5)
-                if margin > 0 and alpha > 0:
-                    pygame.draw.rect(vignette_surf, (0, 0, 0, alpha),
-                                     (margin//2, margin//2, dlw - margin, dlh - margin),
-                                     border_radius=20)
+            # v2.21.0：暗角只算一次（尺寸变化才重建），不再每帧新建整屏 Surface
+            _vc = getattr(self, "_vig_cache", None)
+            if _vc is None:
+                _vc = self._vig_cache = _sc.cdict("light_vig")
+            vignette_surf = _vc.get((dlw, dlh))
+            if vignette_surf is None:
+                vignette_surf = pygame.Surface((dlw, dlh), pygame.SRCALPHA)
+                v_steps = 8
+                for i in range(v_steps, 0, -1):
+                    t = i / v_steps
+                    margin = int(min(dlw, dlh) * 0.12 * t)
+                    alpha = int(50 * (1 - t) ** 1.5)
+                    if margin > 0 and alpha > 0:
+                        pygame.draw.rect(vignette_surf, (0, 0, 0, alpha),
+                                         (margin//2, margin//2, dlw - margin, dlh - margin),
+                                         border_radius=20)
+                _vc[(dlw, dlh)] = vignette_surf
             self._dark_surface.blit(vignette_surf, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
 
         # 7. 应用到屏幕（降采样表面平滑放大）

@@ -11,6 +11,11 @@ from config import *
 from .fx import draw_dashed_line
 from .scroll import ScrollablePanel
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 
 class SkillSelector:
     """技能切换按钮 - 短按切换下一个技能，长按显示技能轮盘"""
@@ -460,9 +465,10 @@ class SkillCaster:
             _p4 = (_p1[0] + _ux * _len, _p1[1] + _uy * _len)
             _poly = [(int(_p1[0]), int(_p1[1])), (int(_p2[0]), int(_p2[1])),
                      (int(_p3[0]), int(_p3[1])), (int(_p4[0]), int(_p4[1]))]
-            _ov = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
-            pygame.draw.polygon(_ov, (*_col, 42), _poly)
-            screen.blit(_ov, (0, 0))
+            _ov = _sc.overlay("skill_corridor", screen.get_size())
+            if _ov is not None:
+                pygame.draw.polygon(_ov, (*_col, 42), _poly)
+                screen.blit(_ov, (0, 0))
             pygame.draw.polygon(screen, _col, _poly, max(1, int(2 * scale)))
             for _k in range(4):
                 _fx = px + _ux * (_len * (_k + 0.5) / 4.0)
@@ -953,7 +959,9 @@ class SkillCardSelector:
         rx, ry = region.x, region.y
 
         # 暗色遮罩（只盖对应区域）
-        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        overlay = _sc.overlay("skill_modal", (sw, sh))
+        if overlay is None:
+            return
         overlay.fill((*VOID_BLACK[:3], 225))
         screen.blit(overlay, (rx, ry))
 

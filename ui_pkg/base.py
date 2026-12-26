@@ -9,6 +9,11 @@ import os
 import time
 from config import *
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 
 class SafeFont:
     """字体渲染兜底：空文本/渲染异常时返回透明 surface，避免 pygame 'Text has zero width' 崩溃。

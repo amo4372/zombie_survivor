@@ -15,6 +15,11 @@ import pygame
 
 from config import GameState, WHITE, GRAY, GREEN, RED
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 NET_ACCENT = (90, 200, 255)
 NET_PANEL = (22, 26, 34)
 NET_PANEL2 = (32, 38, 48)
@@ -342,7 +347,7 @@ class NetUiMixin:
         sh = self.screen.get_height()
         _kh = self._n(300)
         _y0 = sh - _kh
-        _panel = pygame.Surface((sw, _kh), pygame.SRCALPHA)
+        _panel = _sc.overlay("net_kb", (sw, _kh)) or pygame.Surface((sw, _kh), pygame.SRCALPHA)
         _panel.fill((10, 12, 16, 235))
         self.screen.blit(_panel, (0, _y0))
         pygame.draw.line(self.screen, (58, 68, 84), (0, _y0), (sw, _y0), 1)

@@ -9,7 +9,12 @@ import random
 import time
 
 from twin_boss import (TwinBossPair, BossZheng, BossHui, SpaceZone,
+
+
                        ZONE_DAMAGE, ZONE_SAFE, ZONE_HEAL, CASTLE_VARIANT)
+
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
 
 
 class TwinBossMixin:
@@ -222,8 +227,9 @@ class TwinBossMixin:
                                  (_wy - cam_y) * scale))
                 if len(_pts) < 3:
                     continue
-                _surf = pygame.Surface((screen.get_width(), screen.get_height()),
-                                       pygame.SRCALPHA)
+                _surf = _sc.overlay("tb_zone", (screen.get_width(), screen.get_height()))
+                if _surf is None:
+                    continue
                 _a = int(70 * min(1.0, _z.life / max(0.01, _z.max_life)))
                 pygame.draw.polygon(_surf, (*_meta_c, _a), _pts)
                 pygame.draw.polygon(_surf, (*_meta_c, 190), _pts, max(1, int(2 * scale)))
@@ -247,27 +253,28 @@ class TwinBossMixin:
             # 画面毫无变化，玩家根本不知道发生了什么。
             _hui = _tb.hui
             if getattr(_hui, 'rewind_active', 0.0) > 0:
-                _ov = pygame.Surface((screen.get_width(), screen.get_height()),
-                                     pygame.SRCALPHA)
-                _ov.fill((90, 60, 160, 85))     # 紫色：回溯
+                _ov = _sc.overlay("tb_rewind", (screen.get_width(), screen.get_height()))
+                if _ov is not None:
+                    _ov.fill((90, 60, 160, 85))     # 紫色：回溯
                 screen.blit(_ov, (0, 0))
             if getattr(_hui, 'fast_forward_active', 0.0) > 0:
-                _ov2 = pygame.Surface((screen.get_width(), screen.get_height()),
-                                      pygame.SRCALPHA)
-                _ov2.fill((255, 190, 70, 70))   # 橙黄：快进
+                _ov2 = _sc.overlay("tb_fast", (screen.get_width(), screen.get_height()))
+                if _ov2 is not None:
+                    _ov2.fill((255, 190, 70, 70))   # 橙黄：快进
                 screen.blit(_ov2, (0, 0))
             if getattr(_hui, 'freeze_active', 0.0) > 0:
-                _ov3 = pygame.Surface((screen.get_width(), screen.get_height()),
-                                      pygame.SRCALPHA)
-                _ov3.fill((180, 200, 255, 75))  # 冷蓝：时停
+                _ov3 = _sc.overlay("tb_stop", (screen.get_width(), screen.get_height()))
+                if _ov3 is not None:
+                    _ov3.fill((180, 200, 255, 75))  # 冷蓝：时停
                 screen.blit(_ov3, (0, 0))
             # ---- 时停区域（惠某）----
             if _tb.hui.freeze_active > 0 and _tb.hui.freeze_center:
                 _fx = (_tb.hui.freeze_center[0] - cam_x) * scale + offset_x
                 _fy = (_tb.hui.freeze_center[1] - cam_y) * scale
                 _r = int(_tb.hui.freeze_radius * scale)
-                _s2 = pygame.Surface((screen.get_width(), screen.get_height()),
-                                     pygame.SRCALPHA)
+                _s2 = _sc.overlay("tb_freeze", (screen.get_width(), screen.get_height()))
+                if _s2 is None:
+                    continue
                 pygame.draw.circle(_s2, (140, 120, 255, 60), (int(_fx), int(_fy)), _r)
                 pygame.draw.circle(_s2, (180, 160, 255, 200), (int(_fx), int(_fy)),
                                    _r, max(1, int(2 * scale)))
@@ -284,11 +291,9 @@ class TwinBossMixin:
                 # 现在仿照其他 Boss 的画法：躯干 + 头部 + 眼睛 + 外发光，
                 # 并按朝向偏移，看起来才是"有形态的 Boss"。
                 # --- 外发光 ---
-                _glow = pygame.Surface((screen.get_width(), screen.get_height()),
-                                       pygame.SRCALPHA)
-                pygame.draw.circle(_glow, (*_col, 55),
-                                   (int(_bx), int(_by)), int(_rr * 1.9))
-                screen.blit(_glow, (0, 0))
+                _glow = _sc.glow(int(_rr * 1.9), _col, 70)
+                if _glow is not None:
+                    screen.blit(_glow, (int(_bx - _rr * 1.9), int(_by - _rr * 1.9)))
                 # --- 躯干（椭圆）---
                 _body = pygame.Rect(int(_bx - _rr * 0.82), int(_by - _rr * 0.55),
                                     int(_rr * 1.64), int(_rr * 1.5))

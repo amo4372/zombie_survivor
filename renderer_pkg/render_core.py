@@ -196,6 +196,11 @@ class RenderCore:
                 self.draw_replay_list()
             except Exception:
                 pass
+        elif state == GameState.SAVE_SLOTS:
+            try:
+                self._draw_save_slots()
+            except Exception as e:
+                self.game.logger.log_exception(e)
         elif state == GameState.GACHA:
             try:
                 self.draw_gacha()

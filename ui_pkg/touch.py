@@ -9,6 +9,11 @@ import os
 import time
 from config import *
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 
 class VirtualJoystick:
     def __init__(self, x, y, radius=80):

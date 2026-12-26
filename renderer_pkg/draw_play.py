@@ -11,6 +11,11 @@ import math
 import random
 from config import *
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 # v2.9.13：HUD 血条/体力条整体透明度（由 _draw_hud 每帧设置）
 _HUD_BAR_ALPHA = 255
 
@@ -598,7 +603,9 @@ class PlayMixin:
                 if _a0 < 0.65:
                     _newest = max(_newest, 1.0 - _a0 / 0.65)
             if _newest > 0:
-                _fs = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+                _fs = _sc.overlay("death_flash", self.screen.get_size())
+                if _fs is None:
+                    raise RuntimeError("no overlay")
                 _fs.fill((120, 0, 0, int(80 * _newest)))
                 self.screen.blit(_fs, (0, 0))
         except Exception:
@@ -614,7 +621,9 @@ class PlayMixin:
                 _sy = (float(fx["y"]) - cam_y) * scale
                 _downed = bool(fx.get("downed", False))
                 _col = (240, 210, 110) if _downed else (245, 90, 90)
-                _surf = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+                _surf = _sc.overlay("death_ring", self.screen.get_size())
+                if _surf is None:
+                    continue
                 _r = int((18 + 74 * _p) * scale)
                 pygame.draw.circle(_surf, _col + (int(200 * (1 - _p)),),
                                    (int(_sx), int(_sy)), max(1, _r), max(2, int(3 * scale)))
@@ -661,7 +670,9 @@ class PlayMixin:
                 _col = (255, 202, 96)   # 暖金色，和紫色轨道炮光束强对比
                 # 入射段（较暗）+ 反射段（更亮更粗），一眼能看出"折了一下"
                 _in_col = tuple(int(c * 0.55) for c in _col)
-                _surface = pygame.Surface((_sw, _sh), pygame.SRCALPHA)
+                _surface = _sc.overlay("mirror_ray", (_sw, _sh))
+                if _surface is None:
+                    continue
                 pygame.draw.line(_surface, _in_col + (int(110 * _a),),
                                  (int(_x1), int(_y1)), (int(_hx), int(_hy)), 2)
                 # v2.11.0：外发光 + 亮芯，0.55s 渐隐，确保实机一眼可见
@@ -699,7 +710,9 @@ class PlayMixin:
                 _cx = (float(rg["x"]) - cam_x) * scale
                 _cy = (float(rg["y"]) - cam_y) * scale
                 _a = int(200 * (1.0 - _p))
-                _surface = pygame.Surface((_sw, _sh), pygame.SRCALPHA)
+                _surface = _sc.overlay("nirvana_ring", (_sw, _sh))
+                if _surface is None:
+                    continue
                 pygame.draw.circle(_surface, (255, 226, 140, _a),
                                    (int(_cx), int(_cy)), int(max(1, _r)), 4)
                 pygame.draw.circle(_surface, (255, 250, 220, _a // 2),
@@ -919,7 +932,9 @@ class PlayMixin:
                     _vw = self.screen.get_width()
                     _vh = self.screen.get_height()
                     _a = int(150 * (1 - max(0.0, _ed) / _pd))
-                    _bvs = pygame.Surface((_vw, _vh), pygame.SRCALPHA)
+                    _bvs = _sc.overlay("map_bound", (_vw, _vh))
+                    if _bvs is None:
+                        raise RuntimeError("no overlay")
                     pygame.draw.rect(_bvs, (255, 40, 40, _a), (0, 0, _vw, _vh), max(2, int(5 * scale)))
                     self.screen.blit(_bvs, (0, 0))
                     if _ed < _pd * 0.6:
@@ -1134,7 +1149,9 @@ class PlayMixin:
                 _ew = int(10 * scale * (0.6 + 0.4 * _pulse))
                 _vw2 = self.screen.get_width()   # 分屏：边缘框限本视口
                 _vh2 = self.screen.get_height()
-                _edge = pygame.Surface((_vw2, _vh2), pygame.SRCALPHA)
+                _edge = _sc.overlay("grapple_edge", (_vw2, _vh2))
+                if _edge is None:
+                    raise RuntimeError("no overlay")
                 _ea = int(70 + 50 * _pulse)
                 pygame.draw.rect(_edge, (220, 30, 30, _ea), (0, 0, _edge.get_width(), _ew))
                 pygame.draw.rect(_edge, (220, 30, 30, _ea), (0, _edge.get_height() - _ew, _edge.get_width(), _ew))
@@ -1740,7 +1757,7 @@ class PlayMixin:
         try:
             _vm = float(getattr(self.game, "ev_vision_mult", 1.0) or 1.0)
             if _vm < 0.999 and self.game.state == GameState.PLAYING:
-                _dark = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+                _dark = _sc.overlay("ev_vision", self.screen.get_size())
                 _dark.fill((2, 4, 10, int(min(150, max(0, (1.0 - _vm) * 320)))))
                 self.screen.blit(_dark, (0, 0))
         except Exception:
@@ -2097,10 +2114,12 @@ class PlayMixin:
             if _w <= 0 or _h <= 0:
                 return
             # 毒雾底色
-            _surf = pygame.Surface((_w, _h), pygame.SRCALPHA)
+            _surf = _sc.overlay("pvp_fill", (_w, _h))
+            _mask = _sc.overlay("pvp_mask", (_w, _h))
+            if _surf is None or _mask is None:
+                return
             _surf.fill((120, 20, 70, 92))
             # 圈内镂空
-            _mask = pygame.Surface((_w, _h), pygame.SRCALPHA)
             _mask.fill((255, 255, 255, 255))
             pygame.draw.circle(_mask, (0, 0, 0, 255), (_cx, _cy), _r)
             try:
@@ -2776,12 +2795,10 @@ class PlayMixin:
             self.game.screen_blood = []
             return
         if not hasattr(self, '_trauma_edge_cache'):
-            self._trauma_edge_cache = {}
+            self._trauma_edge_cache = _sc.cdict("trauma_edge")
         _edge_key = (_lvl, sw, sh)
         _edge_surf = self._trauma_edge_cache.get(_edge_key)
         if _edge_surf is None:
-            if len(self._trauma_edge_cache) > 24:
-                self._trauma_edge_cache.clear()
             _t = _lvl / 10.0
             edge_width = max(1, min(60, int(100 * scale * _t)))
             alpha = int(200 * _t)
@@ -2799,7 +2816,7 @@ class PlayMixin:
 
         # === 2. 预渲染血渍模板缓存（按半径分级，避免每帧创建Surface）===
         if not hasattr(self, '_blood_template_cache'):
-            self._blood_template_cache = {}
+            self._blood_template_cache = _sc.cdict("blood_tmpl")
         # 血渍最大数量根据画质调整
         q = self.game.config.graphics_quality
         MAX_BLOOD = 12 if q == "performance" else 25 if q == "balanced" else 40
@@ -2834,8 +2851,6 @@ class PlayMixin:
             template_key = (br, int(ba // 16) * 16)
             if template_key not in self._blood_template_cache:
                 # 限制缓存大小
-                if len(self._blood_template_cache) > 200:
-                    self._blood_template_cache.clear()
                 blood_surf = pygame.Surface((br * 2, br * 2), pygame.SRCALPHA)
                 pygame.draw.circle(blood_surf, (150, 8, 8, int(ba)), (br, br), br)
                 self._blood_template_cache[template_key] = blood_surf
@@ -2846,8 +2861,6 @@ class PlayMixin:
                 drip_w = max(2, int(br * 0.25))
                 drip_key = (drip_w, int(drip_h // 4) * 4, int(ba // 16) * 16)
                 if drip_key not in self._blood_template_cache:
-                    if len(self._blood_template_cache) > 200:
-                        self._blood_template_cache.clear()
                     drip_surf = pygame.Surface((drip_w * 2, drip_h), pygame.SRCALPHA)
                     for dy in range(0, drip_h, 2):  # 步长2，减少绘制次数
                         a = int(ba * (1 - dy / drip_h) * 0.7)
@@ -2906,10 +2919,8 @@ class PlayMixin:
             return
         cache_key = (int(intensity * 20), sw, sh)
         if not hasattr(self, '_lifesteal_cache'):
-            self._lifesteal_cache = {}
+            self._lifesteal_cache = _sc.cdict("lifesteal")
         if cache_key not in self._lifesteal_cache:
-            if len(self._lifesteal_cache) > 30:
-                self._lifesteal_cache.clear()
             surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
             # 暗红色径向边缘
             for i in range(edge_w, 0, -2):
@@ -2985,10 +2996,8 @@ class PlayMixin:
                 continue
             cache_key = (color[0], color[1], color[2], int(intensity * 20), sw, sh)
             if not hasattr(self, '_buff_edge_cache'):
-                self._buff_edge_cache = {}
+                self._buff_edge_cache = _sc.cdict("buff_edge")
             if cache_key not in self._buff_edge_cache:
-                if len(self._buff_edge_cache) > 50:
-                    self._buff_edge_cache.clear()
                 edge_surf = pygame.Surface((sw, sh), pygame.SRCALPHA)
                 alpha = int(160 * intensity)
                 for i in range(edge_width):
@@ -3182,9 +3191,9 @@ class PlayMixin:
     # 核弹/辐射/烟雾这类区域旧版**每帧**新建 pygame.Surface（半径几百像素，
     # 一次核爆叠 6 个区 → 每帧几 MB 的 SRCALPHA 分配），这是核爆卡顿的主因。
     # 现在按 (种类, 半径桶, 透明度桶) 缓存预制好的面，绘制时只做 blit。
-    _ZONE_SURF_CACHE = {}
+    _ZONE_SURF_CACHE = _sc.cdict("zone_surf")
     # v2.20.1：草丛缺氧黑幕缓存（分屏两视口各自尺寸都会命中）
-    _suffocation_cache = {}
+    _suffocation_cache = _sc.cdict("suffocation")
     _ZONE_SURF_LIMIT = 96
 
     def _zone_surface(self, kind, radius_px, alpha, scale, builder):

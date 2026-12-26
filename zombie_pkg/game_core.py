@@ -26,6 +26,9 @@ from zombie_pkg.grenade_math import flight_velocity, clamp_to_range
 import updater
 from dev_state import build_dev_states, DevPlayerState  # v2.5.8 开发者状态（每玩家独立面板）
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
 # ============ 存档加密工具（内联，避免加密打包后外部依赖） ============
 _SAVE_CRYPT_KEY = b"Z0mb13_Surv1v0r_Save_Crypt_2024!@#$%"
 _SAVE_CRYPT_SALT = b"ZombieSaveSalt_2024"
@@ -78,6 +81,8 @@ from entities import Player, Enemy, ExpOrb, RiotGear
 from buff import BuffType
 from world import GameWorld, HordeManager, SpecialItem, TextItem
 from lighting import LightingSystem
+
+
 from runes import RuneManager, random_rune, RUNE_CONFIG, RuneType
 import mod_loader
 from dialogue import DialogueSystem
@@ -287,6 +292,19 @@ class GameCore:
         pygame.display.set_caption("丧尸幸存者 - 黑暗尸潮")
         self.clock = pygame.time.Clock()
         self.running = True
+
+        # v2.21.0：按画质档 + 是否手机定 Surface 缓存预算，并加载预制贴图集。
+        # 以前渲染层各画各的、各自无限缓存全屏 Surface，手机上一局就能吃到几百 MB
+        # 后 OOM 闪退；现在所有缩放/染色结果共用一份字节预算。
+        try:
+            _sc.configure(quality="balanced", is_android=getattr(self, "is_android", False))
+            if _sc.cache.ensure_atlas():
+                logger.info("Surface 贴图集已加载 (assets/gen/surf_atlas.png)")
+            else:
+                logger.warning("Surface 贴图集缺失，退回运行期现画（建议重跑 tools/gen_surfaces.py）")
+            logger.info(_sc.cache.describe())
+        except Exception as _e:
+            logger.warning(f"Surface 缓存初始化失败: {_e}")
 
         self.scale = 1.0
         self._update_scale()
@@ -627,6 +645,25 @@ class GameCore:
         migrate_legacy(base_path, "savegame.json")
         self.savegame_path = os.path.join(_data_dir, "savegame.zss")
         self.savegame_json_path = os.path.join(_data_dir, "savegame.json")
+        # v2.21.0：多模式分槽存档（data/savegames/<mode>.zsv）。
+        # 旧的两个单文件保留为「导入/迁移」来源，不再作为主存储。
+        try:
+            from .save_slots import SaveStore
+            _import_dirs = []
+            for _d in ("/sdcard/Download", "/sdcard/Download/ZombieSurvivorSaves",
+                       os.path.expanduser("~/Downloads")):
+                try:
+                    if os.path.isdir(_d):
+                        _import_dirs.append(_d)
+                except Exception:
+                    pass
+            self.save_store = SaveStore(os.path.join(_data_dir, "savegames"))
+            self.save_store.import_dirs = _import_dirs
+            logger.info("存档目录: %s（已有 %d 个槽）"
+                        % (self.save_store.root, len(self.save_store.list())))
+        except Exception as _e:
+            self.save_store = None
+            logger.warning(f"存档槽初始化失败: {_e}")
 
         # 全局记录系统
         self.records = GameRecords(base_path)
@@ -899,6 +936,10 @@ class GameCore:
             pass
         self._update_scale()
         self._sync_camera_viewports()
+        try:
+            _sc.trim("window_resize", drop_overlays=True)
+        except Exception:
+            pass
         logger.info(f"窗口调整: {w}x{h} (缩放 {self.scale:.3f})")
         return True
 
@@ -1199,6 +1240,15 @@ class GameCore:
 
     def start_game(self):
         logger.info("开始新游戏")
+        # v2.21.0：新开一局先把上一局堆下的缩放缓存/全屏遮罩收掉（跨局不清是
+        # 内存只涨不降的另一半原因），再按当前画质重新配置预算。
+        try:
+            _sc.trim("new_game", drop_overlays=True)
+            _sc.configure(quality=getattr(self.config, "graphics_quality", "balanced"),
+                          is_android=getattr(self, "is_android", False))
+            logger.info("Surface 缓存已重置: " + _sc.cache.describe())
+        except Exception:
+            pass
         # v2.9.20 **跨局残留根治**：BotManager 把 AI 注册到 player2..player10，
         # 但 start_game 只重建了 player/player2、只在部分分支把 player3/4 置 None。
         # 于是「开了多 AI 玩一局 → 禁用 AI 再开一局」，上局的 AI 尸体仍挂在
@@ -2837,9 +2887,14 @@ class GameCore:
                 continue
 
         logger.info("游戏退出")
-        # 退出时自动保存对局
-        if self.state == GameState.PLAYING:
-            self.save_game_state()
+        # 退出时自动保存对局（v2.21.0：暂停中关窗也要存，否则进度白打）
+        if self.state in (GameState.PLAYING, GameState.PAUSED):
+            try:
+                if self.state == GameState.PAUSED:
+                    self.state = GameState.PLAYING
+                self.save_game_state()
+            except Exception as _e:
+                logger.warning(f"退出保存失败: {_e}")
         pygame.quit()
         try:
             sys.exit(0)
@@ -2992,7 +3047,9 @@ class GameCore:
         sw = getattr(self, "scaled_width", 1280)
         sh = getattr(self, "scaled_height", 720)
         try:
-            ov = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            ov = _sc.overlay("error_ask", (sw, sh))
+            if ov is None:
+                raise RuntimeError("no overlay")
             ov.fill((0, 0, 0, 175))
             self.screen.blit(ov, (0, 0))
         except Exception:

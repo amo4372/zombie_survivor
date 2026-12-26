@@ -10,6 +10,11 @@ import pygame
 from config import BASE_WIDTH, BASE_HEIGHT
 from combat_pkg import ARC_DEG, PERFECT_WINDOW
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 # 摇杆逻辑坐标（BASE_WIDTH/HEIGHT 坐标系），避开已有按钮
 BLOCK_STICK_X = BASE_WIDTH - 120
 BLOCK_STICK_Y = BASE_HEIGHT - 265

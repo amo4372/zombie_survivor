@@ -15,6 +15,11 @@ import math
 
 import pygame
 
+# v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
+import surf_cache as _sc
+
+
+
 # 镜面配色（青蓝 → 破碎时粉红）
 _MIRROR_BASE = (70, 180, 240)
 _MIRROR_BRIGHT = (150, 235, 255)
