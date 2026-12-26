@@ -2983,7 +2983,10 @@ class UiMixin:
             _nh = int(getattr(self.game, "local_human_count", lambda: 2)() or 2)
             tabs = [("单机", "单机布局"), ("P1", "P1")]
             for _i in (2, 3, 4):
-                if _i <= _nh and getattr(self.game, "player_of_slot", lambda n: None)(_i) is not None:
+                # v2.22.1：只要本局有这名玩家（或人数开到了 3/4 人）就给编辑入口，
+                # 旧版要求 player_of_slot 立刻存在 → P3/P4 的页签常常根本不出现
+                _has_p = getattr(self.game, "player_of_slot", lambda n: None)(_i) is not None
+                if _has_p or (int(getattr(self.game, "coop_player_count", 2) or 2) >= _i):
                     tabs.append(("P%d" % _i, "P%d" % _i))
         tab_rects = []
         tab_w = int(100 * scale)
@@ -3130,8 +3133,19 @@ class UiMixin:
                 if _drag and (_drag.get("touch_id") is None or _drag["touch_id"] == e.get("id")):
                     ctrl = _find_ctrl(_drag["key"])
                     if ctrl is not None:
-                        ctrl.base_x = max(0, min(BASE_WIDTH, int(e["pos"][0] / scale)))
-                        ctrl.base_y = max(0, min(BASE_HEIGHT, int(e["pos"][1] / scale)))
+                        _nx = int(e["pos"][0] / scale)
+                        _ny = int(e["pos"][1] / scale)
+                        # v2.22.1：多人分屏时控件不许拖出自己那一格（否则会压到别人屏幕上）
+                        if _slot_i >= 2 or (target in ("P1",) and mp_active):
+                            try:
+                                _vr = self.game.player_view_rect(_slot_i if _slot_i else 1)
+                                _pad = 26
+                                _nx = max(int(_vr[0]) + _pad, min(int(_vr[0] + _vr[2]) - _pad, _nx))
+                                _ny = max(int(_vr[1]) + _pad, min(int(_vr[1] + _vr[3]) - _pad, _ny))
+                            except Exception:
+                                pass
+                        ctrl.base_x = _nx
+                        ctrl.base_y = _ny
                         self.game.hud_edit_dirty = True
             elif e["type"] == "up":
                 _drag = getattr(self.game, "hud_edit_drag", None)
@@ -3255,6 +3269,10 @@ class UiMixin:
         g = self.game
         if target in ("P2", "P3", "P4"):
             # _setup_multiplayer_controls 会按「人数」重建全部槽位控件并套用已保存布局
+            try:
+                g._hud_edit_min_slots = int(target[1:])
+            except Exception:
+                g._hud_edit_min_slots = 0
             g._setup_multiplayer_controls()
         elif target == "P1":
             g._setup_multiplayer_controls()

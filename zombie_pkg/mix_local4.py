@@ -40,7 +40,10 @@ class LocalFourMixin:
                 return 1
         except Exception:
             return 1
-        _n = int(getattr(self, "human_player_count", 1) or 1)
+        # v2.22.1：人数分配取「人类数」与「同屏坑位数」的较大值 ——
+        # 少 2 人多 4 人都要正确摆视口/控件（1 人类 + 1 陪玩也算双人分屏）
+        _n = max(int(getattr(self, "human_player_count", 1) or 1),
+                 int(getattr(self, "coop_player_count", 1) or 1))
         return max(1, min(MAX_LOCAL_PLAYERS, _n))
 
     def player_of_slot(self, idx):

@@ -2819,10 +2819,15 @@ class SkillsMixin:
                     except Exception:
                         pass
                     continue
-                u["life"] = float(u.get("life", 40.0)) - float(dt)
-                if u["life"] <= 0:
-                    u["alive"] = False
-                    continue
+                # v2.22.1：步兵班组建制改为**常驻**（只有被打死才消失）；
+                # 运兵车 / 直升机 / 坦克仍按各自航时退场。
+                if u.get("role") != "infantry":
+                    u["life"] = float(u.get("life", 40.0)) - float(dt)
+                    if u["life"] <= 0:
+                        u["alive"] = False
+                        continue
+                else:
+                    u["life"] = 1e9
                 # v2.19.4：支援士兵也要吃状态（燃烧 DOT / 减速 / 眩晕 / 冻结），
                 # 旧版他们是 dict，所有 BUFF 与爆炸都被无声吞掉。
                 self._support_status_tick(u, dt)

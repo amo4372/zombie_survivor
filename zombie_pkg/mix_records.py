@@ -265,6 +265,8 @@ class RecordsMixin:
                     "equip_cooldown": getattr(self.player, 'riot_gear_cooldown', 0),
                     "adrenaline_level": self.player.riot_gear.adrenaline_level,
                 },
+                "second_wind_used": bool(getattr(self.player, "second_wind_used", False)),
+                "support_units": self._serialize_support_units(),
                 "active_buffs": self._serialize_active_buffs(),
                 "enemies": self._serialize_enemies(),
                 "save_time": __import__('datetime').datetime.now().isoformat(),
@@ -316,6 +318,76 @@ class RecordsMixin:
         except Exception as e:
             logger.log_exception(e)
             return False
+
+    def _serialize_support_units(self):
+        """机动支援援军入档（v2.22.1：旧版读档后援军瞬间失踪）"""
+        out = []
+        try:
+            for u in (getattr(self, "support_units", None) or []):
+                if not isinstance(u, dict) or not u.get("alive", True):
+                    continue
+                _slot = 1
+                try:
+                    _slot = int(self.slot_of_player(u.get("owner")) or 1)
+                except Exception:
+                    _slot = 1
+                out.append({
+                    "kind": u.get("kind"), "name": u.get("name"),
+                    "x": float(u.get("x", 0.0)), "y": float(u.get("y", 0.0)),
+                    "hp": float(u.get("hp", 1.0)), "max_hp": float(u.get("max_hp", 1.0)),
+                    "speed": float(u.get("speed", 140.0)), "range": float(u.get("range", 600.0)),
+                    "damage": float(u.get("damage", 10.0)),
+                    "fire_interval": float(u.get("fire_interval", 0.6)),
+                    "size": float(u.get("size", 16.0)),
+                    "color": list(u.get("color") or (150, 190, 150)),
+                    "splash": float(u.get("splash", 0.0)),
+                    "combat": bool(u.get("combat", True)),
+                    "role": u.get("role", "infantry"),
+                    "follow_ox": float(u.get("follow_ox", -34.0)),
+                    "follow_oy": float(u.get("follow_oy", 0.0)),
+                    "team": int(u.get("team", 0) or 0),
+                    "owner_slot": _slot,
+                })
+        except Exception:
+            pass
+        return out
+
+    def _restore_support_units(self, units):
+        try:
+            if not units:
+                return
+            import random as _rnd
+            _lst = []
+            for d in units:
+                if not isinstance(d, dict):
+                    continue
+                _owner = None
+                try:
+                    _owner = self.player_of_slot(int(d.get("owner_slot", 1) or 1))
+                except Exception:
+                    _owner = None
+                if _owner is None:
+                    _owner = self.player
+                _u = dict(d)
+                _u.pop("owner_slot", None)
+                _u["color"] = tuple(_u.get("color") or (150, 190, 150))
+                _u["owner"] = _owner
+                _u["team"] = int(d.get("team", getattr(_owner, "team_id", 0)) or 0)
+                _u["team_id"] = _u["team"]
+                _u["alive"] = True
+                _u["downed"] = False
+                _u["life"] = 1e9 if _u.get("role") == "infantry" else 120.0
+                _u["fire_timer"] = _rnd.uniform(0.2, 0.7)
+                _u["angle"] = 0.0
+                _u["target"] = None
+                _u["acquire"] = 0.0
+                _u["hurt_fx"] = 0.0
+                _u["delivered"] = False
+                _u["leave_t"] = 0.0
+                _lst.append(_u)
+            self.support_units = _lst
+        except Exception:
+            pass
 
     def _serialize_skill_tree(self):
         """序列化技能树（技能等级+技能点）"""
@@ -558,6 +630,9 @@ class RecordsMixin:
             self.player.exp = save_data.get("player_exp", 0)
             self.player.score = save_data.get("player_score", 0)
             self.has_vaccine = save_data.get("has_vaccine", False)
+            # v2.22.1：涅槃残响「每局一次」的状态要存档，否则读档后又能再涅槃一次
+            if save_data.get("second_wind_used"):
+                self.player.second_wind_used = True
 
             # 恢复技能槽数量
             self.player.skill_slot_count = save_data.get("skill_slot_count", 3)
@@ -577,8 +652,8 @@ class RecordsMixin:
                 self.horde_manager.boss_spawned_this_horde = save_data.get("boss_spawned_this_horde", False)
                 self.horde_manager.vaccine_boss_spawned = save_data.get("vaccine_boss_spawned", False)
                 # 恢复 boss 队列（保证每个Boss全局只出现一次，重启不重复）
-                q_names = save_data.get("boss_queue_remaining", [])
-                if q_names:
+                q_names = save_data.get("boss_queue_remaining", None)
+                if q_names is not None:
                     from config import EnemyType
                     _by_name = {e.name: e for e in EnemyType}
                     self.horde_manager.boss_queue = [_by_name.get(n) for n in q_names if _by_name.get(n) is not None]
@@ -681,6 +756,12 @@ class RecordsMixin:
                 except:
                     pass
             
+            # v2.22.1：恢复机动支援援军（士兵常驻，不会再读档就消失）
+            try:
+                self._restore_support_units(save_data.get("support_units") or [])
+            except Exception:
+                pass
+
             # 恢复敌人（僵尸+Boss）
             enemies_data = save_data.get("enemies", [])
             if enemies_data:

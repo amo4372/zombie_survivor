@@ -238,9 +238,14 @@ class MultiplayerMixin:
         self.cancel_btn = _ex1["cancel"]
 
         # ---------- 其他槽位（P2..P4） ----------
+        _min_edit = int(getattr(self, "_hud_edit_min_slots", 0) or 0)
         for _i in (2, 3, 4):
             _pl = self.player_of_slot(_i)
-            if _pl is None or _i > _n:
+            # v2.22.1：HUD 编辑器要能进 P3/P4 的布局页 —— 该槽位暂时没人时
+            # 用 P1 当占位，只为把「属于那一格」的控件摆出来供拖动
+            if _pl is None and _min_edit >= _i:
+                _pl = self.player
+            if _pl is None or (_i > _n and _min_edit < _i):
                 if _i == 2:
                     # P2 槽位总是保留（旧代码到处直接读 p2_controls）
                     setattr(self, "p%d_controls" % _i, None)

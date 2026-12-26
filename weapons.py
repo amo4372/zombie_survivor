@@ -72,6 +72,10 @@ class Projectile:
         self.laser_width = laser_width
         self.laser_duration = laser_duration
         self.laser_timer = laser_duration
+        # v2.22.1：光束寿命改用「墙钟截止时刻」记，dt 被慢放/暂停/掉帧都不会
+        # 让激光挂在天上多亮几秒（旧版只按 dt 累计，实机上出现过光束残留）
+        self.laser_started = None
+        self.laser_deadline = None
         self.laser_angle = laser_angle
         self.gravity = gravity
         self.is_scythe_throw = is_scythe_throw
@@ -118,8 +122,13 @@ class Projectile:
 
     def update(self, dt):
         if self.is_laser:
-            self.laser_timer -= dt
-            if self.laser_timer <= 0:
+            import time as _t
+            _now = _t.perf_counter()
+            if self.laser_started is None:
+                self.laser_started = _now
+                self.laser_deadline = _now + max(0.05, float(self.laser_duration or 0.1))
+            self.laser_timer = max(0.0, self.laser_deadline - _now)
+            if _now >= self.laser_deadline:
                 self.alive = False
             return None
 
