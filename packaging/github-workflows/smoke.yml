@@ -1,0 +1,58 @@
+name: Smoke Tests
+
+# 说明（v2.22.2 建立，来源：外部 AI 的测试/CI 建议 + 本项目实际结构）
+# 这里只做「能不能启动、核心模块能不能导入」这一层，跑得动、跑得快、不依赖显卡/声卡。
+# 单元级（伤害/抗性/Buff/存档）后续按 TESTING_ROADMAP.md 拆出来再逐步加进 CI。
+#
+# 触发方式：
+#   * workflow_dispatch —— 手动点按钮跑（默认，最稳，不会被网络波动误伤）
+#   * push 到 main     —— 自动跑（失败说明这次提交破坏了启动链路，值得立刻知道）
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "releases/**"
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+      ZOMBIE_SKIP_UPDATE_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install "pygame>=2.5.0"
+
+      - name: 导入冒烟（不建窗口，只验证模块链路）
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, ".")
+          import main
+          print("import ok:", main.Game.__name__)
+          PY
+
+      - name: 冒烟测试 v2.22.0（四宫格 / 存档 / 种子 / 载具）
+        run: python tests/smoke_v2220.py
+
+      - name: 冒烟测试 v2.21.0（资源预制 / 分槽存档）
+        run: python tests/smoke_v2210.py
+
+      - name: 冒烟测试 v2.20.2
+        run: python tests/smoke_v2202.py
