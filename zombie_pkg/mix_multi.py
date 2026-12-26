@@ -222,7 +222,7 @@ class MultiplayerMixin:
             # ---------- 3/4 人：P1 在左上象限 ----------
             # 布局原则：**四宫格中间必须空出来**（玩家本体就在象限正中心，
             # 旧坐标把「投掷/手雷」摆在正中间，一开局人物被按钮埋住）
-            _r = self.player_view_rect(1)
+            _r = self.slot_view_rect_logical(1)
             self.joystick = VirtualJoystick(_r[0] + 105, _r[1] + 265, 54)
             self.aim_button = AimButton(_r[0] + 520, _r[1] + 185, 50)
             self.touch_buttons["shoot"] = TouchButton(_r[0] + 590, _r[1] + 300, 42, "射击", RED)
@@ -252,7 +252,7 @@ class MultiplayerMixin:
                 else:
                     setattr(self, "p%d_controls" % _i, None)
                 continue
-            _r = self.player_view_rect(_i)
+            _r = self.slot_view_rect_logical(_i)
             _ctl = self._build_slot_controls(_r, _compress)
             setattr(self, "p%d_controls" % _i, _ctl)
             # 该槽位的技能/投掷默认选择
@@ -289,7 +289,7 @@ class MultiplayerMixin:
             for _i in (1, 2, 3, 4):
                 if self.player_of_slot(_i) is None:
                     continue
-                self.fit_slot_controls(_i, self.player_view_rect(_i))
+                self.fit_slot_controls(_i, self.slot_view_rect_logical(_i))
                 self.apply_slot_layout(_i, getattr(self.config, "slot_hud_layouts", {}).get(str(_i)))
         else:
             if getattr(self.config, 'mp_p1_layout', None):

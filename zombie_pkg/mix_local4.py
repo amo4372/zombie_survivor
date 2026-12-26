@@ -22,6 +22,8 @@ from contextlib import contextmanager
 
 import pygame
 
+from config import BASE_WIDTH, BASE_HEIGHT
+
 MAX_LOCAL_PLAYERS = 4
 
 _MISSING = object()
@@ -182,6 +184,23 @@ class LocalFourMixin:
         _c = (int(idx) - 1) % 2
         _r = (int(idx) - 1) // 2
         return (_c * w, _r * h, w, h)
+
+    def slot_view_rect_logical(self, idx):
+        """槽位视口，**逻辑坐标**（BASE_WIDTH x BASE_HEIGHT 体系）。
+
+        触控控件的 base_x/base_y 全在 1280x720 逻辑空间里，而 `player_view_rect`
+        返回的是缩放后的屏幕像素（例如 1024 宽窗口里 P1 是 0..512）。
+        两者混用会让按钮被压到自己那一格的左半边，甚至压到别人屏幕上。
+        """
+        try:
+            r = self.player_view_rect(idx)
+            sw = int(getattr(self, "scaled_width", BASE_WIDTH) or BASE_WIDTH)
+            sh = int(getattr(self, "scaled_height", BASE_HEIGHT) or BASE_HEIGHT)
+            kx = float(BASE_WIDTH) / max(1.0, float(sw))
+            ky = float(BASE_HEIGHT) / max(1.0, float(sh))
+            return (r[0] * kx, r[1] * ky, r[2] * kx, r[3] * ky)
+        except Exception:
+            return (0, 0, BASE_WIDTH, BASE_HEIGHT)
 
     def touch_in_slot(self, idx, pos):
         """屏幕点（已缩放像素）是否属于该槽位的操作区"""

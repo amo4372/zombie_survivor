@@ -301,21 +301,35 @@ class HudMixin:
             for _k in ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
                        "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel"):
                 _put(self.control_of_slot(_slot_i, _k), _k)
-            # v2.22.0：每人一套布局（3/4 人拓扑与 2 人不同，不能互相覆盖）
+            # v2.22.3：**按拓扑分槽**。2 人拓扑（左右半屏）和 3/4 人拓扑（四宫格）
+            # 的坐标体系完全不同，混着写会让 P2 在 2 人局整体错位。
+            _n = 0
+            try:
+                _n = int(self.local_human_count())
+            except Exception:
+                _n = 2
             _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
-            _all[str(_slot_i)] = layout
-            self.config.slot_hud_layouts = _all
-            if _slot_i == 2:
-                self.config.p2_hud_layout = layout
+            if _n <= 2:
+                if _slot_i == 2:
+                    self.config.p2_hud_layout = layout
+            else:
+                _all[str(_slot_i)] = layout
+                self.config.slot_hud_layouts = _all
         elif target == "P1":
             for _k in ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
                        "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel"):
                 _put(self.control_of_slot(1, _k), _k)
-            self.config.mp_p1_layout = layout
-            # v2.22.0：P1 也存一份槽位布局（3/4 人拓扑用）
-            _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
-            _all["1"] = layout
-            self.config.slot_hud_layouts = _all
+            # v2.22.3：同 P2，按拓扑分开存
+            try:
+                _n1 = int(self.local_human_count())
+            except Exception:
+                _n1 = 2
+            if _n1 <= 2:
+                self.config.mp_p1_layout = layout
+            else:
+                _all1 = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
+                _all1["1"] = layout
+                self.config.slot_hud_layouts = _all1
         else:
             _put(self.joystick, "joystick")
             _put(self.aim_button, "aim")

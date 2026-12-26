@@ -138,7 +138,10 @@ class Config:
         # v2.22.2：同屏多人「哪位玩家参战」由玩家自己勾选（P3/P4 可单独禁用）
         # 键 "1".."4"，缺省全开；关掉的槽位整格留空（2x2 里就是一块黑）
         self.slot_enabled = {"1": True, "2": True, "3": True, "4": True}
-        self.hud_layout_version = 0  # HUD 布局方案版本：v2.0.6 起=2（双人默认布局大改，旧布局需重置）
+        # v2.22.3：同屏人数落盘。旧版房间配置/选人页把 coop_player_count 硬写死 2，
+        # 于是"设了 4 人一进房间就变回 2 人"（P3/P4 永远启用不了）
+        self.same_screen_players = 2
+        self.hud_layout_version = 0  # v2.0.6 起=2；v2.22.3 起=3（P2 布局被四宫格坐标污染过，必须重置）
         # v2.5.7 同屏多人房间配置持久化（名字/武器/角色/阵营）：
         #   此前每次进房间配置页都要重选一遍，这里保存到 config.json
         self.mp_room_cfgs = {}  # {"1": {"name": str, "weapon": str, "char": str, "team": int}, ...}
@@ -158,6 +161,19 @@ class Config:
         self.config_file = os.path.join(get_data_dir(_base_root), "config.json")
         self.load()
         # v2.0.6 布局版本升级：旧版双人布局（v2.0.2 前全屏坐标）会堆叠/缺摇杆，重置为默认并持久化
+        if self.hud_layout_version < 3:
+            # v2.22.3：v2.22.x 允许 4 人时编辑 P2，写回的却是「右上象限」坐标，
+            # 回到 2 人局就整体错位（连 HUD 编辑器都拖不回来）——统一作废重来。
+            if self.mp_p1_layout or self.p2_hud_layout or getattr(self, 'slot_hud_layouts', None):
+                logger.info("作废 v2.22.x 的多人 HUD 布局（2/4 人拓扑混用导致错位），已恢复默认")
+            self.mp_p1_layout = {}
+            self.p2_hud_layout = {}
+            self.slot_hud_layouts = {}
+            self.hud_layout_version = 3
+            try:
+                self.save()
+            except Exception:
+                pass
         if self.hud_layout_version < 2:
             if self.mp_p1_layout or self.p2_hud_layout:
                 logger.info("检测到旧版双人 HUD 布局，已重置为 v2.0.6 默认（避免按钮堆叠/缺摇杆）")
@@ -205,6 +221,10 @@ class Config:
                                     _kk: list(_vv) for _kk, _vv in _v.items()
                                     if isinstance(_vv, (list, tuple)) and len(_vv) >= 2}
                     _se = data.get("slot_enabled", {})
+                    try:
+                        self.same_screen_players = max(2, min(4, int(data.get("same_screen_players", 2) or 2)))
+                    except Exception:
+                        self.same_screen_players = 2
                     if isinstance(_se, dict):
                         for _k in ("1", "2", "3", "4"):
                             if _k in _se:
@@ -263,6 +283,7 @@ class Config:
             "p2_hud_layout": self.p2_hud_layout,
             "slot_hud_layouts": getattr(self, 'slot_hud_layouts', {}) or {},
             "slot_enabled": getattr(self, 'slot_enabled', {}) or {},
+            "same_screen_players": int(getattr(self, 'same_screen_players', 2) or 2),
             "hud_layout_version": getattr(self, 'hud_layout_version', 2),
             "mp_room_cfgs": getattr(self, 'mp_room_cfgs', {}) or {},
         }

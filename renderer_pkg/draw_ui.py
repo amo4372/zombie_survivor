@@ -3138,7 +3138,7 @@ class UiMixin:
                         # v2.22.1：多人分屏时控件不许拖出自己那一格（否则会压到别人屏幕上）
                         if _slot_i >= 2 or (target in ("P1",) and mp_active):
                             try:
-                                _vr = self.game.player_view_rect(_slot_i if _slot_i else 1)
+                                _vr = self.game.slot_view_rect_logical(_slot_i if _slot_i else 1)
                                 _pad = 26
                                 _nx = max(int(_vr[0]) + _pad, min(int(_vr[0] + _vr[2]) - _pad, _nx))
                                 _ny = max(int(_vr[1]) + _pad, min(int(_vr[1] + _vr[3]) - _pad, _ny))
@@ -3396,7 +3396,11 @@ class UiMixin:
         _dd_pending = []  # v2.2.13 展开的下拉收集，末尾统一绘制（图层最上层+滚动）
         title = self.game.font_title.render("同屏多人 · 房间配置", True, WHITE)
         self.screen.blit(title, title.get_rect(center=(sw // 2, int(46 * scale))))
-        g.coop_player_count = 2  # v2.2.12 同屏固定 2 人
+        # v2.22.3：人数取玩家上次的设定（2-4），不再硬写 2
+        g.coop_player_count = max(2, min(4, int(getattr(g.config, 'same_screen_players', 2) or 2)))
+        _se = getattr(g.config, 'slot_enabled', None) or {}
+        g.human_player_count = max(2, min(4, 2 + sum(1 for _k in ("3", "4") if _se.get(_k, True))
+                                    if g.coop_player_count >= 4 else g.coop_player_count))
         _pvpm = bool(getattr(g.config, 'pvp_enabled', False))
         _nteams = max(2, min(4, int(getattr(g.config, 'pvp_teams', 2) or 2)))
         # 候选数据
@@ -3684,6 +3688,37 @@ class UiMixin:
                 _cy += rh + gap
             else:
                 _cy += rh + gap
+        # ---------- v2.22.3：同屏人数 / P3 P4 开关（就在房间配置页里配）----------
+        _se = dict(getattr(g.config, "slot_enabled", None) or {"1": True, "2": True, "3": True, "4": True})
+        _by2 = int(575 * scale)
+        _cw3 = (lw - int(8 * scale)) // 2
+        _chips = []
+        for _k, _si in ((3, 0), (4, 1)):
+            _on = bool(_se.get(str(_k), True))
+            _cr = pygame.Rect(lx + _si * (_cw3 + int(8 * scale)), _by2, _cw3, int(30 * scale))
+            _chips.append((_k, _cr, _on))
+        for _k, _cr, _on in _chips:
+            pygame.draw.rect(self.screen, (55, 110, 82) if _on else (98, 62, 62), _cr, border_radius=8)
+            pygame.draw.rect(self.screen, (205, 240, 215) if _on else (225, 175, 175), _cr, 2, border_radius=8)
+            _lt = self.game.font_small.render(
+                "P%d：%s" % (_k, "启用" if _on else "禁用"), True, WHITE)
+            self.screen.blit(_lt, _lt.get_rect(center=_cr.center))
+            if any(_cr.collidepoint(te["pos"]) for te in _ups):
+                _se[str(_k)] = (not _on)
+                g.config.slot_enabled = dict(_se)
+                _cnt = 2 + sum(1 for _x in ("3", "4") if _se.get(_x, True))
+                g.config.same_screen_players = _cnt
+                g.coop_player_count = _cnt
+                g.human_player_count = _cnt
+                try:
+                    g.config.save()
+                except Exception:
+                    pass
+        _cnt_now = 2 + sum(1 for _x in ("3", "4") if _se.get(_x, True))
+        _nt = self.game.font_small.render(
+            "本局同屏 %d 人（P1、P2 必有）" % _cnt_now, True, (190, 205, 225))
+        self.screen.blit(_nt, _nt.get_rect(topleft=(lx, _by2 + int(36 * scale))))
+
         # 按钮：一键统一 / 开始 / 返回
         by = int(575 * scale)
         ub = pygame.Rect(rx, by, int(rw * 0.48), int(52 * scale))
@@ -3692,7 +3727,7 @@ class UiMixin:
         self.screen.blit(ut, ut.get_rect(center=ub.center))
         if any(ub.collidepoint(te["pos"]) for te in _ups):
             _apply_to_all(g, _cur)
-        sb = pygame.Rect(int(sw * 0.5 - 250 * scale), int(650 * scale), int(230 * scale), int(52 * scale))
+        sb = pygame.Rect(int(sw * 0.5 - 250 * scale), int(660 * scale), int(230 * scale), int(46 * scale))
         pygame.draw.rect(self.screen, (40, 150, 80), sb, border_radius=12)
         st = self.game.font.render("开始游戏", True, WHITE)
         self.screen.blit(st, st.get_rect(center=sb.center))
@@ -3703,7 +3738,7 @@ class UiMixin:
             except Exception:
                 pass
             self._start_multi_room_game()
-        bb = pygame.Rect(int(sw * 0.5 + 20 * scale), int(650 * scale), int(230 * scale), int(52 * scale))
+        bb = pygame.Rect(int(sw * 0.5 + 20 * scale), int(660 * scale), int(230 * scale), int(46 * scale))
         pygame.draw.rect(self.screen, (170, 60, 60), bb, border_radius=12)
         bt = self.game.font.render("返回", True, WHITE)
         self.screen.blit(bt, bt.get_rect(center=bb.center))
@@ -3857,7 +3892,9 @@ class UiMixin:
             except Exception:
                 pass
             g.multiplayer_mode = "same_screen"
-            g.coop_player_count = 2  # v2.2.12 同屏固定 2 人
+            # v2.22.3：这里也不能写死 2，否则选完人开局又变双人
+            g.coop_player_count = max(2, min(4, int(getattr(g.config, 'same_screen_players', 2) or 2)))
+            g.human_player_count = g.coop_player_count
             # 地图
             _maps = [None]
             try:
