@@ -54,6 +54,14 @@ class LocalFourMixin:
 
     def local_human_count(self):
         """本局真实人类玩家数（1-4）；非 same_screen 恒为 1"""
+        # v2.22.5：HUD 布局编辑器可把"档位"临时切到 单机/2/3/4 人，
+        # 不受当前对局人数限制（否则单人局永远改不了 P2-P4 的 HUD）
+        try:
+            _topo = int(getattr(self, "hud_edit_topology", 0) or 0)
+            if _topo and getattr(self, "hud_edit_active", False):
+                return max(1, min(MAX_LOCAL_PLAYERS, _topo))
+        except Exception:
+            pass
         try:
             if getattr(self, "multiplayer_mode", None) != "same_screen":
                 return 1
@@ -168,6 +176,101 @@ class LocalFourMixin:
                 except Exception:
                     pass
 
+    # ---------- v2.22.4：玩家自编辑的窗口布局（"摆积木"） ----------
+    VIEW_LAYOUT_PRESETS = ("auto", "row", "grid", "top3", "col", "custom")
+
+    def view_layout_key(self):
+        try:
+            _k = str(getattr(self.config, "view_layout", "auto") or "auto")
+        except Exception:
+            _k = "auto"
+        return _k if _k in self.VIEW_LAYOUT_PRESETS else "auto"
+
+    def view_slot_norm_rects(self, n=None):
+        """归一化（0..1）的每槽位视口矩形表 {槽号: (x, y, w, h)}
+
+        预设：
+          auto  —— 2 人左右对半；3/4 人 2×2（与旧版完全一致）
+          row   —— 全部并排（4 人一条横线，适合四个人站一排）
+          grid  —— 两排两列
+          top3  —— 上排 3 个、下排居中 1 个
+          col   —— 全部竖排
+          custom—— 用 config.view_slots 的自由坐标（缺的槽位回落到 auto）
+        """
+        _n = int(n if n is not None else self.local_human_count())
+        _n = max(1, min(MAX_LOCAL_PLAYERS, _n))
+        _key = self.view_layout_key()
+        _out = {}
+        if _key == "custom":
+            _cust = {}
+            try:
+                _cust = getattr(self.config, "view_slots", None) or {}
+            except Exception:
+                _cust = {}
+            for _i in range(1, _n + 1):
+                _v = _cust.get(str(_i))
+                if isinstance(_v, (list, tuple)) and len(_v) == 4:
+                    _x, _y, _w, _h = (float(_v[0]), float(_v[1]), float(_v[2]), float(_v[3]))
+                    _w = max(0.16, min(1.0, _w))
+                    _h = max(0.16, min(1.0, _h))
+                    _x = max(0.0, min(1.0 - _w, _x))
+                    _y = max(0.0, min(1.0 - _h, _y))
+                    _out[_i] = (_x, _y, _w, _h)
+            for _i in range(1, _n + 1):
+                if _i not in _out:
+                    _out[_i] = self._view_norm_auto(_i, _n)
+            return _out
+        if _key == "auto":
+            return {_i: self._view_norm_auto(_i, _n) for _i in range(1, _n + 1)}
+        if _key == "row":
+            # 一条横排：4 人时窗口会被拉宽（sync_local_viewports 里已保证最小宽度）
+            _w = 1.0 / _n
+            return {_i: ((_i - 1) * _w, 0.0, _w, 1.0) for _i in range(1, _n + 1)}
+        if _key == "col":
+            _h = 1.0 / _n
+            return {_i: (0.0, (_i - 1) * _h, 1.0, _h) for _i in range(1, _n + 1)}
+        if _key == "top3":
+            if _n <= 3:
+                _w = 1.0 / _n
+                return {_i: ((_i - 1) * _w, 0.0, _w, 1.0) for _i in range(1, _n + 1)}
+            _w = 1.0 / 3.0
+            _out = {1: (0.0, 0.0, _w, 0.5),
+                    2: (_w, 0.0, _w, 0.5),
+                    3: (_w * 2, 0.0, _w, 0.5)}
+            # 第 4 个：下排居中
+            _out[4] = (_w, 0.5, _w, 0.5)
+            return _out
+        # grid（两排两列）
+        _w, _h = 0.5, 0.5
+        _out = {}
+        for _i in range(1, _n + 1):
+            if _n <= 2:
+                _out[_i] = ((_i - 1) * 1.0, 0.0, 1.0, 1.0)
+                continue
+            _c = (_i - 1) % 2
+            _r = (_i - 1) // 2
+            _out[_i] = (_c * _w, _r * _h, _w, _h)
+        return _out
+
+    @staticmethod
+    def _view_norm_auto(idx, n):
+        """旧版默认布局的归一化版：2 人左右，3/4 人 2×2"""
+        if n <= 1:
+            return (0.0, 0.0, 1.0, 1.0)
+        if n == 2:
+            return (0.0, 0.0, 0.5, 1.0) if idx == 1 else (0.5, 0.0, 0.5, 1.0)
+        _c = (int(idx) - 1) % 2
+        _r = (int(idx) - 1) // 2
+        return (_c * 0.5, _r * 0.5, 0.5, 0.5)
+
+    def view_rotation_of(self, idx):
+        """该槽位视口整体旋转角（0/90/180/270）：面对面摆机时让各自看到正立的画面"""
+        try:
+            _d = getattr(self.config, "view_rot", None) or {}
+            return int(_d.get(str(int(idx)), 0)) % 360
+        except Exception:
+            return 0
+
     def player_view_rect(self, idx):
         """该槽位视口矩形（未缩放逻辑坐标；基于 scaled_width/height）"""
         sw = int(getattr(self, "scaled_width", 1280) or 1280)
@@ -175,15 +278,19 @@ class LocalFourMixin:
         n = self.local_human_count()
         if n <= 1:
             return (0, 0, sw, sh)
-        if n == 2:
-            half = sw // 2
-            return (0, 0, half, sh) if idx == 1 else (half, 0, sw - half, sh)
-        # 3/4 人：2×2 网格（缺人的那格留黑）
-        w = sw // 2
-        h = sh // 2
-        _c = (int(idx) - 1) % 2
-        _r = (int(idx) - 1) // 2
-        return (_c * w, _r * h, w, h)
+        try:
+            _r = self.view_slot_norm_rects(n).get(int(idx))
+        except Exception:
+            _r = None
+        if not _r:
+            _r = self._view_norm_auto(int(idx), n)
+        x = int(round(_r[0] * sw))
+        y = int(round(_r[1] * sh))
+        w = max(1, int(round(_r[2] * sw)))
+        h = max(1, int(round(_r[3] * sh)))
+        w = min(w, sw - x)
+        h = min(h, sh - y)
+        return (max(0, x), max(0, y), max(1, w), max(1, h))
 
     def slot_view_rect_logical(self, idx):
         """槽位视口，**逻辑坐标**（BASE_WIDTH x BASE_HEIGHT 体系）。
@@ -201,6 +308,65 @@ class LocalFourMixin:
             return (r[0] * kx, r[1] * ky, r[2] * kx, r[3] * ky)
         except Exception:
             return (0, 0, BASE_WIDTH, BASE_HEIGHT)
+
+    # ------------------------------------------------------------------
+    # v2.22.5：视口旋转后的触控逆变换
+    # 画面被整体转了 90/270/180，但触摸事件仍是"屏幕原始坐标"。
+    # 这两步把屏幕点反算回该槽位未旋转的画面坐标，按钮侦测才会跟着转。
+    # ------------------------------------------------------------------
+    def view_point_unrotate(self, idx, pos):
+        """屏幕点（缩放像素）→ 该槽位未旋转画面坐标；无旋转时原样返回"""
+        try:
+            _ang = int(self.view_rotation_of(idx)) % 360
+            if _ang == 0:
+                return pos
+            _s = max(0.01, float(self.scale or 1.0))
+            x0, y0, w, h = self.player_view_rect(idx)
+            rw = max(1.0, w * _s)
+            rh = max(1.0, h * _s)
+            cx, cy = x0 * _s + rw * 0.5, y0 * _s + rh * 0.5
+            _k = 1.0
+            if _ang in (90, 270):
+                # 渲染时是 fit 等比缩放 + 居中黑边，这里要除回去
+                _k = min(rw / rh, rh / rw) or 1.0
+            dx = (float(pos[0]) - cx) / _k
+            dy = (float(pos[1]) - cy) / _k
+            if _ang == 90:
+                nx, ny = cx - dy, cy + dx
+            elif _ang == 270:
+                nx, ny = cx + dy, cy - dx
+            else:  # 180
+                nx, ny = cx - dx, cy - dy
+            # 落在黑边/边界外的点夹回本格，避免"点了没反应"
+            nx = min(max(nx, x0 * _s + 1.0), (x0 + w) * _s - 1.0)
+            ny = min(max(ny, y0 * _s + 1.0), (y0 + h) * _s - 1.0)
+            return (nx, ny)
+        except Exception:
+            return pos
+
+    def view_events_for(self, idx):
+        """把本帧触摸事件表换成该槽位视角的副本（一帧内缓存，不做重复运算）"""
+        _raw = getattr(self, "_touch_raw_events", None)
+        if _raw is None:
+            return self.touch_events
+        if int(self.view_rotation_of(idx)) % 360 == 0:
+            return _raw
+        _cache = getattr(self, "_touch_view_cache", None)
+        if not isinstance(_cache, dict):
+            _cache = {}
+            self._touch_view_cache = _cache
+        _hit = _cache.get(int(idx))
+        if _hit is not None:
+            return _hit
+        _out = []
+        for _e in _raw:
+            _c = dict(_e)
+            _p = _c.get("pos", None)
+            if _p is not None:
+                _c["pos"] = self.view_point_unrotate(idx, _p)
+            _out.append(_c)
+        _cache[int(idx)] = _out
+        return _out
 
     def touch_in_slot(self, idx, pos):
         """屏幕点（已缩放像素）是否属于该槽位的操作区"""
@@ -606,13 +772,19 @@ class LocalFourMixin:
             return
         if not getattr(_pl, "alive", True):
             return
-        if idx == 2:
-            self._update_player2(dt)
-        else:
-            _prev_kb = getattr(self, "_no_slot_keyboard", False)
-            self._no_slot_keyboard = True   # P3/P4 不做键控（4 人共用一个键盘没法玩）
-            try:
-                with self._slot_alias(idx):
-                    self._update_player2(dt)
-            finally:
-                self._no_slot_keyboard = _prev_kb
+        # v2.22.5：本槽位画面若被旋转，先用逆变换后的触摸事件再分发给控件
+        _prev_tev = self.touch_events
+        self.touch_events = self.view_events_for(idx)
+        try:
+            if idx == 2:
+                self._update_player2(dt)
+            else:
+                _prev_kb = getattr(self, "_no_slot_keyboard", False)
+                self._no_slot_keyboard = True   # P3/P4 不做键控（4 人共用一个键盘没法玩）
+                try:
+                    with self._slot_alias(idx):
+                        self._update_player2(dt)
+                finally:
+                    self._no_slot_keyboard = _prev_kb
+        finally:
+            self.touch_events = _prev_tev

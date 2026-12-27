@@ -173,6 +173,36 @@ def draw_enemy_player_indicators(renderer, game, viewports, vp):
         pass
 
 
+def _rotate_screen_region(screen, rect, angle):
+    """把屏幕上某块区域就地旋转。
+
+    v2.22.5：90/270 不再拉伸回原矩形（那样字和 UI 全被拉扁，正是"旋转后字符
+    渲染有问题"的来源），改成**等比缩放 + 上下/左右补黑边**；180 是纯旋转，零损耗。
+    """
+    try:
+        angle = int(angle) % 360
+        if angle == 0:
+            return
+        rect = pygame.Rect(rect)
+        if rect.w < 2 or rect.h < 2:
+            return
+        shot = screen.subsurface(rect).copy()
+        rot = pygame.transform.rotate(shot, angle)
+        rw, rh = rot.get_size()
+        if (rw, rh) != (rect.w, rect.h):
+            k = min(rect.w / float(rw), rect.h / float(rh))
+            tw = max(1, int(round(rw * k)))
+            th = max(1, int(round(rh * k)))
+            rot = pygame.transform.smoothscale(rot, (tw, th))
+            screen.fill((0, 0, 0), rect)   # 黑边（否则露出上一帧残留）
+            screen.blit(rot, (rect.x + (rect.w - tw) // 2,
+                              rect.y + (rect.h - th) // 2))
+        else:
+            screen.blit(rot, rect.topleft)
+    except Exception:
+        pass
+
+
 def build_split_viewports(game):
     """按「本机人类玩家数」构建视口（v2.22.0：支持 1-4 人）
 
@@ -218,6 +248,19 @@ def draw_separators(renderer, game, viewports):
     sh = game.scaled_height
     n = len(viewports)
     if n <= 1:
+        return
+    _layout = "auto"
+    try:
+        _layout = game.view_layout_key()
+    except Exception:
+        _layout = "auto"
+    if _layout != "auto":
+        # v2.22.4：自由布局时画每块视口自己的边框（十字线在新布局下毫无意义）
+        for vp in viewports:
+            pygame.draw.rect(screen, (120, 90, 140), vp.rect, max(2, int(2 * scale)))
+        for vp in viewports:
+            tag = game.font_small.render(vp.label, True, (255, 215, 0))
+            screen.blit(tag, (vp.rect.x + 8, vp.rect.y + 6))
         return
     _grid = (n >= 3)
     if _grid:
@@ -270,6 +313,15 @@ def render_split_viewports(renderer, game, viewports):
         # 且双人触控控件 base_x 本身含半屏偏移）
         renderer.screen = orig_screen
         renderer._draw_hud_split(vp.player, vp.label, vp.rect)
+        # v2.22.4：视口整体旋转（面对面同机）。世界层与 HUD 一起转，
+        # 这样对面那位玩家看到的一切都是正立的。
+        _rot = 0
+        try:
+            _rot = int(game.view_rotation_of(vp.label[1:]) or 0) % 360
+        except Exception:
+            _rot = 0
+        if _rot:
+            _rotate_screen_region(orig_screen, vp.rect, _rot)
         # v2.22.0：格挡系统已删除，这里不再补画 P1/P2 的格挡摇杆与 CD 环
     renderer.screen = orig_screen
     draw_separators(renderer, game, viewports)

@@ -304,8 +304,29 @@ class ShopMixin:
             _duo = (getattr(self, "multiplayer_mode", None) == "same_screen")
         except Exception:
             _duo = False
-        self.setup_steps = list(self.SETUP_STEPS_DUO if _duo
-                                else self.SETUP_STEPS_SINGLE)
+        if _duo:
+            # v2.22.5：同屏 2-4 人，按**实际启用槽位**逐个选武器/角色
+            # （旧版写死 SETUP_STEPS_DUO，P3/P4 永远没有选配页面）
+            _n = 2
+            try:
+                _n = max(2, min(4, int(getattr(self, "coop_player_count", 2) or 2)))
+                _en = list(self.enabled_slots())
+                if _en:
+                    _n = max(_en)
+            except Exception:
+                _n = 2
+            _steps = []
+            for _i in range(1, _n + 1):
+                try:
+                    if not self.slot_is_enabled(_i):
+                        continue
+                except Exception:
+                    pass
+                _steps.append("weapon_p%d" % _i)
+                _steps.append("char_p%d" % _i)
+            self.setup_steps = _steps or list(self.SETUP_STEPS_DUO)
+        else:
+            self.setup_steps = list(self.SETUP_STEPS_SINGLE)
         self.setup_index = 0
         self.setup_done = False
 
@@ -339,6 +360,11 @@ class ShopMixin:
             "char_p1": _GS.CHARACTER_SELECT_P1,
             "weapon_p2": _GS.WEAPON_SELECT_P2,
             "char_p2": _GS.CHARACTER_SELECT_P2,
+            # v2.22.5：P3/P4
+            "weapon_p3": getattr(_GS, "WEAPON_SELECT_P3", None),
+            "char_p3": getattr(_GS, "CHARACTER_SELECT_P3", None),
+            "weapon_p4": getattr(_GS, "WEAPON_SELECT_P4", None),
+            "char_p4": getattr(_GS, "CHARACTER_SELECT_P4", None),
         }.get(step)
 
     def update_gacha_fx(self, dt):

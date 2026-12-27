@@ -286,6 +286,23 @@ class HudMixin:
         # v2.12.1：不再强制拆分布局。玩家可以在 HUD 编辑器里把瞄准摇杆
         # 和射击按钮放到任意位置（包括重新叠在一起），这里不做任何迁移。
 
+    def _hud_edit_exit_restore(self):
+        """v2.22.5：退出 HUD 编辑器后把控件恢复成"本局真实人数"的形态
+
+        编辑器里为了改 P3/P4 会临时按 3/4 人档位重建整套控件，
+        不还原的话回到游戏会出现"一人局却是四宫格按钮"的错位。
+        """
+        try:
+            if self.is_multiplayer_active():
+                self._setup_multiplayer_controls()
+            else:
+                self._setup_touch_controls()
+                self._apply_hud_layout()
+            self.hud_edit_dirty = False
+            self.hud_edit_drag = None
+        except Exception:
+            pass
+
     def _save_hud_layout(self, target="单机"):
         """保存触控布局（单机→hud_layout / P1→mp_p1_layout / P2→p2_hud_layout）"""
         layout = {}
