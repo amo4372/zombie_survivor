@@ -82,6 +82,16 @@ class RenderCore:
         # overlay 去排除本页按钮点击，切页后会误伤新页面（表现为「点不动」）。
         if getattr(self, '_zs_prev_state', None) != state:
             self.game._dd_overlay_rects = []
+            # v2.22.5：离开 HUD 编辑页 → 清掉档位覆盖 + 把控件恢复成本局真实形态
+            if getattr(self, '_zs_prev_state', None) == GameState.HUD_EDIT:
+                self.game.hud_edit_active = False
+                self.game.hud_edit_topology = 0
+                self.game._hud_edit_min_slots = 0
+                self.game._hud_edit_session = False
+                try:
+                    self.game._hud_edit_exit_restore()
+                except Exception:
+                    pass
             self._zs_prev_state = state
 
         if state == GameState.MENU:
@@ -126,7 +136,11 @@ class RenderCore:
         elif state in (GameState.MAP_SELECT, GameState.WEAPON_SELECT_P1,
                        GameState.CHARACTER_SELECT_P1,
                        GameState.WEAPON_SELECT_P2,
-                       GameState.CHARACTER_SELECT_P2):
+                       GameState.CHARACTER_SELECT_P2,
+                       GameState.WEAPON_SELECT_P3,
+                       GameState.CHARACTER_SELECT_P3,
+                       GameState.WEAPON_SELECT_P4,
+                       GameState.CHARACTER_SELECT_P4):
             if not self._draw_setup_pages():
                 self._draw_equip_select()
         elif state == GameState.TUTORIAL:

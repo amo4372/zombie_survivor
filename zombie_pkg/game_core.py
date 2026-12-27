@@ -141,6 +141,17 @@ class Config:
         # v2.22.3：同屏人数落盘。旧版房间配置/选人页把 coop_player_count 硬写死 2，
         # 于是"设了 4 人一进房间就变回 2 人"（P3/P4 永远启用不了）
         self.same_screen_players = 2
+
+        # v2.22.4：同屏分屏「窗口布局」——玩家自己摆积木。
+        #   view_layout：预设键 "auto"(2人左右/3-4人2×2) / "row"(并排)
+        #                "grid"(两排两列) / "top3"(上三下一居中) / "col"(竖排)
+        #                "custom"(用 view_slots 里的自由坐标)
+        #   view_slots ：{"1": [x, y, w, h], ...}，按 0..1 归一化（左上角原点）
+        #   view_rot   ：{"2": 180} 该玩家视口整体旋转角度（0/90/180/270），
+        #                用来实现"两个人面对面各看一头"的现实摆法
+        self.view_layout = "auto"
+        self.view_slots = {}
+        self.view_rot = {}
         self.hud_layout_version = 0  # v2.0.6 起=2；v2.22.3 起=3（P2 布局被四宫格坐标污染过，必须重置）
         # v2.5.7 同屏多人房间配置持久化（名字/武器/角色/阵营）：
         #   此前每次进房间配置页都要重选一遍，这里保存到 config.json
@@ -230,6 +241,28 @@ class Config:
                             if _k in _se:
                                 self.slot_enabled[_k] = bool(_se[_k])
                     self.hud_layout_version = data.get("hud_layout_version", 0)
+                    _vl = data.get("view_layout", "auto")
+                    self.view_layout = _vl if _vl in ("auto", "row", "grid", "top3",
+                                                    "col", "custom") else "auto"
+                    _vs = data.get("view_slots", {})
+                    self.view_slots = {}
+                    if isinstance(_vs, dict):
+                        for _k, _v in _vs.items():
+                            try:
+                                if isinstance(_v, (list, tuple)) and len(_v) == 4:
+                                    self.view_slots[str(_k)] = [float(_x) for _x in _v]
+                            except Exception:
+                                continue
+                    _vr = data.get("view_rot", {})
+                    self.view_rot = {}
+                    if isinstance(_vr, dict):
+                        for _k, _v in _vr.items():
+                            try:
+                                _a = int(float(_v)) % 360
+                                if _a in (0, 90, 180, 270):
+                                    self.view_rot[str(_k)] = _a
+                            except Exception:
+                                continue
                     # v2.9.39：getattr 兜底 + 结构校验，损坏的 hud_bars 不再拖垮整份配置
                     _hb = data.get("hud_bars")
                     if isinstance(_hb, dict):
@@ -284,6 +317,9 @@ class Config:
             "slot_hud_layouts": getattr(self, 'slot_hud_layouts', {}) or {},
             "slot_enabled": getattr(self, 'slot_enabled', {}) or {},
             "same_screen_players": int(getattr(self, 'same_screen_players', 2) or 2),
+            "view_layout": getattr(self, 'view_layout', "auto") or "auto",
+            "view_slots": getattr(self, 'view_slots', {}) or {},
+            "view_rot": getattr(self, 'view_rot', {}) or {},
             "hud_layout_version": getattr(self, 'hud_layout_version', 2),
             "mp_room_cfgs": getattr(self, 'mp_room_cfgs', {}) or {},
         }
@@ -1616,8 +1652,29 @@ class GameCore:
                     if _ccnt >= 3 and not getattr(self, "is_android", False):
                         try:
                             _cw, _ch = self.screen.get_size()
-                            _tw = max(BASE_WIDTH, int(_cw))
-                            _th = max(BASE_HEIGHT, int(_ch))
+                            # v2.22.4：按玩家自定义的窗口布局算最小可用窗口 ——
+                            # 4 人一条横排时 1280 宽会让每人只有 320px，窗口要更宽。
+                            _want_w = BASE_WIDTH
+                            _want_h = BASE_HEIGHT
+                            try:
+                                _lk = self.view_layout_key()
+                            except Exception:
+                                _lk = "auto"
+                            if _lk == "row":
+                                _want_w = max(int(BASE_WIDTH), int(360 * _ccnt))
+                            elif _lk == "col":
+                                _want_h = max(int(BASE_HEIGHT), int(260 * _ccnt))
+                            elif _lk == "custom":
+                                try:
+                                    _nr = self.view_slot_norm_rects(_ccnt)
+                                    _mw = max(1e-3, max(v[2] for v in _nr.values()))
+                                    _mh = max(1e-3, max(v[3] for v in _nr.values()))
+                                    _want_w = max(int(BASE_WIDTH), int(560.0 / _mw))
+                                    _want_h = max(int(BASE_HEIGHT), int(400.0 / _mh))
+                                except Exception:
+                                    pass
+                            _tw = max(int(_want_w), int(_cw))
+                            _th = max(int(_want_h), int(_ch))
                             _nw = min(int(getattr(self, "native_width", _tw) or _tw), _tw)
                             _nh = min(int(getattr(self, "native_height", _th) or _th), _th)
                             if (_nw, _nh) != (_cw, _ch) and _nw > 0 and _nh > 0:
@@ -1644,6 +1701,15 @@ class GameCore:
                             _cam = Camera(BASE_WIDTH // 2, BASE_HEIGHT)
                             _cam.shake_enabled = self.config.screen_shake
                             setattr(self, f"camera{_i}", _cam)
+                            # v2.22.5：开局流程里 P3/P4 选的角色也要真正生效
+                            _ch3 = getattr(self, f'selected_char_p{_i}', None)
+                            if _ch3:
+                                try:
+                                    with self._slot_alias(_i):
+                                        self.selected_character2 = _ch3
+                                        self._apply_character_bonuses2()
+                                except Exception:
+                                    pass
                         except Exception as _e:
                             logger.warning(f"创建同屏第 {_i} 位玩家失败: {_e}")
                 # v2.2.7/8 PvPvE 阵营分配：

@@ -244,7 +244,20 @@ class MultiplayerMixin:
             # v2.22.1：HUD 编辑器要能进 P3/P4 的布局页 —— 该槽位暂时没人时
             # 用 P1 当占位，只为把「属于那一格」的控件摆出来供拖动
             if _pl is None and _min_edit >= _i:
-                _pl = self.player
+                # v2.22.5：从主菜单进 HUD 编辑器时连 self.player 都还没有 ——
+                # 用一个空壳占位，只为把「属于那一格」的控件建出来供拖动
+                _pl = self.player or getattr(self, "_hud_edit_placeholder", None)
+                if _pl is None:
+                    class _HudPh(object):
+                        x = 0.0
+                        y = 0.0
+                        alive = True
+                        weapons = []
+                        hp = 100
+                        max_hp = 100
+                        team_id = 0
+                    _pl = _HudPh()
+                    self._hud_edit_placeholder = _pl
             if _pl is None or (_i > _n and _min_edit < _i):
                 if _i == 2:
                     # P2 槽位总是保留（旧代码到处直接读 p2_controls）

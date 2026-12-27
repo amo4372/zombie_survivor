@@ -504,7 +504,22 @@ class PlayingMixin:
             if _pvp and p.hp <= 0 and not getattr(p, 'downed', False):
                 # v2.19.1：PvP 也不许"一碰就结算" —— 生前召唤的机动支援兵还在，
                 # 就先倒地给士兵一个拖人的机会（合作模式已验证这套流程没问题）。
-                if self._friendly_support_of(p):
+                # v2.22.4：PvP 2v2 里同阵营队友还活着 → 也要进"倒地可救"流程。
+                # 旧版只看援军，于是 P1 一死就 permanently_dead，P3/P4 扶着人
+                # 也救不起来（表现为"队友救不了我"）。
+                _ally_can_help = False
+                try:
+                    for _m in self._alive_players():
+                        if _m is p:
+                            continue
+                        if int(getattr(_m, 'team_id', 0) or 0) != int(getattr(p, 'team_id', 0) or 0):
+                            continue
+                        if not getattr(_m, 'is_bot', False):
+                            _ally_can_help = True
+                            break
+                except Exception:
+                    _ally_can_help = False
+                if self._friendly_support_of(p) or _ally_can_help:
                     p.downed = True
                     p.alive = False
                     p.downed_timer = 0.0
@@ -902,6 +917,31 @@ class PlayingMixin:
         except Exception:
             pass
 
+    def _enemy_hit_all_players(self, enemy):
+        """v2.22.4：把怪物-玩家碰撞判定铺到**所有**玩家槽位。
+
+        旧版这里硬编码 `self.player` / `self.player2`：于是近战僵尸能锁定
+        P3/P4、也能贴到脸上起手，但 impact 结算永远轮不到它们（打空气）。
+        """
+        try:
+            _slots = int(self.local_human_count()) if hasattr(self, "local_human_count") else 4
+        except Exception:
+            _slots = 4
+        for _pi in range(1, max(2, min(4, _slots)) + 1):
+            try:
+                _pp = self.player_of_slot(_pi) if hasattr(self, "player_of_slot") \
+                    else getattr(self, "player" if _pi == 1 else "player%d" % _pi, None)
+            except Exception:
+                _pp = None
+            if _pp is None:
+                continue
+            try:
+                _cam = self.camera_of_slot(_pi) if hasattr(self, "camera_of_slot") \
+                    else getattr(self, "camera%d" % _pi, None)
+            except Exception:
+                _cam = None
+            self._enemy_collide_damage(enemy, _pp, _cam)
+
     def _enemy_collide_damage(self, enemy, player, camera):
         """近战伤害（P1/P2… 共用）
 
@@ -1174,6 +1214,17 @@ class PlayingMixin:
         self.play_time = float(getattr(self, "play_time", 0.0)) + float(dt)
         # v2.16.2：帧号（玩家列表等「一帧内恒定」的缓存以它为键）
         self._frame_id = int(getattr(self, "_frame_id", 0)) + 1
+        # v2.22.5：视口被旋转时，各槽位要把屏幕点逆变换回自己未旋转的画面坐标
+        try:
+            if getattr(self, "multiplayer_mode", None) == "same_screen":
+                self._touch_raw_events = list(getattr(self, "touch_events", []) or [])
+                self._touch_view_cache = {}
+                self.touch_events = self.view_events_for(1)
+            else:
+                self._touch_raw_events = None
+                self._touch_view_cache = None
+        except Exception:
+            pass
         # v2.15.1：剧情字幕非阻塞推进，世界照常运行
         try:
             if self.dialogue is not None and getattr(self.dialogue, "active", False):
@@ -3250,10 +3301,8 @@ class PlayingMixin:
             # 限制怪物在地图内
             enemy.x, enemy.y = self.world.clamp_position(enemy.x, enemy.y, enemy.size)
 
-            # 怪物与玩家碰撞（被钩爪拉回中的敌人无法造成任何伤害）——P1/P2 双判定
-            self._enemy_collide_damage(enemy, self.player, self.camera)
-            if self.player2:
-                self._enemy_collide_damage(enemy, self.player2, self.camera2)
+            # 怪物与玩家碰撞（被钩爪拉回中的敌人无法造成任何伤害）
+            self._enemy_hit_all_players(enemy)
 
             # 确保玩家被推动后不在障碍物内
             self.player.ensure_safe_position(self.world)
@@ -4503,12 +4552,19 @@ class PlayingMixin:
                 "x": self.player.x, "y": self.player.y,
                 "obj": self.player, "is_local": True
             })
-        if self.player2 and self.player2.alive:
-            targets.append({
-                "id": "player2",
-                "x": self.player2.x, "y": self.player2.y,
-                "obj": self.player2, "is_local": False
-            })
+        # v2.22.4：P3/P4 也要进目标池（旧版只到 P2）
+        for _pi in range(2, 5):
+            _pp = None
+            try:
+                _pp = self.player_of_slot(_pi)
+            except Exception:
+                _pp = getattr(self, "player%d" % _pi, None)
+            if _pp is not None and getattr(_pp, "alive", True) and not getattr(_pp, "downed", False):
+                targets.append({
+                    "id": "player%d" % _pi,
+                    "x": _pp.x, "y": _pp.y,
+                    "obj": _pp, "is_local": False,
+                })
         return targets
 
     def _on_player_hit_by_projectile(self, p, proj):

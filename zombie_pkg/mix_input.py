@@ -601,7 +601,11 @@ class InputMixin:
                   getattr(GameState, 'WEAPON_SELECT_P1', None),
                   getattr(GameState, 'CHARACTER_SELECT_P1', None),
                   getattr(GameState, 'WEAPON_SELECT_P2', None),
-                  getattr(GameState, 'CHARACTER_SELECT_P2', None)):
+                  getattr(GameState, 'CHARACTER_SELECT_P2', None),
+                  getattr(GameState, 'WEAPON_SELECT_P3', None),
+                  getattr(GameState, 'CHARACTER_SELECT_P3', None),
+                  getattr(GameState, 'WEAPON_SELECT_P4', None),
+                  getattr(GameState, 'CHARACTER_SELECT_P4', None)):
             # v2.9.8：老虎机赌注**数字输入**（点赌注区进入编辑态后敲数字）
             if self.state == GameState.SLOT_MACHINE and getattr(
                     self, "slot_bet_editing", False):

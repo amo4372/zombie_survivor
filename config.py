@@ -219,6 +219,11 @@ class GameState(Enum):
     CHARACTER_SELECT_P1 = auto()
     WEAPON_SELECT_P2 = auto()
     CHARACTER_SELECT_P2 = auto()
+    # v2.22.5：同屏 3/4 人开局也要各自选武器/角色
+    WEAPON_SELECT_P3 = auto()
+    CHARACTER_SELECT_P3 = auto()
+    WEAPON_SELECT_P4 = auto()
+    CHARACTER_SELECT_P4 = auto()
     HUD_EDIT = auto()  # 新增：HUD触控按钮自定义布局编辑
     PLAY_SELECT = auto()  # 新增：开始游戏 → 单人/多人选择
     MULTIPLAYER_SELECT = auto()  # 多人 → 同屏双人选择

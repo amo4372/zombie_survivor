@@ -1121,11 +1121,12 @@ class UiMixin:
 
     # ---------------- v2.9.9 分阶段选择列表 ----------------
     def _setup_sel_field(self, who, kind):
-        """当前步骤对应的选中字段名"""
-        _p2 = str(who).upper() == "P2"
+        """当前步骤对应的选中字段名（v2.22.5：支持 P1-P4）"""
+        _w = str(who).upper()
+        _idx = _w[1:] if _w.startswith("P") and _w[1:].isdigit() else "1"
         if kind == "weapon":
-            return "selected_weapon_p2" if _p2 else "selected_weapon_p1"
-        return "selected_char_p2" if _p2 else "selected_char_p1"
+            return "selected_weapon_p%s" % _idx
+        return "selected_char_p%s" % _idx
 
     def _setup_scroll_field(self, who, kind):
         return f"setup_scroll_{kind}_{str(who).lower()}"
@@ -1144,7 +1145,12 @@ class UiMixin:
                 _GS.WEAPON_SELECT_P1: ("weapon", "P1"),
                 _GS.CHARACTER_SELECT_P1: ("char", "P1"),
                 _GS.WEAPON_SELECT_P2: ("weapon", "P2"),
-                _GS.CHARACTER_SELECT_P2: ("char", "P2")}
+                _GS.CHARACTER_SELECT_P2: ("char", "P2"),
+                # v2.22.5：同屏 3/4 人
+                getattr(_GS, "WEAPON_SELECT_P3", None): ("weapon", "P3"),
+                getattr(_GS, "CHARACTER_SELECT_P3", None): ("char", "P3"),
+                getattr(_GS, "WEAPON_SELECT_P4", None): ("weapon", "P4"),
+                getattr(_GS, "CHARACTER_SELECT_P4", None): ("char", "P4")}
         # v2.10.2：网络联机选人页复用同一套列表 —— 只选自己的武器/角色
         _net_mode = (_st == _GS.NET_LOADOUT)
         if _net_mode:
@@ -1293,6 +1299,16 @@ class UiMixin:
         else:
             _sel_field = self._setup_sel_field(_who, _kind)
             _cur = getattr(g, _sel_field, None)
+            # v2.22.5：P2-P4 第一次进来默认沿用 P1 的选择（不空白，点一下就能改）
+            try:
+                if _cur is None and str(_who).upper() != "P1":
+                    _p1f = ("selected_weapon_p1" if _kind == "weapon"
+                            else "selected_char_p1")
+                    _cur = getattr(g, _p1f, None)
+                    if _cur is not None:
+                        setattr(g, _sel_field, _cur)
+            except Exception:
+                pass
         for _i, (_val, _name) in enumerate(rows[_scroll:_scroll + _visible]):
             _ry = _ly + _i * _row_h
             _rect = pygame.Rect(_lx + 6, _ry + 3, _lw - 12, _row_h - 8)
@@ -1433,10 +1449,11 @@ class UiMixin:
             g.info_page_kind = str(kind)
             g.info_page_who = str(who)
             g.info_page_back = g.state
-            g.state = (_GS.WEAPON_SELECT_P1 if str(who).upper() != "P2"
-                       else _GS.WEAPON_SELECT_P2) if kind == "weapon" else (
-                _GS.CHARACTER_SELECT_P1 if str(who).upper() != "P2"
-                else _GS.CHARACTER_SELECT_P2)
+            _wi = str(who).upper()
+            _i = _wi[1:] if _wi.startswith("P") and _wi[1:].isdigit() else "1"
+            _wst = getattr(_GS, "WEAPON_SELECT_P" + _i, None) or _GS.WEAPON_SELECT_P1
+            _cst = getattr(_GS, "CHARACTER_SELECT_P" + _i, None) or _GS.CHARACTER_SELECT_P1
+            g.state = _wst if kind == "weapon" else _cst
         except Exception:
             pass
 
@@ -2973,21 +2990,37 @@ class UiMixin:
         tip = self.game.font.render("拖动按钮调整位置（触控/鼠标），松手放下", True, (200, 200, 220))
         self.screen.blit(tip, tip.get_rect(center=(sw // 2, int(100 * scale))))
 
-        # 布局目标切换：单机 / P1 / P2（三套独立布局，互不覆盖）
+        # ==================================================================
+        # v2.22.5：布局档位（单机 / 仅P1P2 / P1P2P3 / P1P2P3P4）
+        # 之前页签完全跟着"当前对局模式"走 —— 单人局根本进不去 P2-P4 的布局页。
+        # 现在档位与当前模式彻底解耦：不管现在玩什么，四档都能改。
+        # ==================================================================
         mp_active = self.game.is_multiplayer_active()
-        target = getattr(self.game, "hud_edit_target", "单机")
-        if not mp_active:
-            target = "单机"
+        try:
+            _real_n = max(1, min(4, len(self.game.enabled_slots()))) if mp_active else 1
+        except Exception:
+            _real_n = 2 if mp_active else 1
+        _topo = int(getattr(self.game, "hud_edit_topology", 0) or 0)
+        if _topo not in (1, 2, 3, 4):
+            _topo = _real_n
+            self.game.hud_edit_topology = _topo
+        self.game.hud_edit_active = True   # 让 local_human_count() 走档位覆盖
+        target = getattr(self.game, "hud_edit_target", "单机") or "单机"
         tabs = [("单机", "单机布局")]
-        if mp_active:
-            _nh = int(getattr(self.game, "local_human_count", lambda: 2)() or 2)
-            tabs = [("单机", "单机布局"), ("P1", "P1")]
-            for _i in (2, 3, 4):
-                # v2.22.1：只要本局有这名玩家（或人数开到了 3/4 人）就给编辑入口，
-                # 旧版要求 player_of_slot 立刻存在 → P3/P4 的页签常常根本不出现
-                _has_p = getattr(self.game, "player_of_slot", lambda n: None)(_i) is not None
-                if _has_p or (int(getattr(self.game, "coop_player_count", 2) or 2) >= _i):
-                    tabs.append(("P%d" % _i, "P%d" % _i))
+        for _i in range(1, _topo + 1):
+            tabs.append(("P%d" % _i, "P%d" % _i))
+        _tab_ids = [t[0] for t in tabs]
+        if target not in _tab_ids:
+            target = "单机"
+            self.game.hud_edit_target = target
+        # 首次进入本页：把当前页签的布局真正载入控件（否则看到的是上一局的旧控件）
+        if not getattr(self.game, "_hud_edit_session", False):
+            self.game._hud_edit_session = True
+            self.game.hud_edit_dirty = False
+            try:
+                self._hud_edit_load_target(target)
+            except Exception:
+                pass
         tab_rects = []
         tab_w = int(100 * scale)
         tab_h = int(34 * scale)
@@ -3012,6 +3045,39 @@ class UiMixin:
             pygame.draw.rect(self.screen, (255, 255, 255), tr, 2, border_radius=8)
             lbl = self.game.font_small.render(tlabel, True, WHITE)
             self.screen.blit(lbl, lbl.get_rect(center=tr.center))
+
+        # ---- 档位行：单机 / 2人 / 3人 / 4人 ----
+        _topo_opts = [(1, "单机"), (2, "仅P1P2"), (3, "P1P2P3"), (4, "P1P2P3P4")]
+        _tw = int(120 * scale)
+        _th2 = int(32 * scale)
+        _tot2 = len(_topo_opts) * _tw + (len(_topo_opts) - 1) * int(8 * scale)
+        _tx0 = sw // 2 - _tot2 // 2
+        _ty2 = int(46 * scale)
+        for _i2, (_nv, _lab2) in enumerate(_topo_opts):
+            _tr2 = pygame.Rect(_tx0 + _i2 * (_tw + int(8 * scale)), _ty2, _tw, _th2)
+            _on2 = (_nv == _topo)
+            pygame.draw.rect(self.screen, (80, 170, 130) if _on2 else (40, 44, 58),
+                             _tr2, border_radius=8)
+            pygame.draw.rect(self.screen, (210, 255, 230) if _on2 else (90, 98, 120),
+                             _tr2, 2, border_radius=8)
+            _l2 = self.game.font_small.render(_lab2, True, WHITE)
+            self.screen.blit(_l2, _l2.get_rect(center=_tr2.center))
+            if self._clicked(_tr2, pygame.mouse.get_pos(), pygame.mouse.get_pressed(),
+                             self.game.touch_events or [], "hud_topo_%d" % _nv):
+                self.game.hud_edit_topology = _nv
+                self.game._hud_edit_min_slots = _nv
+                _tg = target
+                if _nv == 1:
+                    _tg = "单机"
+                elif _tg.startswith("P") and _tg[1:].isdigit() and int(_tg[1:]) > _nv:
+                    _tg = "P%d" % _nv
+                self.game.hud_edit_target = _tg
+                self.game.hud_edit_drag = None
+                try:
+                    self._hud_edit_load_target(_tg)
+                except Exception:
+                    pass
+                return
 
         # 可编辑控件元数据：(键名, 中文名, 控件, 半径, 标签方位) —— shoot 排在 aim 前，重叠时优先选中可操作按钮
         _slot_i = 0
@@ -3136,7 +3202,7 @@ class UiMixin:
                         _nx = int(e["pos"][0] / scale)
                         _ny = int(e["pos"][1] / scale)
                         # v2.22.1：多人分屏时控件不许拖出自己那一格（否则会压到别人屏幕上）
-                        if _slot_i >= 2 or (target in ("P1",) and mp_active):
+                        if _slot_i >= 2 or (str(target).startswith("P") and _topo >= 2):
                             try:
                                 _vr = self.game.slot_view_rect_logical(_slot_i if _slot_i else 1)
                                 _pad = 26
@@ -3394,6 +3460,12 @@ class UiMixin:
         _dn = [te for te in getattr(g, 'touch_events', [])
                if te.get("type") == "down" and te.get("pos") is not None]
         _dd_pending = []  # v2.2.13 展开的下拉收集，末尾统一绘制（图层最上层+滚动）
+        # v2.22.4：窗口布局编辑器是独立子页（不进 GameState，返回即回房间配置页）
+        if getattr(g, "layout_editor_open", False):
+            g.coop_player_count = max(2, min(4, int(getattr(g.config,
+                                                            'same_screen_players', 2) or 2)))
+            g.human_player_count = g.coop_player_count
+            return self._draw_view_layout_editor(g)
         title = self.game.font_title.render("同屏多人 · 房间配置", True, WHITE)
         self.screen.blit(title, title.get_rect(center=(sw // 2, int(46 * scale))))
         # v2.22.3：人数取玩家上次的设定（2-4），不再硬写 2
@@ -3502,27 +3574,69 @@ class UiMixin:
         lt = self.game.font.render("全局设置", True, (150, 200, 255))
         self.screen.blit(lt, lt.get_rect(midleft=(int(60 * scale), int(95 * scale))))
         y = int(130 * scale)
-        # 人数（v2.2.12 同屏固定 2 人，仅显示不可改）
-        _dd_box(pygame.Rect(lx, y, lw, rh), "人数：2 人（同屏）")
+        # v2.22.5：人数 / 玩法 / 阵营数 改为**点击循环**按钮。
+        # 原来这三项走下拉，展开后的选项列表会盖住下方各行，误点就把"玩法"
+        # 切掉 → pvp_enabled 变 False → 右边"阵营"整行消失（用户报的怪象）。
+        # 循环按钮一步一个状态，点错也好回退，触控更稳。
+        # ---- 人数：2 / 3 / 4 ----
+        _n_now = max(2, min(4, int(getattr(g, 'coop_player_count', 2) or 2)))
+        _nb = pygame.Rect(lx, y, lw, rh)
+        _dd_box(_nb, f"人数：{_n_now} 人（同屏）· 点击切换", (32, 40, 56))
+        if any(_nb.collidepoint(te["pos"]) for te in _ups):
+            _n_new = 2 if _n_now >= 4 else _n_now + 1
+            _se0 = dict(getattr(g.config, "slot_enabled", None)
+                        or {"1": True, "2": True, "3": True, "4": True})
+            # 只把新人数范围内的槽位"补启用"，不强行关掉玩家手动开着的 P3/P4 ——
+            # 否则一次切人数会把配置永久写死成"P4 禁用"，下次开局少一个人
+            for _kk in ("3", "4"):
+                if int(_kk) <= _n_new:
+                    _se0[_kk] = True
+            g.config.slot_enabled = _se0
+            g.config.same_screen_players = _n_new
+            g.coop_player_count = _n_new
+            g.human_player_count = _n_new
+            g.room_sel_player = max(1, min(_n_new, int(getattr(g, 'room_sel_player', 1) or 1)))
+            g.room_dropdown = None
+            try:
+                g.config.save()
+            except Exception:
+                pass
+            g.sync_local_viewports()
+            _n_now = _n_new
         y += rh + gap
-        # 玩法
+        # ---- 玩法：合作 ⇄ 对战（点击切换）----
         _pv = "对战 PvPvE（阵营对抗）" if _pvpm else "合作 nPvE（共同抗僵尸）"
-        _dd_box(pygame.Rect(lx, y, lw, rh), f"玩法：{_pv}")
-        if not _handle_dd("pvp", pygame.Rect(lx, y, lw, rh),
-                          [("合作 nPvE", False), ("对战 PvPvE", True)],
-                          lambda v: setattr(g.config, 'pvp_enabled', v), 1 if _pvpm else 0):
-            y += rh + gap
-        else:
-            y += rh + gap
-        # 阵营数（v2.2.12 同屏 PvPvE 固定 2 阵营 1v1）
-        _tv = "2 阵营（1v1）" if _pvpm else "—（合作模式）"
-        _dd_box(pygame.Rect(lx, y, lw, rh), f"阵营数：{_tv}",
-                (38, 44, 58) if not _pvpm else (28, 32, 44))
+        _pb = pygame.Rect(lx, y, lw, rh)
+        _dd_box(_pb, f"玩法：{_pv}", (46, 36, 36) if _pvpm else (28, 32, 44))
+        if any(_pb.collidepoint(te["pos"]) for te in _ups):
+            g.config.pvp_enabled = (not _pvpm)
+            g.room_dropdown = None
+            try:
+                g.config.save()
+            except Exception:
+                pass
+            _pvpm = bool(g.config.pvp_enabled)
+        y += rh + gap
+        # ---- 阵营数：2 → 3 → 4 → 2（合作模式下灰显但可点，点了会先自动开 PvP）----
         if _pvpm:
-            g.config.pvp_teams = 2
-            if True:
-                y += rh + gap
+            _tb = pygame.Rect(lx, y, lw, rh)
+            _dd_box(_tb, f"阵营数：{_nteams} 阵营（{'ABCD'[:_nteams]}）· 点击切换", (50, 42, 34))
+            if any(_tb.collidepoint(te["pos"]) for te in _ups):
+                self._set_pvp_teams(g, 2 if _nteams >= 4 else _nteams + 1)
+                g.room_dropdown = None
+                _nteams = max(2, min(4, int(getattr(g.config, 'pvp_teams', 2) or 2)))
+            y += rh + gap
         else:
+            _tb = pygame.Rect(lx, y, lw, rh)
+            _dd_box(_tb, "阵营数：—（合作模式，点击改 PvP）", (38, 44, 58))
+            if any(_tb.collidepoint(te["pos"]) for te in _ups):
+                g.config.pvp_enabled = True
+                g.room_dropdown = None
+                try:
+                    g.config.save()
+                except Exception:
+                    pass
+                _pvpm = True
             y += rh + gap
         # 难度
         _dd_box(pygame.Rect(lx, y, lw, rh), f"难度：{_diff_names[_diff_idx]}")
@@ -3559,6 +3673,8 @@ class UiMixin:
         _plabels = ["P1", "P2", "P3", "P4"]
         _pw = (rw - int(24 * scale)) // 4
         _player_chips = []
+        _se_all = dict(getattr(g.config, "slot_enabled", None)
+                       or {"1": True, "2": True, "3": True, "4": True})
         for _pi in range(1, 5):
             _pr = pygame.Rect(rx + (_pi - 1) * (_pw + int(8 * scale)), int(118 * scale), _pw, int(40 * scale))
             _player_chips.append(_pr)
@@ -3569,9 +3685,16 @@ class UiMixin:
             _txt = f"{_plabels[_pi - 1]}·{_nm[:6]}" if _nm else _plabels[_pi - 1]
             _t = self.game.font_small.render(_txt, True, (245, 245, 245))
             self.screen.blit(_t, _t.get_rect(center=_pr.center))
-            if _pi <= g.coop_player_count and any(_pr.collidepoint(te["pos"]) for te in _ups):
+            # v2.22.4：点标签就能切到该玩家（P3/P4 被禁用时顺手把它重新启用），
+            # 旧版限死 _pi <= coop_player_count，P3/P4 永远选不中。
+            if any(_pr.collidepoint(te["pos"]) for te in _ups):
+                if _pi >= 3 and not bool(_se_all.get(str(_pi), True)):
+                    _se_all[str(_pi)] = True
+                    g.config.slot_enabled = _se_all
+                    g.config.same_screen_players = 4
                 g.room_sel_player = _pi
                 g.room_dropdown = None
+                g.room_cfg_dirty = True
         # 选中玩家详细配置
         _cy = int(172 * scale)
         # 名字（可输入）—— v2.5.7 体验优化：
@@ -3678,16 +3801,19 @@ class UiMixin:
         # 阵营（PvP 时）v2.2.13：默认"自动（按序号轮转分阵营）"，
         # 修复"无论如何还是同阵营"——此前默认 team=1 让显式分支吞掉轮转
         if _pvpm:
-            _ti = max(0, min(_nteams - 1, int(_cur.get("team") or 1) - 1))
-            _team_v = "自动（开局分阵营）" if _cur.get("team") is None else f"{'ABCD'[_ti]}（{_nteams} 阵营）"
-            _dd_box(pygame.Rect(rx, _cy, rw, rh), f"阵营：{_team_v}")
-            if not _handle_dd("pteam", pygame.Rect(rx, _cy, rw, rh),
-                              [("自动（按序号轮转）", 0)] + [("阵营 " + 'ABCD'[i], i + 1) for i in range(_nteams)],
-                              lambda v: _cur.update(team=(None if v == 0 else v)),
-                              (-1 if _cur.get("team") is None else _ti)):
-                _cy += rh + gap
-            else:
-                _cy += rh + gap
+            _traw = _cur.get("team")
+            _ti = 0 if _traw is None else max(1, min(_nteams, int(_traw)))
+            _team_v = ("自动（开局按序号轮转）" if _traw is None
+                       else f"阵营 {'ABCD'[_ti - 1]}（共 {_nteams} 阵营）")
+            _tbr = pygame.Rect(rx, _cy, rw, rh)
+            _dd_box(_tbr, f"阵营：{_team_v} · 点击切换", (34, 42, 54))
+            if any(_tbr.collidepoint(te["pos"]) for te in _ups):
+                # 自动 → A → B → … → 自动
+                _nxt = 0 if _ti >= _nteams else _ti + 1
+                _cur.update(team=(None if _nxt == 0 else _nxt))
+                g.room_dropdown = None
+                g.room_cfg_dirty = True
+            _cy += rh + gap
         # ---------- v2.22.3：同屏人数 / P3 P4 开关（就在房间配置页里配）----------
         _se = dict(getattr(g.config, "slot_enabled", None) or {"1": True, "2": True, "3": True, "4": True})
         _by2 = int(575 * scale)
@@ -3718,6 +3844,17 @@ class UiMixin:
         _nt = self.game.font_small.render(
             "本局同屏 %d 人（P1、P2 必有）" % _cnt_now, True, (190, 205, 225))
         self.screen.blit(_nt, _nt.get_rect(topleft=(lx, _by2 + int(36 * scale))))
+        # v2.22.4：窗口布局编辑器入口（摆积木 / 面对面旋转）
+        _lb = pygame.Rect(lx, _by2 + int(58 * scale), lw, int(40 * scale))
+        pygame.draw.rect(self.screen, (70, 80, 130), _lb, border_radius=10)
+        pygame.draw.rect(self.screen, (150, 175, 235), _lb, 2, border_radius=10)
+        _lt2 = self.game.font_small.render("窗口布局 · 拖动摆放 / 旋转 ↻", True, WHITE)
+        self.screen.blit(_lt2, _lt2.get_rect(center=_lb.center))
+        if any(_lb.collidepoint(te["pos"]) for te in _ups):
+            g.layout_editor_open = True
+            g.layout_edit_slots = {k: list(v) for k, v in
+                                   g.view_slot_norm_rects(g.coop_player_count).items()}
+            g.layout_drag = None
 
         # 按钮：一键统一 / 开始 / 返回
         by = int(575 * scale)
@@ -3866,6 +4003,219 @@ class UiMixin:
         try:
             from config import GameMode
             g.config.game_mode = [GameMode.ENDLESS, GameMode.STORY, GameMode.TIMED][idx]
+        except Exception:
+            pass
+
+    # ==================================================================
+    # v2.22.4：同屏窗口布局编辑器（"摆积木" + 面对面旋转）
+    # ==================================================================
+    def _layout_commit(self, g):
+        """把编辑器里的坐标落盘为 custom 布局（只在松手/切预设时调用，不每帧写盘）"""
+        try:
+            _n = max(2, min(4, int(getattr(g, "coop_player_count", 2) or 2)))
+            _slots = {str(k): [float(_c) for _c in v]
+                      for k, v in (getattr(g, "layout_edit_slots", {}) or {}).items()
+                      if 1 <= int(k) <= _n}
+            g.config.view_slots = _slots
+            g.config.view_layout = "custom"
+            g.config.save()
+            try:
+                g.sync_local_viewports()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _draw_view_layout_editor(self, g):
+        """拖动方块调整每个玩家的窗口位置；方块右上角 ↻ 让该窗口整体旋转 180°
+        （现实里两人对坐一台设备时，各自那半屏要正对自己）。"""
+        scale = self.game.scale
+        sw = g.scaled_width
+        sh = g.scaled_height
+        self.screen.fill((13, 15, 21))
+        _ups = [te for te in getattr(g, "touch_events", [])
+                if te.get("type") == "up" and te.get("pos") is not None]
+        _dns = [te for te in getattr(g, "touch_events", [])
+                if te.get("type") == "down" and te.get("pos") is not None]
+        _mvs = [te for te in getattr(g, "touch_events", [])
+                if te.get("type") == "move" and te.get("pos") is not None]
+        n = max(2, min(4, int(getattr(g, "coop_player_count", 2) or 2)))
+        if not isinstance(getattr(g, "layout_edit_slots", None), dict) or not g.layout_edit_slots:
+            try:
+                g.layout_edit_slots = {k: list(v)
+                                       for k, v in g.view_slot_norm_rects(n).items()}
+            except Exception:
+                g.layout_edit_slots = {}
+        slots = {}
+        for k in range(1, n + 1):
+            _v = (g.layout_edit_slots or {}).get(k) or (g.layout_edit_slots or {}).get(str(k))
+            if _v:
+                slots[k] = [float(_v[0]), float(_v[1]), float(_v[2]), float(_v[3])]
+            else:
+                slots[k] = list(g._view_norm_auto(k, n))
+        g.layout_edit_slots = slots
+
+        _t = self.game.font_title.render("同屏窗口布局 · 拖动摆放", True, WHITE)
+        self.screen.blit(_t, _t.get_rect(center=(sw // 2, int(40 * scale))))
+        _sub = self.game.font_small.render(
+            "拖方块改位置（自动吸附）；方块右上角 ↻ 每点一次让该玩家画面顺时针转 90°（两人对坐各看一头）",
+            True, (170, 185, 210))
+        self.screen.blit(_sub, _sub.get_rect(center=(sw // 2, int(74 * scale))))
+
+        # ---- 预设 ----
+        _presets = [("自动", "auto"), ("并排", "row"), ("两排两列", "grid"),
+                    ("上三下一", "top3"), ("竖排", "col")]
+        _cur_key = g.view_layout_key()
+        _pw = int((sw - 160 * scale) / len(_presets))
+        for _i, (_lab, _key) in enumerate(_presets):
+            _r = pygame.Rect(int(80 * scale) + _i * _pw, int(96 * scale),
+                             _pw - int(8 * scale), int(38 * scale))
+            _on = (_cur_key == _key)
+            pygame.draw.rect(self.screen, (60, 120, 90) if _on else (44, 50, 66),
+                             _r, border_radius=9)
+            pygame.draw.rect(self.screen, (200, 240, 215) if _on else (110, 120, 140),
+                             _r, 2, border_radius=9)
+            _lt = self.game.font_small.render(_lab, True, WHITE)
+            self.screen.blit(_lt, _lt.get_rect(center=_r.center))
+            if any(_r.collidepoint(te["pos"]) for te in _ups):
+                g.config.view_layout = _key
+                try:
+                    g.config.view_slots = {}
+                    g.layout_edit_slots = {k: list(v)
+                                           for k, v in g.view_slot_norm_rects(n).items()}
+                    g.config.save()
+                    g.sync_local_viewports()
+                except Exception:
+                    pass
+                return
+
+        # ---- 画布 ----
+        cv = pygame.Rect(int(80 * scale), int(152 * scale),
+                         sw - int(160 * scale), sh - int(300 * scale))
+        pygame.draw.rect(self.screen, (24, 27, 36), cv, border_radius=10)
+        try:
+            _gh = max(6, int(24 * scale))
+            for _gx in range(cv.x, cv.right, _gh):
+                pygame.draw.line(self.screen, (32, 36, 48), (_gx, cv.y), (_gx, cv.bottom))
+            for _gy in range(cv.y, cv.bottom, _gh):
+                pygame.draw.line(self.screen, (32, 36, 48), (cv.x, _gy), (cv.right, _gy))
+        except Exception:
+            pass
+        pygame.draw.rect(self.screen, (120, 140, 190), cv, 2, border_radius=10)
+
+        _cols = {1: (210, 120, 100), 2: (110, 170, 215), 3: (200, 180, 90), 4: (150, 200, 130)}
+        _boxes = {}
+        for k in range(1, n + 1):
+            _x, _y, _w, _h = slots[k]
+            _r = pygame.Rect(int(cv.x + _x * cv.w), int(cv.y + _y * cv.h),
+                             max(int(24 * scale), int(_w * cv.w)),
+                             max(int(20 * scale), int(_h * cv.h)))
+            _r = _r.clip(cv)
+            _boxes[k] = _r
+            _c = _cols.get(k, (160, 160, 160))
+            _surf = pygame.Surface(_r.size, pygame.SRCALPHA)
+            _surf.fill((*_c, 70))
+            self.screen.blit(_surf, _r.topleft)
+            pygame.draw.rect(self.screen, _c, _r, max(2, int(2 * scale)), border_radius=8)
+            _lab = self.game.font.render("P%d" % k, True, (250, 250, 250))
+            self.screen.blit(_lab, _lab.get_rect(center=(_r.centerx, _r.centery)))
+            _ang = int((getattr(g.config, "view_rot", None) or {}).get(str(k), 0) or 0) % 360
+            _br = pygame.Rect(_r.right - int(40 * scale), _r.y + int(6 * scale),
+                              int(34 * scale), int(26 * scale))
+            pygame.draw.rect(self.screen, (70, 60, 40) if not _ang else (140, 110, 50),
+                             _br, border_radius=6)
+            _bl = self.game.font_small.render("↻%d" % _ang, True, WHITE)
+            self.screen.blit(_bl, _bl.get_rect(center=_br.center))
+            _boxes[k] = (_r, _br)
+
+        # ---- 交互：旋转 / 拖动 ----
+        _drag = getattr(g, "layout_drag", None)
+        for te in _dns:
+            _px, _py = te["pos"]
+            for k in range(1, n + 1):
+                _r, _br = _boxes[k]
+                if _br.collidepoint((_px, _py)):
+                    _d = dict(getattr(g.config, "view_rot", None) or {})
+                    _a = int(_d.get(str(k), 0) or 0) % 360
+                    _d[str(k)] = (_a + 90) % 360   # v2.22.5：每次 +90°，0→90→180→270
+                    g.config.view_rot = _d
+                    try:
+                        g.config.save()
+                    except Exception:
+                        pass
+                    _drag = None
+                    break
+                if _r.collidepoint((_px, _py)):
+                    try:
+                        _nx = (_px - cv.x) / max(1.0, float(cv.w))
+                        _ny = (_py - cv.y) / max(1.0, float(cv.h))
+                    except Exception:
+                        _nx, _ny = 0.0, 0.0
+                    _drag = {"slot": k, "gx": _nx - slots[k][0], "gy": _ny - slots[k][1]}
+                    break
+        if _drag is not None and _mvs:
+            try:
+                _px, _py = _mvs[-1]["pos"]
+                _nx = (_px - cv.x) / max(1.0, float(cv.w)) - float(_drag.get("gx", 0.0))
+                _ny = (_py - cv.y) / max(1.0, float(cv.h)) - float(_drag.get("gy", 0.0))
+                _k = int(_drag.get("slot", 1))
+                if _k in slots:
+                    _w, _h = slots[_k][2], slots[_k][3]
+                    _nx = round(_nx * 24.0) / 24.0
+                    _ny = round(_ny * 24.0) / 24.0
+                    slots[_k][0] = max(0.0, min(1.0 - _w, _nx))
+                    slots[_k][1] = max(0.0, min(1.0 - _h, _ny))
+            except Exception:
+                pass
+        if _ups:
+            if _drag is not None:
+                _drag = None
+                g.layout_edit_slots = slots
+                self._layout_commit(g)
+        g.layout_drag = _drag
+
+        # ---- 底部按钮 ----
+        _bk = pygame.Rect(int(sw // 2 - 230 * scale), sh - int(92 * scale),
+                          int(150 * scale), int(48 * scale))
+        pygame.draw.rect(self.screen, (60, 120, 90), _bk, border_radius=10)
+        _bt = self.game.font.render("返回", True, WHITE)
+        self.screen.blit(_bt, _bt.get_rect(center=_bk.center))
+        if any(_bk.collidepoint(te["pos"]) for te in _ups):
+            g.layout_editor_open = False
+            return
+        _rs = pygame.Rect(int(sw // 2 + 80 * scale), sh - int(92 * scale),
+                          int(150 * scale), int(48 * scale))
+        pygame.draw.rect(self.screen, (120, 70, 70), _rs, border_radius=10)
+        _rt = self.game.font.render("恢复默认", True, WHITE)
+        self.screen.blit(_rt, _rt.get_rect(center=_rs.center))
+        if any(_rs.collidepoint(te["pos"]) for te in _ups):
+            g.config.view_layout = "auto"
+            g.config.view_slots = {}
+            g.config.view_rot = {}
+            try:
+                g.config.save()
+                g.sync_local_viewports()
+            except Exception:
+                pass
+            g.layout_edit_slots = {k: list(v) for k, v in g.view_slot_norm_rects(n).items()}
+            return
+
+    def _set_pvp_teams(self, g, n):
+        """v2.22.4：阵营数 2/3/4 可自由选；已显式指定的阵营超界时收敛回来。"""
+        try:
+            n = max(2, min(4, int(n)))
+            g.config.pvp_teams = n
+            for _k, _cfg in (getattr(g, "room_player_cfgs", None) or {}).items():
+                try:
+                    _t = _cfg.get("team")
+                    if _t is not None and int(_t) > n:
+                        _cfg["team"] = n
+                except Exception:
+                    continue
+            try:
+                g.config.save()
+            except Exception:
+                pass
         except Exception:
             pass
 

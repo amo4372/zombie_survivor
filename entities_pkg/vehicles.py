@@ -24,18 +24,26 @@ _VEHICLE_IMAGES = {}
 _VEHICLE_TINT_CACHE = {}  # v2.2.10 智能着色缓存：tint 元组 -> 已着色 surface
 
 
-def _tint_vehicle_image(img, tint):
+def _tint_vehicle_image(img, tint, cache_key=None):
     """v2.2.10 载具智能着色：只把原图红色车身染成目标色（红→金→银三级），
     保留轮胎/车窗/车灯/阴影等非红色细节，避免整图纯色覆盖导致"配色太假"。
     按车身亮度保留明暗，结果缓存（每级一帧生成一次）。"""
     if tint is None:
         return img
-    key = tuple(tint)
+    # v2.22.4：缓存 key 必须带**车型**，旧版只用 tint 元组 → 卡车着色后
+    # 被坦克/武直直接拿去用（同一张图轮着显示），且下面 blit_array 丢 alpha。
+    key = (cache_key or id(img), tuple(tint))
     if key in _VEHICLE_TINT_CACHE:
         return _VEHICLE_TINT_CACHE[key]
     try:
         import numpy as np
         arr = pygame.surfarray.pixels3d(img).astype(np.int32)  # (w,h,3) RGB
+        # v2.22.4：先把原始 alpha 拷出来。blit_array 只写 RGB，会把整层
+        # alpha 冲成 255 → 载具图带着黑色底图方块（黑底 bug 的真凶）。
+        try:
+            _alpha = pygame.surfarray.array_alpha(img).copy()
+        except Exception:
+            _alpha = None
         r = arr[:, :, 0]
         g = arr[:, :, 1]
         b = arr[:, :, 2]
@@ -47,8 +55,15 @@ def _tint_vehicle_image(img, tint):
         out[:, :, 0][mask] = np.clip(tr * lum / 128.0, 0, 255)[mask]
         out[:, :, 1][mask] = np.clip(tg * lum / 128.0, 0, 255)[mask]
         out[:, :, 2][mask] = np.clip(tb * lum / 128.0, 0, 255)[mask]
-        res = img.copy()
+        res = pygame.Surface(img.get_size(), pygame.SRCALPHA)
         pygame.surfarray.blit_array(res, np.ascontiguousarray(out.astype(np.uint8)))
+        if _alpha is not None:
+            try:
+                _ap = pygame.surfarray.pixels_alpha(res)
+                _ap[:, :] = _alpha
+                del _ap
+            except Exception:
+                pass
         _VEHICLE_TINT_CACHE[key] = res
         return res
     except Exception:
@@ -178,19 +193,32 @@ class Vehicle:
         self.image = _VEHICLE_IMAGES.get(vehicle_type)
 
     # ==================== 状态 ====================
+    def visual_dims(self):
+        """v2.22.4：载具的实际世界尺寸 (长, 宽)，由贴图长宽比 + 体型决定。"""
+        _img = _VEHICLE_IMAGES.get(getattr(self, 'type_id', 'truck'))
+        _asp = 0.66
+        if _img is not None:
+            _w, _h = _img.get_size()
+            if _w > 0:
+                _asp = float(_h) / float(_w)
+        _len = float(self.size) * 2.0
+        return _len, max(10.0, _len * _asp)
+
     def _build_collision_hull(self):
-        """v2.5.5 构建贴合车体的多圆碰撞箱（沿车身长轴分布，近似长方形/多边形）"""
-        # 长条车身：车头方向为 +X，车身沿 X 分布、横向收窄
-        _half = self.size * 0.52        # 车身半长
-        _r = max(6.0, self.size * 0.30) # 单个圆半径（贴合车身宽度）
-        _fr = max(7.0, self.size * 0.34) # 车头圆稍大（撞击/碰撞优先面）
+        """v2.22.4：碰撞箱**严格贴合贴图轮廓** —— 一张"胶囊"：车头方向 +X，
+        圆沿长轴等距分布，半径取车身半宽，两端正好顶到贴图边缘。"""
+        _len, _wid = self.visual_dims()
+        _r = max(7.0, _wid * 0.475)          # 车身半宽（留一点内缩）
+        _half = max(4.0, _len * 0.5 - _r)    # 圆心能走的最远距离
         self.collision_hull_rel = [
-            (-_half, _r * 0.95),
-            (0.0, _r),
-            (_half * 0.6, _r),
-            (_half, _fr),
+            (-_half, _r * 0.96),
+            (-_half * 0.34, _r),
+            (_half * 0.34, _r),
+            (_half, _r * 1.04),              # 车头优先面
         ]
         self.collision_hull_rot = math.radians(getattr(self, 'facing_angle', 0.0))
+        # 兜底半径（hull 失败时用）与贴图外接尺寸保持一致
+        self.collision_radius = max(float(self.collision_radius or 0.0), _half + _r)
 
     def _hull_circles(self):
         """返回世界坐标下的碰撞圆列表 [(wx, wy, r), ...]（随 facing 旋转）"""
@@ -488,17 +516,20 @@ class Vehicle:
         img = self.image
         if img is not None:
             if self.tint is not None:
-                img = _tint_vehicle_image(img, self.tint)
-            rot = pygame.transform.rotozoom(img, -self.facing_angle, scale)
+                img = _tint_vehicle_image(img, self.tint, self.type_id)
+            # v2.22.4：贴图按**世界尺寸**缩放，不再按像素原样铺（原来 300px 的车
+            # 和 16px 的玩家同屏，碰撞箱怎么调都对不上图）。
+            _vl, _vw = self.visual_dims()
+            _isc = scale * (_vl / max(1.0, float(img.get_width())))
+            rot = pygame.transform.rotozoom(img, -self.facing_angle, _isc)
             rect = rot.get_rect(center=(int(sx + ox), int(sy + oy)))
             screen.blit(rot, rect)
         else:
-            # v2.6.3：回退图形改为贴合碰撞箱的长方形（而非正方形）
+            # v2.22.4：回退图形与 visual_dims 同尺寸（贴图缺失时也不会跟碰撞箱错位）
             color = {"truck": (200, 120, 40), "tank": (60, 110, 60), "heli": (90, 150, 190)}.get(self.type_id, (150, 150, 150))
-            # 计算贴合碰撞箱的矩形尺寸
-            _half = self.size * 0.52
-            _w = int((_half * 2 + self.size * 0.34) * scale)  # 长度 = 车身 + 车头
-            _h = int(self.size * 0.6 * scale)  # 宽度 = 车身宽度
+            _vl, _vw = self.visual_dims()
+            _w = max(6, int(_vl * scale))
+            _h = max(4, int(_vw * scale))
             rect = pygame.Rect(0, 0, _w, _h)
             # 旋转矩形
             rot_surf = pygame.Surface((_w, _h), pygame.SRCALPHA)
