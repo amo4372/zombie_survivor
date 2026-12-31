@@ -31,8 +31,6 @@ from .mix_gadgets import GadgetsMixin
 from .mix_stealth import StealthMixin
 from .mix_spawn import SpawnMixin
 from .mix_pets import PetsMixin
-# v2.9.3：双子 Boss 暂时移除（表现异常且卡顿），代码保留待重构
-# from .mix_twinboss import TwinBossMixin
 
 
 class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin, HudMixin,

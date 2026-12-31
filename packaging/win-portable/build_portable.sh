@@ -22,8 +22,10 @@ WORK="$OUT/work"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 PKG="$WORK/ZombieSurvivor-windows-x64"
-PY_VER="3.12.10"       # 与 pygame 轮子的 cp312 对齐
-PYGAME_VER="2.6.1"
+# v2.22.7：锁定 Python 3.8.10 —— 最后一个官方支持 Windows 7 的 CPython 版本。
+# 注意：游戏代码必须保持 3.8 兼容（禁用 3.9+ 语法/标准库，见 docs/PY38_COMPAT.md）。
+PY_VER="3.8.10"       # Win7 兼容；NuGet python 包内含 win_amd64
+PYGAME_VER="2.5.2"    # 最后提供 cp38 win_amd64 官方轮子的 pygame（2.6.x 已放弃 3.8）
 
 echo "== 1/7 准备工具链（zig）=="
 python3 -m pip install --quiet ziglang
@@ -33,9 +35,9 @@ echo "== 2/7 下载官方 Windows 版 CPython（NuGet 发行版，比 python.org
 curl -sL -o "$WORK/py.zip" "https://www.nuget.org/api/v2/package/python/${PY_VER}"
 unzip -q -o "$WORK/py.zip" -d "$WORK/py"
 
-echo "== 3/7 下载 pygame 的 Windows 轮子 =="
+echo "== 3/7 下载 pygame 的 Windows 轮子（cp38 / win_amd64）=="
 python3 -m pip download pygame=="${PYGAME_VER}" --platform win_amd64 \
-  --python-version 312 --implementation cp --abi cp312 --only-binary=:all: \
+  --python-version 38 --implementation cp --abi cp38 --only-binary=:all: \
   --no-deps -d "$WORK/wheels" -q
 unzip -q -o "$WORK/wheels"/pygame-*.whl -d "$WORK/pygame_whl"
 

@@ -1309,56 +1309,9 @@ class PlayingMixin:
         if self.lifesteal_flash > 0:
             self.lifesteal_flash = max(0, self.lifesteal_flash - dt * 1.5)
 
-        # v2.8.9 投射物命中双子 Boss
-        try:
-            if False and getattr(self, 'twin_boss_alive', False):
-                _tb = self.twin_boss
-                for _pr in list(getattr(self, 'projectiles', []) or []):
-                    for _b in (_tb.zheng, _tb.hui):
-                        if not _b.alive:
-                            continue
-                        if math.hypot(_pr.x - _b.x, _pr.y - _b.y) < 46:
-                            self.damage_twin_boss(
-                                float(getattr(_pr, 'damage', 0) or 0),
-                                _pr.x, _pr.y)
-                            try:
-                                self.projectiles.remove(_pr)
-                            except Exception:
-                                pass
-                            break
-        except Exception:
-            pass
-
         # v2.9.0 抽卡演出推进
         try:
             self.update_gacha_fx(dt)
-        except Exception:
-            pass
-
-        # v2.8.9 双子 Boss 每帧更新（能力/范围圈结算/时停/成就）
-        try:
-            pass  # v2.9.3 双子 Boss 已禁用
-        except Exception:
-            pass
-
-        # v2.9.2：惠某「时间快进」此前只给玩家打了个 _hui_fast_forward 标记，
-        # 没有任何逻辑读它 —— 玩家完全感觉不到。现在真正加速：移速与攻速提升。
-        try:
-            _tb = None  # v2.9.3 双子禁用
-            _hui = getattr(_tb, 'hui', None) if _tb is not None else None
-            if _hui is not None and getattr(_hui, 'alive', False):
-                for _p in (self.registered_players()
-                           if hasattr(self, 'registered_players') else []):
-                    _ff = float(getattr(_p, '_hui_fast_forward', 0.0) or 0.0)
-                    if _ff > 0:
-                        _p._hui_fast_forward = max(0.0, _ff - dt)
-                        try:
-                            _p.speed_multiplier = float(
-                                getattr(_p, 'speed_multiplier', 1.0)) * (1.0 + 0.6)
-                            _p.attack_speed_mult = float(
-                                getattr(_p, 'attack_speed_mult', 1.0)) * (1.0 + 0.5)
-                        except Exception:
-                            pass
         except Exception:
             pass
 
@@ -2565,15 +2518,6 @@ class PlayingMixin:
             try:
                 trigger_hook(HOOK_ENEMY_SPAWN, enemy)
             except:
-                pass
-            # v2.8.9：达到波次后有机会改刷双子 Boss（郑某 + 惠某）
-            try:
-                # v2.9.3：双子 Boss 暂时禁用（表现异常 + 卡顿），
-                # 改为普通 Boss 流程。代码保留在 twin_boss.py / mix_twinboss.py。
-                if False and getattr(enemy, "is_boss", False) \
-                        and self._maybe_spawn_twin():
-                    pass
-            except Exception:
                 pass
             # v2.9.33：伪神登场 → 同步生成 4 位使徒（王车易位/处决体系）
             if spawn_type == EnemyType.BOSS_FALSEGOD:

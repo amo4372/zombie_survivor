@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>丧尸幸存者 · 更新日志</title>
+<style>
+:root{
+  --bg:#0d1016; --bg2:#141a23; --card:#171e29; --line:#253040;
+  --txt:#e8edf4; --muted:#9aa7b8; --accent:#ff5c5c; --accent2:#ffb454;
+  --ok:#51cf66; --radius:16px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:
+  radial-gradient(1200px 500px at 80% -10%, rgba(255,92,92,.14), transparent 60%),
+  radial-gradient(900px 420px at -10% 0%, rgba(177,151,252,.10), transparent 55%),
+  var(--bg);
+  color:var(--txt);
+  font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  line-height:1.75;-webkit-font-smoothing:antialiased;padding-bottom:64px;}
+.wrap{max-width:980px;margin:0 auto;padding:0 18px;}
+.hero{padding:54px 0 22px;border-bottom:1px solid var(--line);margin-bottom:22px;}
+.hero .kicker{color:var(--accent2);font-weight:700;letter-spacing:.18em;font-size:13px;text-transform:uppercase;}
+.hero h1{font-size:clamp(30px,6vw,46px);margin:8px 0 6px;line-height:1.15;
+  background:linear-gradient(90deg,#fff,#ffd0d0 55%,#ffb454);-webkit-background-clip:text;background-clip:text;color:transparent;}
+.hero p{color:var(--muted);margin:6px 0 0;font-size:15px;}
+.hero .latest{display:inline-flex;align-items:center;gap:8px;margin-top:16px;
+  background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:14px;}
+.hero .latest b{color:var(--accent);font-size:16px;}
+.filter{position:sticky;top:0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;
+  padding:12px 0;margin:0 -18px 18px;padding-left:18px;padding-right:18px;
+  background:linear-gradient(180deg,rgba(13,16,22,.96) 70%,rgba(13,16,22,0));backdrop-filter:blur(6px);}
+.chip{appearance:none;border:1px solid var(--line);background:var(--bg2);color:var(--muted);
+  border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer;transition:.15s;font-family:inherit;}
+.chip:hover{color:var(--txt);border-color:var(--chip,var(--accent));}
+.chip.active{color:#0d1016;background:var(--chip,var(--accent));border-color:var(--chip,var(--accent));font-weight:700;}
+.version{background:linear-gradient(180deg,var(--card),#141a24);border:1px solid var(--line);
+  border-radius:var(--radius);padding:24px 24px 10px;margin:0 0 26px;box-shadow:0 18px 50px rgba(0,0,0,.28);}
+.v-head{border-bottom:1px dashed var(--line);padding-bottom:16px;margin-bottom:18px;}
+.v-title-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.v-title-row h2{margin:0;font-size:clamp(24px,4.4vw,32px);letter-spacing:.5px;}
+.badge{font-size:12.5px;font-weight:700;border:1px solid;border-radius:999px;padding:4px 11px;white-space:nowrap;}
+.v-meta{color:var(--muted);font-size:13.5px;margin-top:6px;}
+.v-summary{margin:10px 0 0;color:#cfd8e6;font-size:15px;}
+.hl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:18px 0 6px;}
+.hl-card{background:var(--bg2);border:1px solid var(--line);border-radius:13px;padding:14px 15px;}
+.hl-icon{font-size:22px;}
+.hl-title{font-weight:700;margin:6px 0 4px;font-size:15px;}
+.hl-desc{color:var(--muted);font-size:13.5px;line-height:1.65;}
+.block{margin:18px 0;}
+.block h3{display:flex;align-items:center;gap:9px;font-size:17px;margin:0 0 10px;}
+.cat-dot{width:10px;height:10px;border-radius:50%;box-shadow:0 0 12px currentColor;}
+.cat-icon{font-size:16px;}
+.items{list-style:none;margin:0;padding:0;}
+.item{position:relative;padding:9px 0 9px 22px;border-bottom:1px solid rgba(37,48,64,.55);font-size:14.5px;}
+.item:last-child{border-bottom:none;}
+.item::before{content:"";position:absolute;left:4px;top:18px;width:7px;height:7px;border-radius:2px;
+  background:var(--accent);opacity:.75;transform:rotate(45deg);}
+.item-text{color:#e3e9f2;}
+.detail{margin-top:7px;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13.5px;color:var(--muted);}
+.detail summary{cursor:pointer;color:#c3cdda;font-weight:600;outline:none;}
+.detail[open] summary{margin-bottom:6px;}
+.detail div{padding-top:4px;}
+.version.hidden,.block.hidden,.item.hidden{display:none;}
+footer{color:var(--muted);text-align:center;font-size:12.5px;margin-top:30px;line-height:1.9;}
+footer .sep{opacity:.4;margin:0 8px;}
+@media (max-width:600px){
+  .version{padding:18px 16px 6px;border-radius:14px;}
+  .hero{padding:38px 0 16px;}
+  .item{font-size:14px;}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="kicker">ZOMBIE SURVIVOR · PATCH NOTES</div>
+    <h1>丧尸幸存者 更新日志</h1>
+    <p>版本变动、严重修复与内部开发记录。本页面为单文件离线 HTML，可直接保存或发到手机查看。</p>
+    <div class="latest">最新版本 <b>v2.22.7-dev</b><span class="sep">|</span>生成于 2026-12-31</div>
+  </header>
+  <div class="filter" id="filter"><button class="chip active" data-filter="all">全部</button><button class="chip" data-filter="remove" style="--chip:#ffa94d">🗑️ 移除</button><button class="chip" data-filter="add" style="--chip:#4dabf7">✨ 新增</button><button class="chip" data-filter="pack" style="--chip:#b197fc">📦 打包/兼容</button><button class="chip" data-filter="tool" style="--chip:#74c0fc">🧰 工具</button><button class="chip" data-filter="fix" style="--chip:#ff6b6b">🛠️ 修复</button><button class="chip" data-filter="test" style="--chip:#63e6be">🧪 测试</button></div>
+  <main id="versions"><article class="version" id="v-2.22.7-dev"><header class="v-head"><div class="v-title-row"><h2>v2.22.7-dev</h2><span class="badge" style="color:#ff8787;border-color:#ff8787">内部开发中 · 未发布</span></div><div class="v-meta">2026-12-31</div><p class="v-summary">剧情系统重做、双子 Boss 移除、Windows 兼容 Win7、发布包清理。本版本仅在内部更新，尚未发布。</p></header><div class="hl-grid"><div class="hl-card"><div class="hl-icon">📜</div><div class="hl-title">二进制剧情系统 .zsd</div><div class="hl-desc">剧情文本与代码分离，支持打字速度、禁跳、跳动、字体颜色字号、头像语音、选项分支与任意位置结局。</div></div><div class="hl-card"><div class="hl-icon">🗑️</div><div class="hl-title">移除双子 Boss</div><div class="hl-desc">郑某 / 惠某的 twin_boss 从代码、图鉴、成就与打包清单中整体清除。</div></div><div class="hl-card"><div class="hl-icon">🪟</div><div class="hl-title">Windows 兼容 Win7</div><div class="hl-desc">绿色版锁定 Python 3.8.10 + pygame 2.5.2，代码完成 3.8 兼容性扫描。</div></div><div class="hl-card"><div class="hl-icon">📦</div><div class="hl-title">发布包不再混入内部文档</div><div class="hl-desc">更新包与 Windows 包统一文档过滤策略，内部 README / 设计稿 / 占位说明全部剔除。</div></div></div><div class="sections"><section class="block" data-cat="remove"><h3><span class="cat-dot" style="background:#ffa94d"></span><span class="cat-icon">🗑️</span>移除</h3><ul class="items"><li class="item" data-cat="remove"><div class="item-text">整体移除郑某、惠某的双子 Boss（twin_boss）。</div><details class="detail"><summary>详情</summary><div>删除 twin_boss.py 与 zombie_pkg/mix_twinboss.py，清理生成、每帧更新、投射物命中、绘制、开发者面板入口与打包白名单；旧存档中 twin_boss_meet / twin_boss_slain 两个成就会在加载时自动清除。</div></details></li><li class="item" data-cat="remove">更新包不再包含根目录开发笔记 README.md 与素材目录占位 README.txt。</li></ul></section><section class="block" data-cat="add"><h3><span class="cat-dot" style="background:#4dabf7"></span><span class="cat-icon">✨</span>全新剧情系统（内部）</h3><ul class="items"><li class="item" data-cat="add"><div class="item-text">新增特殊后缀二进制剧情格式 .zsd，剧情文本与游戏代码分离。</div><details class="detail"><summary>详情</summary><div>容器含魔数、版本、字符串表、节点记录与结局记录；作者维护可读 JSON 源，用 tools/zsd_compile.py 编译为 .zsd，玩家端只读取二进制。</div></details></li><li class="item" data-cat="add">每条对话可配置：打字机速度、是否禁止跳过、文字跳动开关与幅度、特殊字体、颜色、字号、说话人名称、NPC 头像、语音/BGM。</li><li class="item" data-cat="add">支持玩家选项、条件显示、标志位与数值变量（如信任值、样本数）。</li><li class="item" data-cat="add">结局不再由最后一个问题决定：任意对话节点都可以进入结局，选项可在中途直接结算不同结局线。</li><li class="item" data-cat="add">提供无 pygame 依赖的播放器状态机（打字机/跳动/分支/跳过/存档）与游戏效果桥接（治疗、金币、提示、Buff、结局）。</li><li class="item" data-cat="add">新增 83 项无头回归测试 tests/smoke_v2227_story.py，覆盖编译、往返、条件、分支、中途结局、跳过、存档与打包卫生。</li></ul></section><section class="block" data-cat="pack"><h3><span class="cat-dot" style="background:#b197fc"></span><span class="cat-icon">📦</span>打包与兼容</h3><ul class="items"><li class="item" data-cat="pack"><div class="item-text">Windows 绿色版工具链锁定 Python 3.8.10（最后一个官方支持 Windows 7 的 CPython）。</div><details class="detail"><summary>详情</summary><div>pygame 锁定 2.5.2（最后提供 cp38 win_amd64 官方轮子的版本）；启动器按 python\pythonw.exe 启动，与版本无关。</div></details></li><li class="item" data-cat="pack">完成 Python 3.8 兼容性静态扫描：未发现 3.9+ 语法或标准库用法；运行时仅依赖 pygame 与标准库（numpy/onnx 仅存在于不发布的 rl 训练模块）。</li><li class="item" data-cat="pack">更新包收集规则与 Windows clean_payload 对齐：assets/ 之外的 .md/.docx/.doc 一律不进包，assets 内版权署名 audio_credits.md 保留。</li><li class="item" data-cat="pack">校验 v2.22.7-dev 收集清单：400 个文件，无内部文档、无 twin_boss、包含 story_engine 运行时与 assets/story/*.zsd。</li></ul></section><section class="block" data-cat="tool"><h3><span class="cat-dot" style="background:#74c0fc"></span><span class="cat-icon">🧰</span>工具</h3><ul class="items"><li class="item" data-cat="tool">新增 HTML 更新日志生成器 tools/make_changelog_html.py，本页面即由结构化数据生成的单文件离线 HTML。</li></ul></section></div></article><article class="version" id="v-2.22.6"><header class="v-head"><div class="v-title-row"><h2>v2.22.6</h2><span class="badge" style="color:#ffd43b;border-color:#ffd43b">已交付测试 · 未发布</span></div><div class="v-meta">2026-12-31</div><p class="v-summary">紧急修复安卓启动崩溃、同屏 P2 摇杆卡死、四人模式升级选卡不跟随视口。</p></header><div class="hl-grid"><div class="hl-card"><div class="hl-icon">🚨</div><div class="hl-title">安卓启动崩溃修复</div><div class="hl-desc">surf_cache 循环导入导致进不了游戏，新增启动自愈与导入保护。</div></div><div class="hl-card"><div class="hl-icon">🕹️</div><div class="hl-title">P2 摇杆卡死修复</div><div class="hl-desc">坐标重复缩放导致判定区被压缩，手指静止时摇杆被误复位。</div></div><div class="hl-card"><div class="hl-icon">🎴</div><div class="hl-title">四人升级选卡跟随视口</div><div class="hl-desc">每个槽位独立选卡器，贴合并排 / 2×2 / 上3下1 / 旋转布局。</div></div></div><div class="sections"><section class="block" data-cat="fix"><h3><span class="cat-dot" style="background:#ff6b6b"></span><span class="cat-icon">🛠️</span>严重修复</h3><ul class="items"><li class="item" data-cat="fix"><div class="item-text">修复安卓启动即崩溃：ImportError: cannot import name &#x27;SurfCache&#x27; from partially initialized module &#x27;surf_cache&#x27;。</div><details class="detail"><summary>详情</summary><div>根因是根目录与 zombie_pkg 包内存在同名模块 surf_cache，旧更新器/兼容解压可能把包内垫片放到根目录形成自导入。新增零依赖 boot_repair.py：在 import game 前自检，根文件为坏壳或被截断时，从更新缓存 / 发布包 / 根压缩包中找到含 class SurfCache 的根级实现原子恢复；包内垫片改为按绝对文件路径加载根实现，并优先复用已导入模块，保证类对象唯一。main.py 将 game 导入纳入 try/except，失败时走 boot_guard 提示而不是只在日志页报错。</div></details></li><li class="item" data-cat="fix"><div class="item-text">修复同屏双人时 P2 摇杆很卡、会突然划不动。</div><details class="detail"><summary>详情</summary><div>触摸坐标 event.x*scaled_width 与鼠标 event.pos 已经是物理像素，而 touch_in_slot / view_point_unrotate 又乘了一次 self.scale；安卓 scale&gt;1（如 2400×1080 约 1.5）时 P2 判定区被压到屏幕最右侧一条。移除重复缩放并统一物理坐标；mix_multi 在控件处理触摸后兜底认领 P2 手指 id；P1 的 4 秒全局看门狗跳过其他槽位仍按住的手指，避免误发合成抬起。</div></details></li><li class="item" data-cat="fix"><div class="item-text">修复四人模式下升级/选卡界面不随视口变化。</div><details class="detail"><summary>详情</summary><div>P3/P4 原先回退使用 P1 选择器、区域只分左右半屏。现在为 P3–P10 建立独立 SkillCardSelector；升级区域按 player_view_rect 贴合各玩家视口并留内边距，天然适配并排、2×2、上3下1、自定义与 90° 旋转；字号随视口尺寸缩放，小格使用更小字体；旋转视口先离屏绘制再按相同算法旋转缩放；P3/P4 纯触控，P1/P2 键盘快捷键保持不变。</div></details></li><li class="item" data-cat="fix"><div class="item-text">修复 mix_twinboss.py 中一处被启动崩溃遮挡的语法错误（普通 if 内使用 continue）。</div><details class="detail"><summary>详情</summary><div>该模块在 v2.22.5 已无法导入；在随后的内部开发版中该双子 Boss 已整体移除。</div></details></li></ul></section><section class="block" data-cat="test"><h3><span class="cat-dot" style="background:#63e6be"></span><span class="cat-icon">🧪</span>测试与打包</h3><ul class="items"><li class="item" data-cat="test">新增 tests/smoke_v2226.py 共 39 项快速回归：编译、surf_cache 正常/遮蔽两种导入、坏文件自愈、物理坐标与逆变换、2P/4P 区域不重叠、选择器独立性、打包内容校验。</li><li class="item" data-cat="test">子进程验证 import game、GameCore、draw_play 新方法与 skills_ui 均可正常导入。</li><li class="item" data-cat="test">产出 update 与 source 两个压缩包及修复说明，供真机验收；未 push、未打 tag、未创建 GitHub Release。</li></ul></section></div></article></main>
+  <footer>
+    丧尸幸存者 · 内部更新日志（未发布版本仅供开发验收）<br>
+    生成器 tools/make_changelog_html.py · 数据 docs/changelog/changelog.json
+  </footer>
+</div>
+<script>
+(function(){
+  var bar=document.getElementById('filter');
+  if(!bar) return;
+  var chips=bar.querySelectorAll('.chip');
+  chips.forEach(function(chip){
+    chip.addEventListener('click',function(){
+      chips.forEach(function(c){c.classList.remove('active');});
+      chip.classList.add('active');
+      var f=chip.getAttribute('data-filter');
+      document.querySelectorAll('.version').forEach(function(v){
+        var any=false;
+        v.querySelectorAll('.block').forEach(function(sec){
+          var cat=sec.getAttribute('data-cat');
+          var showSec=(f==='all'||cat===f);
+          var visible=0;
+          sec.querySelectorAll('.item').forEach(function(it){
+            var show=showSec && (f==='all'||it.getAttribute('data-cat')===f);
+            it.classList.toggle('hidden',!show);
+            if(show) visible++;
+          });
+          sec.classList.toggle('hidden',!(showSec&&visible>0));
+          if(showSec&&visible>0) any=true;
+        });
+        v.classList.toggle('hidden',!any);
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>

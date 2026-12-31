@@ -34,14 +34,15 @@ ESSENTIAL_FILES = [
     "dev_state.py",      # v2.5.8 开发者状态（每玩家独立面板，game_core 依赖）
     "replay.py",        # v2.8.0 全局回放系统（mix_replay 依赖，漏打包会导致 import 失败）
     "boot_guard.py",    # v2.8.2 启动致命错误自愈（main.py 依赖）
-    "twin_boss.py",     # v2.8.9 双子 Boss 郑某/惠某（mix_twinboss 依赖，漏打包会 import 失败）
     "gacha.py",         # v2.8.9 军械库补给 + 老虎机 + 出货演出（mix_shop 依赖）
     "weapon_pool.py",   # v2.8.9 武器奖池（gacha 依赖）
     "balance.py",      # v2.9.30：平衡上限表（player 依赖）
     "story_data.py",   # v2.13.0：剧情资料库多视角叙事（config 依赖）
     "platform_utils.py",  # v2.16.5：平台适配（Android 启动器 / PyInstaller exe / 源码）
     "netcert.py",         # v2.16.6：随包 CA 库注入（安卓/便携版自动更新不再 SSL 失败）
-    "requirements.txt", "README.md",
+    # README.md 是内部开发笔记（版本/架构/数值），不进玩家更新包；
+    # 玩家向说明走 HTML 更新日志 / 启动器，见 tools/make_changelog_html.py。
+    "requirements.txt",
 ]
 
 # v2.22.2：根目录 .py 兜底自动收录。
@@ -86,6 +87,7 @@ ESSENTIAL_DIRS = [
     "entities_pkg",    # v2.0.11：实体包（由 entities.py 拆分）
     "ai_pkg",          # v2.2.4：无训练硬编程 AI 抽象模块（决策树僵尸 AI）
     "combat_pkg",      # v2.9.34：战斗/伤害/近战特效包（combat_pkg 顶层 shim 依赖）
+    "story_engine",    # v2.22.7：二进制剧情系统运行时（.zsd 解析 + 分支状态机）
     "scenes",          # v2.9.0：场景模块化（信息页，分阶段开局依赖）
     "net",             # v2.10.0：网络联机（协议/发现/主机/客户端）
     # 注意：rl/ 不进 ESSENTIAL_DIRS —— 训练工具不公开，只白名单打包
@@ -159,6 +161,16 @@ def should_exclude(filepath):
     for pattern in EXCLUDE_PATTERNS:
         if pattern in filepath or pattern in filename:
             return True
+    # v2.22.7 内部文档兜底（与 packaging/win-portable/clean_payload.py 同策略）：
+    # 除 assets/ 内随素材的授权/说明文件外，任何 md/doc/docx 都不进玩家更新包。
+    norm = str(filepath).replace("\\", "/")
+    in_assets = ("/assets/" in ("/" + norm)) or norm.startswith("assets/")
+    low = norm.lower()
+    if low.endswith((".md", ".docx", ".doc")) and not in_assets:
+        return True
+    # 素材目录里的占位 README.txt（仅用于占空目录）不随包
+    if low.endswith("readme.txt") and in_assets:
+        return True
     return False
 
 

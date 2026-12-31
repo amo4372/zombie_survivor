@@ -338,9 +338,7 @@ class GameRecords:
                 # === 多人模式成就（v2.5.2）===
                 "mp_first_win": {"unlocked": False, "desc": "多人模式首次取得胜利", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
                                  "detail": "在任何多人模式（合作或对战）中首次获胜。与队友并肩作战，或在一场阵营对决中活到最后。"},
-                # === v2.8.8 双子 Boss / 军械库 / 老虎机 / 观战 ===
-                "twin_boss_meet": {"unlocked": False, "desc": "初见双子：遭遇郑某与惠某", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 0},
-                "twin_boss_slain": {"unlocked": False, "desc": "双子终结：击败郑某与惠某", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 0},
+                # === v2.8.8 军械库 / 老虎机 / 观战 ===
                 "castle_survived": {"unlocked": False, "desc": "易位余生：在王车易位的禁用效果下存活", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 0},
                 "gacha_first": {"unlocked": False, "desc": "军械补给：首次从军械库抽取武器", "date": None, "group":"收集", "hidden":False, "coef_threshold": 0},
                 "gacha_legend": {"unlocked": False, "desc": "传说入库：抽到传说品质武器", "date": None, "group":"收集", "hidden":False, "coef_threshold": 0},
@@ -426,6 +424,10 @@ class GameRecords:
                                 old[fill_k] = def_data.get(fill_k, 0)
                             else:
                                 old[fill_k] = def_data.get(fill_k, "")
+
+            # v2.22.7：双子 Boss（郑某/惠某）已整体移除，清掉旧存档里的对应成就
+            for _gone in ("twin_boss_meet", "twin_boss_slain"):
+                self.data["achievements"].pop(_gone, None)
 
         self._save()
 

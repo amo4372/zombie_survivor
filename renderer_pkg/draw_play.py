@@ -1647,9 +1647,6 @@ class PlayMixin:
         # v2.15.0：声呐波 / 游隼蜂群 / 猎隼巡航弹
         self._draw_v215_entities(cam_x, cam_y, scale)
 
-        # v2.9.3 双子 Boss 已禁用（表现异常 + 卡顿），绘制与更新全部跳过。
-        # 实现保留在 twin_boss.py / zombie_pkg/mix_twinboss.py，待重构后恢复。
-
         # v2.8.8 蓄力武器的散布扇形（按住开火键时显示，随蓄力收敛）
         try:
             # v2.9.15：必须"正在按住蓄力"才画。旧版只看 _charge_spread，

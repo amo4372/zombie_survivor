@@ -1301,7 +1301,7 @@ class InputMixin:
                 logger.log_exception(_e)
                 self._dev_notify(idx, "操作失败", (255, 140, 140))
         elif action == "spawn_falsegod":
-            # v2.9.35：开发者面板用「召唤伪神」替换已禁用的双子 Boss
+            # v2.9.35：开发者面板召唤伪神（王车易位 Boss）
             try:
                 from zombie_pkg.mix_falsegod import summon_falsegod
                 _fg = summon_falsegod(self, player.x if player is not None else None,

@@ -17,9 +17,9 @@ import os
 import sys
 import zipfile
 
-# 仓库根下一律不进包：内部工具与测试
+# 仓库根下一律不进包：内部工具、测试、设计文档、剧情源（运行时只用编译后的 .zsd）
 INTERNAL_TOP_DIRS = {"tests", "tools", "packaging", ".github", ".git",
-                     ".tools", "dist_encrypted"}
+                     ".tools", "dist_encrypted", "docs", "story_source"}
 
 # 根目录下的开发 / 发布脚本（对局运行期完全用不到）
 INTERNAL_ROOT_FILES = {

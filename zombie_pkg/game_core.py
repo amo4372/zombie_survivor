@@ -575,11 +575,6 @@ class GameCore:
         except Exception:
             self.gacha = None
 
-        # v2.8.9 双子 Boss 接入
-        try:
-            self.twin_boss_init()
-        except Exception:
-            self.twin_boss = None
         self.selected_map_for_story = None            # 故事模式局外选定地图（None=流程）
         # 装备选择界面滚动与选中
         self.equip_weapon_scroll = 0
