@@ -1540,14 +1540,48 @@ class SkillsMixin:
             enemy._chain_cd_until = now_ms + int(self.CHAIN_PASSIVE_PER_ENEMY_CD * 1000)
             self._chain_resolving = True
             try:
-                self._chain_bfs(enemy, float(damage), cfg, set(), 0, 0)
+                self._chain_bfs(enemy, float(damage), cfg, set(), 0, 0, attacker)
             finally:
                 self._chain_resolving = False
         except Exception:
             self._chain_resolving = False
 
-    def _chain_bfs(self, src, orig_damage, cfg, visited, hop, total_hits):
-        """从 src 向外传播一层；返回累计命中数。"""
+    def _chain_hit_player(self, tgt, damage, sx, sy):
+        """连锁闪电对敌方玩家结算（PvP）。口径与 apply_area_damage 的技能 AOE 一致：
+        先过 PvP 技能倍率，再走玩家 take_damage 的技能抗性 / 无敌帧 / 击杀回调。"""
+        try:
+            dmg = float(damage)
+            try:
+                dmg = float(self._pvp_dmg_to_player(dmg, None, kind="skill"))
+            except Exception:
+                dmg *= 0.75
+            try:
+                from config import SOURCE_RESIST_SCALE as _SRC_RES
+                _resist = float(_SRC_RES.get("skill", 0.45))
+            except Exception:
+                _resist = 0.45
+            ret = tgt.take_damage(
+                dmg, damage_type="chain", from_front=False,
+                attack_x=float(sx), attack_y=float(sy),
+                bypass_dodge=True, source="player", attacker=None,
+                resist_scale=_resist)
+            try:
+                if isinstance(ret, (int, float)) and ret > 0:
+                    self.damage_numbers.append(
+                        __import__("ui_pkg.fx", fromlist=["DamageNumber"]).DamageNumber(
+                            tgt.x, tgt.y, int(ret)))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _chain_bfs(self, src, orig_damage, cfg, visited, hop, total_hits, attacker=None):
+        """从 src 向外传播一层；返回累计命中数。
+
+        目标默认是周围僵尸；PvP 下同时把敌阵营玩家纳入连锁（合作模式
+        pvp_targets 返回空，不会误伤队友）。玩家被命中后仍可作为中继，
+        继续向其周围的僵尸 / 敌方玩家传播。
+        """
         try:
             if hop >= int(cfg["hops"]) or total_hits >= self.CHAIN_PASSIVE_MAX_HITS:
                 return total_hits
@@ -1557,30 +1591,53 @@ class SkillsMixin:
                 (self.CHAIN_PASSIVE_FALLOFF ** hop)
             if jump_dmg <= 0:
                 return total_hits
+            sx = getattr(src, "x", 0.0)
+            sy = getattr(src, "y", 0.0)
             cand = []
             for e in getattr(self, "enemies", []) or []:
                 if e is src or e in visited:
                     continue
                 if not getattr(e, "alive", False) or getattr(e, "apostle_sleeping", False):
                     continue
-                dx = getattr(e, "x", 0.0) - getattr(src, "x", 0.0)
-                dy = getattr(e, "y", 0.0) - getattr(src, "y", 0.0)
+                dx = getattr(e, "x", 0.0) - sx
+                dy = getattr(e, "y", 0.0) - sy
                 d2 = dx * dx + dy * dy
                 if d2 <= radius * radius:
-                    cand.append((d2, e))
+                    cand.append((d2, e, False))
+            # PvP 敌方玩家（pvp_targets 已过滤己方 / 死亡 / 倒地 / 施法者本人）
+            player_targets = []
+            try:
+                _pvp_fn = getattr(self, "pvp_targets", None)
+                if callable(_pvp_fn):
+                    player_targets = list(_pvp_fn(attacker) or [])
+            except Exception:
+                player_targets = []
+            for pl in player_targets:
+                if pl is src or pl in visited:
+                    continue
+                if not getattr(pl, "alive", True) or getattr(pl, "downed", False):
+                    continue
+                dx = getattr(pl, "x", 0.0) - sx
+                dy = getattr(pl, "y", 0.0) - sy
+                d2 = dx * dx + dy * dy
+                if d2 <= radius * radius:
+                    cand.append((d2, pl, True))
             cand.sort(key=lambda t: t[0])
-            for _d2, tgt in cand[:self.CHAIN_PASSIVE_BRANCH]:
+            for _d2, tgt, is_player in cand[:self.CHAIN_PASSIVE_BRANCH]:
                 if total_hits >= self.CHAIN_PASSIVE_MAX_HITS:
                     break
                 visited.add(tgt)
-                try:
-                    tgt.take_damage(jump_dmg, damage_type="chain")
-                except Exception:
-                    pass
+                if is_player:
+                    self._chain_hit_player(tgt, jump_dmg, sx, sy)
+                else:
+                    try:
+                        tgt.take_damage(jump_dmg, damage_type="chain")
+                    except Exception:
+                        pass
                 self._spawn_chain_bolt(src, tgt)
                 total_hits += 1
                 total_hits = self._chain_bfs(
-                    tgt, orig_damage, cfg, visited, hop + 1, total_hits)
+                    tgt, orig_damage, cfg, visited, hop + 1, total_hits, attacker)
         except Exception:
             pass
         return total_hits

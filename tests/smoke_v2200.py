@@ -198,8 +198,20 @@ revive(p1)
 give(p2, SkillType.CHAIN_LIGHTNING, 3, "连锁闪电")
 p2.facing_angle = math.degrees(math.atan2(p1.y - p2.y, p1.x - p2.x))
 _hp0 = p1.hp
-g._use_skill_p2(SkillType.CHAIN_LIGHTNING)
-check(p1.hp < _hp0, "P2 连锁闪电伤到敌方玩家", (p1.hp, _hp0))
+# v2.22.8 连锁闪电被动化：主动入口为空实现；命中僵尸时向周围连锁，PvP 下波及敌方玩家。
+_zc = Enemy(p2.x - 40, p2.y, EnemyType.ZOMBIE_NORMAL, 1)
+_zc._last_hit_player = p2
+g.enemies = [_zc]
+g._on_enemy_damage_hook(_zc, 100.0, "bullet")
+check(p1.hp < _hp0, "P2 连锁闪电（被动连锁）伤到敌方玩家", (round(p1.hp, 1), _hp0))
+# 旧主动入口保留为安全空实现：不报错、不直接扣血
+_hp1 = p1.hp
+try:
+    g._use_skill_p2(SkillType.CHAIN_LIGHTNING)
+    _active_ok = (p1.hp == _hp1)
+except Exception:
+    _active_ok = False
+check(_active_ok, "连锁闪电旧主动入口安全停用（被动化）")
 
 revive(p1)
 give(p2, SkillType.PHANTOM_STRIKE, 3, "幻影打击")

@@ -12,6 +12,8 @@
   7. 模仿者 Boss 完全移除（无方法/无模块/刷怪与开发者面板无入口，枚举仅休眠兼容）。
   8. 近战特效精简（每刀单段、无飞行剑气）。
   9. 图鉴与成就文案同步。
+ 10. 更新器资产选择：优先 *_update.zip，排除 Windows 绿色版/源码/APK/EXE，
+     修复 GitHub 资产字典序导致“取第一个 zip”误下完整包的问题。
 
 跑法（无头，默认不实例化 Game，秒级）：
     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 tests/smoke_v2228.py
@@ -422,9 +424,51 @@ chk("成就 apostle_hunter 改为沉睡口径", "令4位伪神使徒同时沉睡
 chk("成就进度按同波峰值统计", "apostle_max_concurrent_sleep" in _rec_src)
 chk("新增 apostle_revive_witness 成就", "apostle_revive_witness" in _rec_src)
 
-# ============================================================ 10. 可选 Game 集成
+# ============================================================ 10. 更新器资产选择
+sec("10. 更新器资产选择（防误下 Windows 绿色版/源码包）")
+try:
+    import updater as _upd  # noqa: E402
+    # 与 v2.22.8 GitHub Release 实际返回顺序一致（assets 按名称字典序）：
+    # 大写 Z 开头的 Setup/绿色版排在小写 zombie_ 之前，源码又排在 _update 之前。
+    _real_assets = [
+        {"name": "ZombieSurvivor-Setup-v2.22.8.exe", "size": 187893424},
+        {"name": "ZombieSurvivor-windows-x64.zip", "size": 196627583},
+        {"name": "zombie_survivor_android_v2.22.8.apk", "size": 92298160},
+        {"name": "zombie_survivor_v2.22.8_source.zip", "size": 50866344},
+        {"name": "zombie_survivor_v2.22.8_update.zip", "size": 43828079},
+    ]
+    _picked = _upd._pick_update_asset(_real_assets, "2.22.8")
+    chk("真实资产序下选中 _update.zip",
+        _picked is not None and _picked["name"] == "zombie_survivor_v2.22.8_update.zip",
+        _picked.get("name") if _picked else "None")
+    chk("不会误选 Windows 绿色版",
+        _picked is not None and "windows" not in _picked["name"].lower())
+    chk("不会误选源码包",
+        _picked is not None and "source" not in _picked["name"].lower())
+    _picked2 = _upd._pick_update_asset(_real_assets, "2.22.9")
+    chk("版本号不匹配仍回退选 _update.zip",
+        _picked2 is not None and _picked2["name"].endswith("_update.zip"))
+    _only_full = [a for a in _real_assets if a["name"].endswith(".zip") and
+                  ("windows" in a["name"].lower() or "source" in a["name"].lower())]
+    chk("仅剩绿色版/源码 zip 时返回 None（不误下完整包）",
+        _upd._pick_update_asset(_only_full, "2.22.8") is None)
+    chk("旧版单 zip 布局（x.zip）仍兼容",
+        _upd._pick_update_asset([{"name": "x.zip"}], "2.5.7") is not None)
+    chk("空资产返回 None", _upd._pick_update_asset([], "2.22.8") is None)
+    with open(os.path.join(_root, "updater.py"), encoding="utf-8") as _f:
+        _upd_src = _f.read()
+    chk("check_for_updates 走统一选择器",
+        "_pick_update_asset(assets, latest_version)" in _upd_src)
+    chk("download_version_zip 走统一选择器",
+        '_pick_update_asset(_r.get("assets", []), version)' in _upd_src)
+    chk("旧的“取第一个 zip”循环已移除",
+        "如果没找到特定名称的，取第一个zip" not in _upd_src)
+except Exception as _e:  # noqa: BLE001
+    chk("更新器资产选择测试导入/执行", False, repr(_e))
+
+# ============================================================ 11. 可选 Game 集成
 if os.environ.get("ZOMBIE_RUN_GAME") == "1":
-    sec("10. 完整 Game 实例化（慢，可选）")
+    sec("11. 完整 Game 实例化（慢，可选）")
     try:
         import main as _main  # noqa: E402
         g = _main.Game()

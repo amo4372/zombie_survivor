@@ -191,6 +191,71 @@ def _gh_proxy_url(url, mirror=None):
     return url
 
 
+# 完整安装包 / 源码 / 平台包的资产名特征：这些 zip 不是游戏内热更新包。
+# GitHub Release 的 assets 按名称字典序返回，大写开头的 Windows 绿色版
+# （ZombieSurvivor-windows-x64.zip）会排在小写的 *_update.zip 前面，
+# 旧版“取第一个 zip”的逻辑会误下 180MB+ 的完整包甚至源码包。
+_NON_UPDATE_ASSET_MARKERS = (
+    "source", "src.zip", "windows", "portable", "setup", "installer",
+    "android", "linux", "macos", "darwin", "appimage", ".apk", ".exe",
+)
+
+
+def _asset_is_full_package(name_lower):
+    return any(marker in name_lower for marker in _NON_UPDATE_ASSET_MARKERS)
+
+
+def _pick_update_asset(assets, version=None):
+    """从 Release 资产中选出游戏内热更新 zip（不依赖 GitHub 返回顺序）。
+
+    优先级：
+      1. 文件名以 ``_update.zip`` 结尾且版本匹配（若提供 version）；
+      2. 任意 ``_update.zip``（版本号缺失 / 不匹配时的兜底）；
+      3. 名字含 update、且不是完整安装包 / 源码 / 平台包的 zip；
+      4. 第一个“非完整包”的 zip（兼容旧发布仅提供一个游戏 zip 的布局）；
+      5. 只剩完整安装包 / 源码时返回 None，绝不把它们当热更新包下载。
+    """
+    if not assets:
+        return None
+
+    def _name(asset):
+        return str(asset.get("name", "") or "").lower()
+
+    zips = [a for a in assets if _name(a).endswith(".zip")]
+    if not zips:
+        return None
+
+    def _version_matches(name):
+        if not version:
+            return True
+        want = str(version).lstrip("v").strip()
+        if not want:
+            return True
+        compact = name.replace(" ", "")
+        return ("v" + want) in compact or want in compact
+
+    # 1) 版本匹配的标准更新包
+    for asset in zips:
+        name = _name(asset)
+        if name.endswith("_update.zip") and _version_matches(name):
+            return asset
+    # 2) 任意标准更新包
+    for asset in zips:
+        if _name(asset).endswith("_update.zip"):
+            return asset
+    # 3) 名字带 update 的非完整包
+    for asset in zips:
+        name = _name(asset)
+        if "update" in name and not _asset_is_full_package(name):
+            return asset
+    # 4) 第一个非完整包 zip（兼容旧发布布局，如单个 x.zip）
+    for asset in zips:
+        if not _asset_is_full_package(_name(asset)):
+            return asset
+    # 5) 没有可热更新的包
+    return None
+
+
 def check_for_updates(timeout=6):
     """
     检查GitHub最新版本
@@ -230,22 +295,14 @@ def check_for_updates(timeout=6):
         changelog = data.get("body", "") or ""
         assets = data.get("assets", [])
 
-        # 找到zip包（优先选择包含游戏包名的）
+        # 选择游戏内热更新包：显式优先 *_update.zip，排除 Windows 绿色版 /
+        # 源码 / APK / EXE 等完整包。GitHub 资产按名称字典序返回，不能取第一个 zip。
         download_url = None
         _asset_size = 0
-        for asset in assets:
-            name = asset.get("name", "").lower()
-            if name.endswith('.zip') and ('zombie' in name or 'survivor' in name or 'game' in name or 'update' in name):
-                download_url = _asset_url(asset.get("browser_download_url"))
-                _asset_size = int(asset.get("size", 0) or 0)
-                break
-        # 如果没找到特定名称的，取第一个zip
-        if not download_url:
-            for asset in assets:
-                if asset.get("name", "").lower().endswith('.zip'):
-                    download_url = _asset_url(asset.get("browser_download_url"))
-                    _asset_size = int(asset.get("size", 0) or 0)
-                    break
+        _picked_asset = _pick_update_asset(assets, latest_version)
+        if _picked_asset:
+            download_url = _asset_url(_picked_asset.get("browser_download_url"))
+            _asset_size = int(_picked_asset.get("size", 0) or 0)
 
         # 如果release没有assets，尝试源码包
         if not download_url:
@@ -261,12 +318,10 @@ def check_for_updates(timeout=6):
                     latest_version = _alt[0]
                     changelog = _alt_data.get("body", "") or changelog
                     _assets2 = _alt_data.get("assets", [])
-                    for _a2 in _assets2:
-                        _n2 = str(_a2.get("name", "")).lower()
-                        if _n2.endswith(".zip"):
-                            download_url = _asset_url(_a2.get("browser_download_url"))
-                            _asset_size = int(_a2.get("size", 0) or 0)
-                            break
+                    _picked2 = _pick_update_asset(_assets2, _alt[1])
+                    if _picked2:
+                        download_url = _asset_url(_picked2.get("browser_download_url"))
+                        _asset_size = int(_picked2.get("size", 0) or 0)
                     changelog = "（已跳过标记为异常的旧版本）\n" + changelog
         except Exception:
             pass
@@ -509,13 +564,10 @@ def download_version_zip(version, progress_cb=None):
     """下载指定版本的全量更新包，返回本地路径或 None"""
     try:
         _r = _release_api(f"/releases/tags/{version if str(version).startswith('v') else 'v' + str(version)}")
-        _url = None
-        for _a in _r.get("assets", []):
-            if str(_a.get("name", "")).lower().endswith(".zip"):
-                _url = _asset_url(_a.get("browser_download_url"))
-                break
-        if not _url:
+        _picked = _pick_update_asset(_r.get("assets", []), version)
+        if not _picked:
             return None
+        _url = _asset_url(_picked.get("browser_download_url"))
         return download_update(_url, progress_callback=progress_cb, version=version)
     except Exception:
         return None
