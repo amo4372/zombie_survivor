@@ -28,7 +28,13 @@ class Player:
         self.hp = 100
         self.alive = True
         self.downed = False
-        self.downed_timer = 0.0    # 倒地时长（救援/自动复活用）
+        self.downed_timer = 0.0    # 倒地时长（第一阶段：可爬行的倒地，30s）
+        # v2.22.8 倒地两阶段：downed=True 时，bleedout=False=可爬行倒地；
+        # 30s 未救起 → bleedout=True 进入 60s 濒死（无法爬行）。
+        # dying_chance_used 为「整场对局一次」的濒死机会标记（跨复活保留，开新局重置）。
+        self.bleedout = False
+        self.bleedout_timer = 0.0
+        self.dying_chance_used = False
         # v2.5.0/v2.5.5 PvP 钩爪勾取玩家：被勾状态 + 打断绳索 QTE（0.8s 内单击绳索附近扇形即打断）
         self.grappled = False          # 被敌方钩爪勾中（位置由钩爪控制，禁用输入移动）
         self.qte_window = 0.0          # QTE 剩余时间（秒，0.8s）
@@ -384,10 +390,30 @@ class Player:
                 sprinting = False
         except Exception:
             pass
-        # 倒地状态处理（单人模式倒地即死亡）
+        # 倒地状态处理（v2.22.8 两阶段：倒地可爬行 / 濒死不能动）
         if self.downed:
             self.hp = 0
             self.alive = False
+            # 第一阶段（未濒死）允许以约 30% 速度缓慢爬行；濒死阶段完全无法移动。
+            # 只做带碰撞的位移，跳过战斗/Buff/体力等常规更新。
+            if not getattr(self, "bleedout", False) and (abs(move_x) > 0.01 or abs(move_y) > 0.01):
+                try:
+                    _cl = 0.30
+                    _nx = self.x + move_x * self.speed * self.speed_mult * _cl * dt * 60
+                    _ny = self.y + move_y * self.speed * self.speed_mult * _cl * dt * 60
+                    if world is not None:
+                        _rx = pygame.Rect(_nx - self.size, self.y - self.size,
+                                           self.size * 2, self.size * 2)
+                        _ry = pygame.Rect(self.x - self.size, _ny - self.size,
+                                          self.size * 2, self.size * 2)
+                        if not world.check_collision(_rx):
+                            self.x = _nx
+                        if not world.check_collision(_ry):
+                            self.y = _ny
+                    else:
+                        self.x, self.y = _nx, _ny
+                except Exception:
+                    pass
             return
 
         # ---- v2.9.12：状态 DOT 与格挡状态机每帧推进 ----

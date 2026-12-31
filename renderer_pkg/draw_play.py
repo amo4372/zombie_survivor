@@ -533,16 +533,23 @@ class PlayMixin:
             prog = max(0.0, min(1.0, getattr(player, 'rescue_progress', 0) / 2.5))
             pygame.draw.rect(self.screen, (240, 220, 80), (bx, rect.y + int(148 * scale), int(bar_w * prog), int(10 * scale)))
             pygame.draw.rect(self.screen, (255, 255, 255), (bx, rect.y + int(148 * scale), bar_w, int(10 * scale)), 1)
-            # v2.8.8：倒地时间延长到 45s 后，必须显示**还剩多久**，
-            # 否则队友无法判断来不来得及。低血量时红色闪烁提醒。
-            _dmax = float(getattr(g, 'DOWNED_DEATH_TIME', 45.0) or 45.0)
-            _dleft = max(0.0, _dmax - float(getattr(player, 'downed_timer', 0.0) or 0.0))
-            _urgent = _dleft <= 10.0
+            # v2.22.8：两阶段倒计时——倒地爬行 30s / 濒死 60s，低时间红色闪烁。
+            _bleed = bool(getattr(player, 'bleedout', False))
+            if _bleed:
+                _dmax = float(getattr(g, 'BLEEDOUT_TIME', 60.0) or 60.0)
+                _dt = float(getattr(player, 'bleedout_timer', 0.0) or 0.0)
+                _stage_txt = "濒死·无法爬行"
+            else:
+                _dmax = float(getattr(g, 'CRAWL_DOWN_TIME', 30.0) or 30.0)
+                _dt = float(getattr(player, 'downed_timer', 0.0) or 0.0)
+                _stage_txt = "倒地·可爬行"
+            _dleft = max(0.0, _dmax - _dt)
+            _urgent = _dleft <= (15.0 if _bleed else 10.0)
             _blink = (int(pygame.time.get_ticks() / 250) % 2 == 0)
-            _col = (255, 90, 90) if (_urgent and _blink) else (240, 230, 120)
+            _col = (255, 90, 90) if (_urgent and _blink) else ((255, 150, 120) if _bleed else (240, 230, 120))
             _pct2 = int(max(0.0, min(1.0, _dleft / max(0.01, _dmax))) * 100)
             dtxt = g.font_small.render(
-                f"倒地 · 队友靠近救援 ({int(_dleft)}s / {int(_dmax)}s)", True, _col)
+                f"{_stage_txt} · 队友靠近救援 ({int(_dleft)}s / {int(_dmax)}s)", True, _col)
             self.screen.blit(dtxt, (bx, rect.y + int(160 * scale)))
             # 剩余时间条（与救援进度条区分：这条是"还能撑多久"）
             _ty2 = rect.y + int(176 * scale)
@@ -556,6 +563,99 @@ class PlayMixin:
             except Exception:
                 _slot = 1 if label == "P1" else 2
             self._draw_touch_controls_split(g, _slot)
+
+    def _draw_skill_block_overlay(self, caster, player, skill_type, scale):
+        """技能被使徒封印时，在释放按钮上画「锁链 + 挂锁」（纯图元，不依赖字体）。"""
+        try:
+            import math as _m
+            g = self.game
+            if skill_type is None or player is None or caster is None:
+                return
+            if not hasattr(g, "_skill_block_reason"):
+                return
+            reason = g._skill_block_reason(player, skill_type)
+            if reason != "seal":
+                return
+            cx, cy, r = caster.get_scaled_pos(scale)
+            try:
+                r *= max(0.5, min(2.0, float(getattr(caster, "size_scale", 1.0) or 1.0)))
+            except Exception:
+                pass
+            cx, cy, r = int(cx), int(cy), max(14, int(r))
+
+            # 暗色圆形遮罩
+            _pad = 6
+            veil = pygame.Surface((r * 2 + _pad * 2, r * 2 + _pad * 2),
+                                  pygame.SRCALPHA)
+            pygame.draw.circle(veil, (16, 24, 48, 168),
+                               (r + _pad, r + _pad), r + _pad)
+            self.screen.blit(veil, (cx - r - _pad, cy - r - _pad))
+
+            steel = (188, 206, 240)
+            steel_dark = (86, 104, 150)
+            blue = (120, 168, 255)
+
+            # 蓝色脉冲外圈
+            try:
+                _pulse = 0.5 + 0.5 * _m.sin(pygame.time.get_ticks() / 260.0)
+                pygame.draw.circle(self.screen,
+                                   (int(110 + 40 * _pulse), int(150 + 40 * _pulse), 255),
+                                   (cx, cy), r + 2, max(2, int(r * 0.10)))
+            except Exception:
+                pygame.draw.circle(self.screen, blue, (cx, cy), r + 2,
+                                   max(2, int(r * 0.10)))
+
+            def _chain_link(x, y, ang, ll, ww, col):
+                # 单个链节：描边椭圆，按角度旋转（相邻链节转 90 度形成咬合）
+                lw = max(2, int(r * 0.075))
+                surf = pygame.Surface((int(ll) + 6, int(ww) + 6),
+                                      pygame.SRCALPHA)
+                pygame.draw.ellipse(surf, col, (3, 3, int(ll), int(ww)), lw)
+                rot = pygame.transform.rotate(surf, -_m.degrees(ang))
+                self.screen.blit(rot, rot.get_rect(center=(int(x), int(y))))
+
+            # 两条对角锁链交叉
+            _L = r * 0.82
+            _gap = r * 0.30
+            _n = max(4, int((2.0 * _L) / _gap) + 1)
+            for _ang in (_m.radians(45), _m.radians(-45)):
+                dx, dy = _m.cos(_ang), _m.sin(_ang)
+                for i in range(_n):
+                    t = -_L + (2.0 * _L) * i / max(1, _n - 1)
+                    lx = cx + dx * t
+                    ly = cy + dy * t
+                    link_ang = _ang + (_m.pi / 2.0 if i % 2 else 0.0)
+                    _chain_link(lx + 1, ly + 2, link_ang,
+                                r * 0.34, r * 0.20, steel_dark)
+                    _chain_link(lx, ly, link_ang,
+                                r * 0.34, r * 0.20, steel)
+
+            # 中央挂锁：锁梁（弧）+ 锁体（圆角矩形）+ 钥匙孔
+            bw, bh = r * 0.60, r * 0.48
+            bx0, by0 = cx - bw / 2, cy - bh * 0.02
+            shackle_r = bw * 0.30
+            try:
+                pygame.draw.arc(self.screen, steel,
+                                (cx - shackle_r, by0 - shackle_r * 1.25,
+                                 shackle_r * 2, shackle_r * 2.2),
+                                _m.pi, 2 * _m.pi, max(3, int(r * 0.10)))
+            except Exception:
+                pass
+            body_rect = pygame.Rect(int(bx0), int(by0), int(bw), int(bh))
+            pygame.draw.rect(self.screen, (70, 104, 178), body_rect,
+                             border_radius=max(3, int(r * 0.10)))
+            pygame.draw.rect(self.screen, steel, body_rect,
+                             max(2, int(r * 0.07)),
+                             border_radius=max(3, int(r * 0.10)))
+            pygame.draw.circle(self.screen, (20, 30, 60),
+                               (cx, int(by0 + bh * 0.42)),
+                               max(2, int(r * 0.085)))
+            pygame.draw.rect(self.screen, (20, 30, 60),
+                             (cx - max(1, int(r * 0.03)),
+                              int(by0 + bh * 0.42),
+                              max(2, int(r * 0.06)), int(bh * 0.26)))
+        except Exception:
+            pass
 
     def _draw_touch_controls_split(self, g, slot=1):
         """把触控控件画进对应视口（slot=1 用 P1 控件；2-4 用该槽位的控件字典）"""
@@ -582,6 +682,7 @@ class PlayMixin:
             _sobj = pl.skill_tree.get_skill(_sk) if _sk else None
             g.skill_selector.draw(self.screen, fs, _sobj.name if _sobj else "空", _sobj.icon_color if _sobj else BLUE, scale)
             g.skill_caster.draw(self.screen, fs, _sk, _sobj.name if _sobj else "空", _sobj.icon_color if _sobj else ORANGE, scale)
+            self._draw_skill_block_overlay(g.skill_caster, pl, _sk, scale)
             # 投掷（与单机同款：缩写+数量角标）
             _tt = g.selected_throwable
             _t_abbr = {"incendiary": "燃", "smoke": "烟", "cluster": "束", "emp": "E"}.get(_tt, "投")
@@ -625,6 +726,7 @@ class PlayMixin:
             if c2.get("skill_caster") is not None:
                 c2["skill_caster"].draw(self.screen, fs, _sk, _sobj.name if _sobj else "空",
                                         _sobj.icon_color if _sobj else ORANGE, scale)
+                self._draw_skill_block_overlay(c2["skill_caster"], pl, _sk, scale)
             _tt = g.slot_selected_throwable(slot) if hasattr(g, 'slot_selected_throwable') else "incendiary"
             _t_abbr = {"incendiary": "燃", "smoke": "烟", "cluster": "束", "emp": "E"}.get(_tt, "投")
             _t_col = g.throwable_colors.get(_tt, ORANGE)
@@ -860,6 +962,30 @@ class PlayMixin:
                                  (int(_x - _cs * 0.34), int(_y - _cs), max(2, int(_cs * 0.68)), _cs * 2))
                 pygame.draw.rect(self.screen, (60, 190, 120),
                                  (int(_x - _cs), int(_y - _cs * 0.34), _cs * 2, max(2, int(_cs * 0.68))))
+                # v2.22.8：移动治疗机器人——履带 + 朝向眼灯；救援中画绿色脉冲环/光束
+                if pod.get("robot", True):
+                    _face = 1 if int(pod.get("face", 1) or 1) >= 0 else -1
+                    _tw = max(3, int(_cr * 0.55))
+                    _ty = int(_y + _cr * 0.72)
+                    pygame.draw.rect(self.screen, (40, 56, 50),
+                                     (int(_x - _cr * 0.95), _ty, _tw, max(3, int(_cr * 0.34))),
+                                     border_radius=2)
+                    pygame.draw.rect(self.screen, (40, 56, 50),
+                                     (int(_x + _cr * 0.40), _ty, _tw, max(3, int(_cr * 0.34))),
+                                     border_radius=2)
+                    _eye_x = int(_x + _face * _cr * 0.34)
+                    pygame.draw.circle(self.screen, (150, 255, 200),
+                                      (_eye_x, int(_y - _cr * 0.18)), max(1, int(_cr * 0.16)))
+                    if pod.get("rescuing"):
+                        _rr = _cr + 5 + int(3 * math.sin(_tick * 8))
+                        pygame.draw.circle(self.screen, (140, 255, 180),
+                                           (int(_x), int(_y)), _rr, max(1, int(2 * scale)))
+                        # 救援十字上浮
+                        _fy = _y - _cr - 8 - (int(_tick * 18) % 10)
+                        pygame.draw.rect(self.screen, (180, 255, 200),
+                                         (int(_x - 1), int(_fy - 4), 2, 8))
+                        pygame.draw.rect(self.screen, (180, 255, 200),
+                                         (int(_x - 4), int(_fy - 1), 8, 2))
                 # 剩余时间条
                 _left = max(0.0, float(pod.get('timer', 0.0) or 0.0))
                 _bw = int(46 * scale)
@@ -1190,6 +1316,22 @@ class PlayMixin:
                     or getattr(enemy, 'skill_telegraph', 0) > 0
                     or getattr(enemy, 'special_windup_timer', 0) > 0):
                 self._draw_skill_warning(enemy, cam_x, cam_y, scale)
+            # v2.22.7-internal5：沉睡使徒（血量归 0 待复苏）——蓝色护罩 + 沉睡字样
+            if getattr(enemy, "apostle_sleeping", False):
+                try:
+                    _px = int((enemy.x - cam_x) * scale)
+                    _py = int((enemy.y - cam_y) * scale)
+                    _r = int((getattr(enemy, "size", 26) + 12) * scale)
+                    _ov = pygame.Surface((_r * 2 + 8, _r * 2 + 8), pygame.SRCALPHA)
+                    pygame.draw.circle(_ov, (120, 150, 255, 72), (_r + 4, _r + 4), _r)
+                    pygame.draw.circle(_ov, (175, 200, 255, 210),
+                                       (_r + 4, _r + 4), _r, max(2, int(2 * scale)))
+                    self.screen.blit(_ov, (_px - _r - 4, _py - _r - 4))
+                    _zt = self.game.font_small.render("沉睡 Zzz", True, (200, 218, 255))
+                    self.screen.blit(_zt, _zt.get_rect(
+                        center=(_px, _py - _r - int(12 * scale))))
+                except Exception:
+                    pass
 
         # v2.5.5 PvP 被勾玩家 打断绳索 QTE（0.8s：单击绳索对称轴扇形即打断；绳索线 + 扇形提示 + 倒计时 + 成败反馈）
         try:
@@ -1385,12 +1527,18 @@ class PlayMixin:
                     pygame.draw.rect(self.screen, (30, 30, 40), (_px - _wid // 2, _ty, _wid, int(4 * scale)))
                     pygame.draw.rect(self.screen, (80, 220, 100) if _same else (240, 70, 70),
                                     (_px - _wid // 2, _ty, int(_wid * _hp / _hpm), int(4 * scale)))
-                    # 倒地：黄色倒计时 + 救援进度
+                    # 倒地/濒死：阶段标签 + 剩余倒计时 + 救援进度
                     if getattr(p, 'downed', False):
-                        dtag = self.game.font_small.render("倒地", True, (240, 230, 120))
+                        _b2 = bool(getattr(p, 'bleedout', False))
+                        _cmax2 = 60.0 if _b2 else 30.0
+                        _ct2 = float(getattr(p, 'bleedout_timer', 0.0) if _b2
+                                     else getattr(p, 'downed_timer', 0.0) or 0.0)
+                        _left2 = max(0.0, _cmax2 - _ct2)
+                        dtag = self.game.font_small.render(
+                            "濒死" if _b2 else "倒地", True,
+                            (255, 120, 120) if _b2 else (240, 230, 120))
                         self.screen.blit(dtag, (_px - dtag.get_width() // 2, _ty - int(22 * scale)))
-                        _dleft = max(0, getattr(p, 'downed_timer', 0))
-                        _dtt = self.game.font_small.render(f"{_dleft:.0f}s", True, (240, 200, 90))
+                        _dtt = self.game.font_small.render(f"{_left2:.0f}s", True, (255, 150, 120) if _b2 else (240, 200, 90))
                         self.screen.blit(_dtt, (_px + _wid // 2 + 2, _ty - int(22 * scale)))
                         _rp = max(0.0, min(1.0, getattr(p, 'rescue_progress', 0) / 2.5))
                         pygame.draw.rect(self.screen, (90, 80, 30), (_px - _wid // 2, _ty + int(5 * scale), _wid, int(4 * scale)))
@@ -1750,6 +1898,23 @@ class PlayMixin:
             pygame.draw.circle(ring_surf, (240, 190, 255, alpha), (cc, cc), cr - 3, max(1, sr["width"] // 3))
             self.screen.blit(ring_surf, (cxp - cc, cyp - cc))
 
+        # v2.22.7-internal6：连锁闪电被动电弧（世界坐标折线，随生命淡出）
+        try:
+            for _cb in getattr(self.game, "chain_bolts", []):
+                _pts = _cb.get("pts") or []
+                if len(_pts) < 2:
+                    continue
+                _f = max(0.0, min(1.0, float(_cb.get("life", 0.0)) /
+                                  max(0.0001, float(_cb.get("max", 0.16)))))
+                _sp = [(int((px - cam_x) * scale), int((py - cam_y) * scale))
+                       for px, py in _pts]
+                _w_out = max(1, int((2 + 3 * _f) * scale))
+                _w_in = max(1, int((1 + 1.6 * _f) * scale))
+                pygame.draw.lines(self.screen, (255, 205, 70), False, _sp, _w_out)
+                pygame.draw.lines(self.screen, (255, 252, 214), False, _sp, _w_in)
+        except Exception:
+            pass
+
         # v2.0.19 BOSS 锁定必中警告：蓄力期间红色锁定线 + 玩家头顶警告
         try:
             locks = getattr(self.game, "boss_lock_marks", None)
@@ -1879,6 +2044,8 @@ class PlayMixin:
                 self.game.skill_caster.draw(self.screen, self.game.font_small,
                     (self.game.selected_skill if _owned else None),
                     skill_name, skill_color, scale)
+                self._draw_skill_block_overlay(self.game.skill_caster, player,
+                                       self.game.selected_skill if _owned else None, scale)
 
             # 投掷物释放按钮（触控端）
             if hasattr(self.game, 'throwable_caster') and self.game.throwable_caster and self.game.throwable_caster.visible:
@@ -2055,6 +2222,31 @@ class PlayMixin:
                                      (0, 0, _bw, _bh), max(1, int(2 * scale)))
                     self.screen.blit(_bs, (_bx, _by))
                     self.screen.blit(_txt, _txt.get_rect(center=(_bx + _bw // 2, _by + _bh // 2)))
+            except Exception:
+                pass
+            # v2.22.7-internal5：伪神使徒封印进度（每个分屏视口都显示，P1-P4 一致）
+            try:
+                if hasattr(self.game, "_apostle_seal_state"):
+                    _seal = self.game._apostle_seal_state()
+                    if _seal:
+                        _total, _sleep = int(_seal[0]), int(_seal[1])
+                        _locked_pct = int(round(100.0 * (_total - _sleep) / max(1, _total)))
+                        _label = "使徒封印 - 技能封锁 %d%%（沉睡 %d/%d）" % (
+                            _locked_pct, _sleep, _total)
+                        _ftxt = self.game.font_small.render(_label, True, (205, 222, 255))
+                        _pad_x, _pad_y = 12, 7
+                        _bw = _ftxt.get_width() + _pad_x * 2
+                        _bh = _ftxt.get_height() + _pad_y * 2
+                        _sw_cur, _ = self.screen.get_size()
+                        _bx = max(0, _sw_cur // 2 - _bw // 2)
+                        _by = int(82 * scale)
+                        _pill = pygame.Surface((_bw, _bh), pygame.SRCALPHA)
+                        _pill.fill((18, 28, 66, 196))
+                        pygame.draw.rect(_pill, (120, 165, 255, 235),
+                                         (0, 0, _bw, _bh),
+                                         max(1, int(2 * scale)), border_radius=9)
+                        self.screen.blit(_pill, (_bx, _by))
+                        self.screen.blit(_ftxt, (_bx + _pad_x, _by + _pad_y))
             except Exception:
                 pass
             # v2.9.33：小地图/全屏地图整体移除（用户要求先去掉），

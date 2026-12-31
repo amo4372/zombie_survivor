@@ -123,6 +123,89 @@ class SpawnMixin:
         except Exception:
             return _cx, _cy
 
+    def _revive_safe_position(self, x, y, size=18.0):
+        """被救起 / 复活时的落点：**优先原地不动**，只在确实越界或卡墙时就近修正。
+
+        与 ``safe_spawn_point`` 的关键区别：后者是"出生点摆放"，会做随机角度
+        散布、螺旋推离，失败还兜底到地图/毒圈中心；复活时直接复用它，会把
+        刚被救起的玩家瞬移到几十~几千像素外（用户反馈"救活后瞬移"）。
+
+        本方法：
+          1. 仅做地图边界夹取；
+          2. PvP 毒圈只有在**真的在圈外**时才拉回圈边（用真实半径，不缩到 0.68）；
+          3. 原地能站就原样返回（倒地位置通常就是队友救援点，不该移动）；
+          4. 原地卡墙才在很小半径内找最近安全点；找不到就就近螺旋采样；
+          5. 任何兜底都限定在倒地位置附近，绝不跳到地图中心。
+        """
+        try:
+            _x, _y = float(x), float(y)
+            _wx = getattr(self, "world", None)
+            _size = max(12.0, float(size or 18.0))
+
+            # 1) 地图边界
+            if _wx is not None:
+                try:
+                    _x, _y = _wx.clamp_position(_x, _y, _size)
+                except Exception:
+                    _ms = float(getattr(_wx, "map_size", 12000.0) or 12000.0)
+                    _x = max(60.0, min(_ms - 60.0, _x))
+                    _y = max(60.0, min(_ms - 60.0, _y))
+            else:
+                _x = max(60.0, min(11940.0, _x))
+                _y = max(60.0, min(11940.0, _y))
+
+            # 2) PvP 毒圈：圈外才拉，且用真实半径（留 40px 边距）
+            try:
+                _z = getattr(self, "pvp_zone", None)
+                if _z and getattr(getattr(self, "config", None), "pvp_enabled", False):
+                    _cx = float(_z.get("cx", _x))
+                    _cy = float(_z.get("cy", _y))
+                    _r = max(120.0, float(_z.get("r", 0.0)) - 40.0)
+                    _dx, _dy = _x - _cx, _y - _cy
+                    _d = math.hypot(_dx, _dy)
+                    if _d > _r and _d > 1e-6:
+                        _k = _r / _d
+                        _x, _y = _cx + _dx * _k, _cy + _dy * _k
+            except Exception:
+                pass
+
+            if _wx is None:
+                return _x, _y
+
+            # 3) 原地安全 → 完全保留
+            try:
+                if _wx.is_position_safe(_x, _y, _size):
+                    return _x, _y
+            except Exception:
+                return _x, _y
+
+            # 4) 卡墙：小半径螺旋找最近安全点（find_safe_position 自身只搜到 150）
+            for _rad in (24, 48, 80, 120, 160):
+                try:
+                    _nx, _ny = _wx.find_safe_position(_x, _y, _size, _rad)
+                    if _wx.is_position_safe(_nx, _ny, _size):
+                        return _nx, _ny
+                except Exception:
+                    continue
+
+            # 5) 仍失败：在倒地位置附近做黄金角螺旋，绝不远跳
+            for _i in range(1, 25):
+                _ang = _i * 2.39996323
+                _rr = 12.0 * _i
+                _tx = _x + math.cos(_ang) * _rr
+                _ty = _y + math.sin(_ang) * _rr
+                try:
+                    if _wx.is_position_safe(_tx, _ty, _size):
+                        return _tx, _ty
+                except Exception:
+                    return _tx, _ty
+            return _x, _y
+        except Exception:
+            try:
+                return float(x), float(y)
+            except Exception:
+                return x, y
+
     # ==================== 环形刷怪点 ====================
     def spawn_ring_point(self, cx, cy, dmin, dmax, size=26.0,
                          avoid_bush=False, min_gap=0.0, tries=14):

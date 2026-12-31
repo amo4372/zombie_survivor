@@ -336,6 +336,12 @@ class SkillsMixin:
             pass
         if not self.player:
             return False
+        # v2.22.8：被模仿者偷走的技能禁止释放（按钮同时画叉）
+        try:
+            if self._skill_seal_block_cast(self.player, skill_type):
+                return False
+        except Exception:
+            pass
         # v2.8.8：无畏冲锋期间禁用技能释放键
         if self._charge_locked(self.player):
             return self._blocked_by_charge("使用技能", self.player)
@@ -413,6 +419,12 @@ class SkillsMixin:
             return False
         if not self.player.can_act():
             return False
+        # v2.22.8：被模仿者偷走的技能禁止释放
+        try:
+            if self._skill_seal_block_cast(self.player, skill_type):
+                return False
+        except Exception:
+            pass
         # v2.15.4：持续施法中只锁**这个技能本身**，其他技能照常可用
         if self._channel_blocked(self.player, skill_type):
             return False
@@ -1478,7 +1490,135 @@ class SkillsMixin:
             pass
         return True
 
+    # ============================================================
+    # 连锁闪电·被动（v2.22.7-internal6）
+    # 攻击命中僵尸时，以「本次伤害的一定比例」向周围僵尸连锁；
+    # 被连锁的僵尸可继续传播，跳数有上限，每跳按衰减系数递减。
+    # ============================================================
+    CHAIN_PASSIVE_TABLE = {
+        1: {"hops": 3, "ratio": 0.45, "radius": 170.0},
+        2: {"hops": 4, "ratio": 0.50, "radius": 185.0},
+        3: {"hops": 5, "ratio": 0.56, "radius": 200.0},
+        4: {"hops": 6, "ratio": 0.63, "radius": 220.0},
+        5: {"hops": 7, "ratio": 0.70, "radius": 240.0},
+    }
+    CHAIN_PASSIVE_FALLOFF = 0.75      # 每多跳一层，伤害再乘 0.75
+    CHAIN_PASSIVE_BRANCH = 4          # 每个节点最多向多少个目标分叉
+    CHAIN_PASSIVE_MAX_HITS = 48       # 单次触发总命中上限，防止尸群爆炸
+    CHAIN_PASSIVE_PER_ENEMY_CD = 0.12 # 同一僵尸作为「首个被命中目标」的触发间隔（秒）
+
+    def _chain_passive_level(self, player):
+        try:
+            return int(self._player_skill_level(player, SkillType.CHAIN_LIGHTNING) or 0)
+        except Exception:
+            return 0
+
+    def _on_enemy_damage_hook(self, enemy, damage, damage_type):
+        """Enemy.take_damage 成功扣血后的全局回调（仅权威端）。
+
+        用 _chain_resolving 重入守卫 + damage_type=='chain' 双重保证：
+        连锁伤害本身不再开启新的连锁，传播由 _chain_bfs 显式递归完成。
+        """
+        try:
+            if getattr(self, "_chain_resolving", False):
+                return
+            if damage_type == "chain" or enemy is None:
+                return
+            if not getattr(enemy, "alive", False) or getattr(enemy, "apostle_sleeping", False):
+                return
+            # 同一僵尸短时间内只作为起点触发一次（霰弹多弹/DoT 节流）
+            now_ms = pygame.time.get_ticks()
+            if now_ms < float(getattr(enemy, "_chain_cd_until", 0.0) or 0.0):
+                return
+            attacker = getattr(enemy, "_last_hit_player", None)
+            if attacker is None:
+                attacker = getattr(self, "player", None)
+            lv = self._chain_passive_level(attacker)
+            if lv <= 0:
+                return
+            cfg = self.CHAIN_PASSIVE_TABLE.get(lv) or self.CHAIN_PASSIVE_TABLE[1]
+            enemy._chain_cd_until = now_ms + int(self.CHAIN_PASSIVE_PER_ENEMY_CD * 1000)
+            self._chain_resolving = True
+            try:
+                self._chain_bfs(enemy, float(damage), cfg, set(), 0, 0)
+            finally:
+                self._chain_resolving = False
+        except Exception:
+            self._chain_resolving = False
+
+    def _chain_bfs(self, src, orig_damage, cfg, visited, hop, total_hits):
+        """从 src 向外传播一层；返回累计命中数。"""
+        try:
+            if hop >= int(cfg["hops"]) or total_hits >= self.CHAIN_PASSIVE_MAX_HITS:
+                return total_hits
+            radius = float(cfg["radius"])
+            # 首跳比例作用于「原始命中伤害」，之后每跳乘衰减；不重复乘首跳比例
+            jump_dmg = float(orig_damage) * float(cfg["ratio"]) * \
+                (self.CHAIN_PASSIVE_FALLOFF ** hop)
+            if jump_dmg <= 0:
+                return total_hits
+            cand = []
+            for e in getattr(self, "enemies", []) or []:
+                if e is src or e in visited:
+                    continue
+                if not getattr(e, "alive", False) or getattr(e, "apostle_sleeping", False):
+                    continue
+                dx = getattr(e, "x", 0.0) - getattr(src, "x", 0.0)
+                dy = getattr(e, "y", 0.0) - getattr(src, "y", 0.0)
+                d2 = dx * dx + dy * dy
+                if d2 <= radius * radius:
+                    cand.append((d2, e))
+            cand.sort(key=lambda t: t[0])
+            for _d2, tgt in cand[:self.CHAIN_PASSIVE_BRANCH]:
+                if total_hits >= self.CHAIN_PASSIVE_MAX_HITS:
+                    break
+                visited.add(tgt)
+                try:
+                    tgt.take_damage(jump_dmg, damage_type="chain")
+                except Exception:
+                    pass
+                self._spawn_chain_bolt(src, tgt)
+                total_hits += 1
+                total_hits = self._chain_bfs(
+                    tgt, orig_damage, cfg, visited, hop + 1, total_hits)
+        except Exception:
+            pass
+        return total_hits
+
+    def _spawn_chain_bolt(self, a, b):
+        """生成一条带随机折点的闪电折线（世界坐标，短生命）。"""
+        try:
+            import random as _r
+            x1, y1 = float(a.x), float(a.y)
+            x2, y2 = float(b.x), float(b.y)
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy) or 1.0
+            nx, ny = -dy / length, dx / length
+            pts = [(x1, y1)]
+            segs = 5
+            for i in range(1, segs):
+                t = i / float(segs)
+                off = _r.uniform(-11.0, 11.0)
+                pts.append((x1 + dx * t + nx * off,
+                            y1 + dy * t + ny * off))
+            pts.append((x2, y2))
+            bolts = getattr(self, "chain_bolts", None)
+            if not isinstance(bolts, list):
+                bolts = []
+                self.chain_bolts = bolts
+            bolts.append({"pts": pts, "life": 0.16, "max": 0.16})
+            if len(bolts) > 80:
+                del bolts[:len(bolts) - 80]
+        except Exception:
+            pass
+
     def _skill_chain_lightning(self, angle):
+        """[已被动化] 旧的主动闪电链入口保留为空实现，防止旧调用/旧存档报错。
+
+        v2.22.7-internal6 起连锁闪电改为命中触发的被动，见 _on_enemy_damage_hook。
+        """
+        return False
+        # ---- 以下为旧主动实现（不可达，保留备查）----
         """连锁闪电（v2.9.46 重做）
 
         旧版衰减 0.7^i：第 6 跳只剩 17% 伤害，弹射 4 次封顶 —— 打群怪不如一发
@@ -1733,6 +1873,10 @@ class SkillsMixin:
             "cleanse_all": lv >= 4,
             "save_used": False,
             "owner": self.player,
+            # v2.22.8：自动跟随/救援的治疗机器人
+            "robot": True,
+            "team": int(getattr(self.player, "team_id", 0) or 0),
+            "mode": "follow", "moving": False, "rescuing": False, "face": 1,
         }
         self.medic_pods.append(pod)
         # 部署瞬间：清创 + 小口急救
@@ -3469,6 +3613,28 @@ class SkillsMixin:
                 continue
             if math.hypot(e.x - self.player.x, e.y - self.player.y) <= radius:
                 e.take_damage(dmg, damage_type="aoe")
+        # v2.22.8：死亡轮回此前只结算僵尸（self.enemies），PvP 同屏/联机时
+        # 对敌方玩家完全无伤害。这里走与近战命中敌人玩家一致的完整伤害链。
+        try:
+            if getattr(self.config, 'pvp_enabled', False):
+                _my_team = int(getattr(self.player, 'team_id', 0) or 0)
+                for _pp in self._all_players():
+                    if _pp is self.player or not getattr(_pp, 'alive', True):
+                        continue
+                    # 与 PvP 近战一致：已倒地/濒死的玩家不被这招追加收割
+                    if getattr(_pp, 'downed', False) or getattr(_pp, 'bleedout', False):
+                        continue
+                    if int(getattr(_pp, 'team_id', 0) or 0) == _my_team:
+                        continue
+                    if math.hypot(_pp.x - self.player.x, _pp.y - self.player.y) <= radius:
+                        _pp.take_damage(
+                            dmg, damage_type="aoe",
+                            attack_x=self.player.x, attack_y=self.player.y,
+                            source='player', attacker=self.player)
+                        self.damage_numbers.append(
+                            DamageNumber(_pp.x, _pp.y - 20, int(dmg), color=(210, 130, 250)))
+        except Exception:
+            pass
         # 特效：满月紫刃 × seg 道 + 双层扩散环 + 屏幕震动
         for i in range(seg):
             ang = (math.pi * 2 / seg) * i + random.uniform(-0.12, 0.12)

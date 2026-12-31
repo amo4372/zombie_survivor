@@ -428,7 +428,12 @@ class GameWorld:
             return _surf
         _d = _key * 2
         _surf = pygame.Surface((_d, _d), pygame.SRCALPHA)
-        _rng = self.rng.Random(_key * 7919)
+        # v2.22.8 修复：self.rng 是种子化的 random.Random 实例（v2.22.0 地图种子
+        # 改造后），实例没有 .Random 构造器，旧写法每次画草都抛 AttributeError，
+        # 又被 draw_bushes 调用处的 except:pass 吞掉，导致整片草丛不渲染。
+        # 这里用模块级 random.Random 按半径档位独立取种：既修复崩溃，又不会在
+        # 渲染时消耗地图生成用的 self.rng（保证同种子地形/草丛布局确定）。
+        _rng = random.Random(_key * 7919)
         # 底层：深绿冠幅
         for _i in range(7):
             _ox = int(_d / 2 + _rng.uniform(-_key * 0.42, _key * 0.42))
@@ -1750,6 +1755,10 @@ class HordeManager:
         if not self.boss_queue:
             return None
         boss_type = self.boss_queue.pop(0)
+        # v2.22.7-internal6：模仿者 Boss 已完全移除。旧队列/存档若残留 BOSS_MIMIC，
+        # 统一映射为 A-150，避免刷出已删除 AI 的敌人。
+        if boss_type == EnemyType.BOSS_MIMIC:
+            boss_type = EnemyType.BOSS_A150
         if boss_type == EnemyType.BOSS_FALSEGOD:
             self.falsegod_spawned = True
 

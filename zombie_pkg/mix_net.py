@@ -138,7 +138,11 @@ class _NetGhost:
                  "max_hp", "alive", "downed", "color", "size", "weapon_name",
                  # v2.10.7：队友镜面护盾（客户端也要看得见别人的盾圈）
                  "mirror_hp", "mirror_max_hp", "mirror_timer", "mirror_level",
-                 "mirror_flash")
+                 "mirror_flash",
+                 # v2.22.8：救援进度 / 永久死亡（房客端显示队友救人条与阵亡态）
+                 "rescue_progress", "permanently_dead",
+                 # v2.22.8：倒地两阶段（濒死）与整场一次机会
+                 "bleedout", "bleedout_timer", "dying_chance_used")
 
     def __init__(self, pid, name, team, x, y):
         self.x, self.y = float(x), float(y)
@@ -148,6 +152,11 @@ class _NetGhost:
         self.hp, self.max_hp = 100, 100
         self.alive = True
         self.downed = False
+        self.rescue_progress = 0.0
+        self.permanently_dead = False
+        self.bleedout = False
+        self.bleedout_timer = 0.0
+        self.dying_chance_used = False
         self.color = [(90, 200, 255), (255, 170, 80), (150, 255, 120),
                       (230, 130, 255), (255, 220, 90), (150, 200, 255)][pid % 6]
         self.size = 16
@@ -865,8 +874,12 @@ class NetMixin:
                 continue
             try:
                 self._net_apply_remote_input(pl, inp, dt, pid)
-            except Exception:
-                pass
+            except Exception as _e:
+                try:
+                    import logger as _logger
+                    _logger.log_exception(_e)
+                except Exception:
+                    pass
         # 新刷出来的僵尸：往「随机队伍」附近挪，保证每队都有压力
         try:
             if self._net_spawn_scaled and len(self.net_player_map) > 1:
@@ -971,8 +984,14 @@ class NetMixin:
                     self._throw_grenade_aimed(angle, ratio)
             finally:
                 self.selected_throwable = _old_sel
-        except Exception:
-            pass
+        except Exception as _e:
+            # v2.22.8：旧实现整体吞掉异常，远端投掷失败时主机日志毫无痕迹，
+            # 无法判断是 can_act 拦截还是投掷逻辑报错。记录下来便于定位联机问题。
+            try:
+                import logger as _logger
+                _logger.log_exception(_e)
+            except Exception:
+                pass
 
     def _net_player_fire(self, pl, angle):
         try:
@@ -1112,7 +1131,10 @@ class NetMixin:
                              "timer": round(float(p.get("timer", 0.0)), 2),
                              "timer_max": round(float(p.get("timer_max", 12.0) or 12.0), 2),
                              "radius": int(p.get("radius", 100) or 100),
-                             "level": int(p.get("level", 1) or 1)})
+                             "level": int(p.get("level", 1) or 1),
+                             "robot": bool(p.get("robot", True)),
+                             "rs": bool(p.get("rescuing", False)),
+                             "face": int(p.get("face", 1) or 1)})
             if _pod:
                 _w["pod"] = _pod
         except Exception:
@@ -1377,6 +1399,8 @@ class NetMixin:
                 "mhp": int(getattr(pl, "max_hp", 100) or 100),
                 "alive": bool(getattr(pl, "alive", True)),
                 "down": bool(getattr(pl, "downed", False)),
+                # v2.22.8：永久死亡也要下发，否则客户端把"已阵亡"误显示成"倒地可救"
+                "pd": bool(getattr(pl, "permanently_dead", False)),
                 "team": int(getattr(pl, "team_id", 0) or 0),
                 "name": str(getattr(pl, "player_name", "P%d" % pid)),
                 # v2.10.5：同步技能冷却与投掷物库存，否则客户端 HUD 永远显示"技能就绪"，
@@ -1387,6 +1411,10 @@ class NetMixin:
                 "thr": {str(k): int(v) for k, v in
                         (getattr(pl, "throwables", {}) or {}).items()},
                 "rt": round(float(getattr(pl, "rescue_progress", 0.0) or 0.0), 2),
+                # v2.22.8：倒地两阶段（bleedout=濒死不可爬）+ 濒死机会是否已用
+                "bl": bool(getattr(pl, "bleedout", False)),
+                "bt": round(float(getattr(pl, "bleedout_timer", 0.0) or 0.0), 1),
+                "dc": bool(getattr(pl, "dying_chance_used", False)),
                 # 武器状态：换枪序号 / 弹匣 / 换弹中（客户端 HUD 与服务端一致）
                 "wi": int(getattr(pl, "current_weapon_idx", 0) or 0),
                 "wa": (str(_w.current_ammo) if _w is not None else ""),
@@ -1434,6 +1462,8 @@ class NetMixin:
             "players": _players,
             "enemies": _enemies,
             "bullets": _bullets,
+            # v2.22.7-internal5：伪神使徒封印进度 [总数, 沉睡数]
+            "as": self._apostle_seal_snapshot() if hasattr(self, "_apostle_seal_snapshot") else None,
             # v2.15.4：技能实体 / 毒圈 / 敌方弹幕 / 空袭
             "world": _world,
             "fx": [dict(f) for f in (self.net_fx or [])
@@ -1598,6 +1628,15 @@ class NetMixin:
             g.max_hp = int(p.get("mhp", 100) or 100)
             g.alive = bool(p.get("alive", True))
             g.downed = bool(p.get("down", False))
+            # v2.22.8：队友救援进度 / 永久死亡
+            try:
+                g.rescue_progress = float(p.get("rt", 0.0) or 0.0)
+                g.permanently_dead = bool(p.get("pd", False))
+                g.bleedout = bool(p.get("bl", False))
+                g.bleedout_timer = float(p.get("bt", 0.0) or 0.0)
+                g.dying_chance_used = bool(p.get("dc", False))
+            except Exception:
+                pass
             # v2.10.7：队友护盾状态（盾破时本地播一次扩散环）
             try:
                 _mh = float(p.get("mh", 0) or 0)
@@ -1652,6 +1691,25 @@ class NetMixin:
             self.player.max_hp = int(_me.get("mhp", self.player.max_hp) or 100)
             self.player.alive = bool(_me.get("alive", True))
             self.player.downed = bool(_me.get("down", False))
+            # v2.22.8：救援进度由主机权威下发（旧版快照发了 rt 但客户端没读，
+            # 房客的救援进度条/倒地状态永远不动）；永久死亡状态同步。
+            try:
+                self.player.rescue_progress = float(_me.get("rt", 0.0) or 0.0)
+            except Exception:
+                pass
+            try:
+                self.player.permanently_dead = bool(_me.get("pd", False))
+                self.player.bleedout = bool(_me.get("bl", False))
+                self.player.bleedout_timer = float(_me.get("bt", 0.0) or 0.0)
+                self.player.dying_chance_used = bool(_me.get("dc", False))
+            except Exception:
+                pass
+            # v2.22.7-internal5：伪神使徒封印进度（主机权威，仅表现+本地拦截）
+            try:
+                if hasattr(self, "_apostle_apply_seal_snapshot"):
+                    self._apostle_apply_seal_snapshot(snap.get("as"))
+            except Exception:
+                pass
             # 技能冷却 / 投掷物库存（主机权威）
             try:
                 _cd = _me.get("cd") or {}

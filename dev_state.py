@@ -19,6 +19,7 @@ class DevPlayerState:
 
     __slots__ = ("index", "label", "god", "zombie_immune", "panel_open",
                  "buttons", "tp_target", "disable_zombie_spawn", "skill_pick",
+                 "boss_pick",
                  "infinite_ammo", "no_fire_delay", "scroll", "scroll_drag",
                  "scroll_drag_y", "scroll_drag_track")
 
@@ -32,6 +33,7 @@ class DevPlayerState:
         self.tp_target = 0          # 传送目标玩家序号（0=未选择）
         self.disable_zombie_spawn = False  # v2.6.0：禁用僵尸刷新
         self.skill_pick = 0                # v2.9.32：开发者面板当前选中的待升级技能下标
+        self.boss_pick = 0                 # v2.22.8：指定刷新的 Boss（0=随机，其余为 Boss 下标）
         # v2.18.0：开发者开关与滚动栏
         self.infinite_ammo = False         # 无限子弹（不消耗弹匣、不触发换弹）
         self.no_fire_delay = False         # 无开火间隔（射速上限打开）

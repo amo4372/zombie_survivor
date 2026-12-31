@@ -240,6 +240,11 @@ class Enemy:
                 "color": (86, 96, 104), "exp": 1400, "score": 3000,
                 "is_boss": True, "name": "A-150 猎钩",
             },
+            EnemyType.BOSS_MIMIC: {
+                "hp": 7600, "speed": 1.62, "damage": 44, "size": 34,
+                "color": (198, 92, 220), "exp": 1500, "score": 3200,
+                "is_boss": True, "name": "模仿者",
+            },
             # === 精英怪 ===
             EnemyType.ELITE_BRUTE: {
                 "hp": 300, "speed": 1.4, "damage": 35, "size": 24,
@@ -541,7 +546,9 @@ class Enemy:
         # 更新Buff系统（持续伤害/治疗等）
         _, self.buff_damage_events = self.buff_manager.update(dt, self)
         # DOT致死安全检查：确保持续伤害能杀死怪物
-        if self.hp <= 0 and self.alive:
+        # v2.22.7-internal5：沉睡使徒 hp 虽为 0，但属于「待复苏」而非死亡，
+        # 不能在这里把 alive 置 False（否则会被当尸体跳过绘制/复活判定）。
+        if self.hp <= 0 and self.alive and not getattr(self, "apostle_sleeping", False):
             self.alive = False
         self._buff_speed_mult = self.buff_manager.get_speed_mult()
         # Buff冻结/眩晕优先
@@ -1025,6 +1032,19 @@ class Enemy:
         hp_ratio = self.hp / self.max_hp
         # 血量低于30%，可以释放处决大招，有冷却
         can_execution = (hp_ratio <= 0.30) and (self.boss_execution_cd <= 0)
+
+        # ========= 休眠 Boss ID BOSS_MIMIC（v2.22.7-internal6 已移除该 Boss）：
+        # 旧存档/旧队列残留时仅保留普通追击+近战，不再有偷技能逻辑 =========
+        if self.enemy_type == EnemyType.BOSS_MIMIC:
+            try:
+                if dist > 1.0:
+                    _mx = (player_x - self.x) / dist
+                    _my = (player_y - self.y) / dist
+                    self.x += _mx * self.speed * getattr(self, "_buff_speed_mult", 1.0) * dt * 60
+                    self.y += _my * self.speed * getattr(self, "_buff_speed_mult", 1.0) * dt * 60
+            except Exception:
+                pass
+            return None
 
         # ========= A-150：钩爪牵引 + 连招（人形特种变异体，v2.16.2）=========
         if self.enemy_type == EnemyType.BOSS_A150:
@@ -1661,6 +1681,10 @@ class Enemy:
         # chase/rage/ranged 状态由正常的Enemy.update移动逻辑处理
 
     def take_damage(self, damage, damage_type="normal"):
+        # v2.22.7-internal5：伪神使徒血量归 0 后进入「沉睡」，
+        # 沉睡期间不可被击杀/不可再受伤，等待定时复苏。
+        if getattr(self, "apostle_sleeping", False):
+            return False
         # ---- v2.9.12：统一伤害计算（基础 × 倍率 → 易伤 → 抗性） ----
         from combat_pkg import coerce_packet, resolve_damage
         _pkt = coerce_packet(damage, damage_type=damage_type)
@@ -1710,6 +1734,16 @@ class Enemy:
                 _ev.append((float(damage), str(damage_type)))
                 if len(_ev) > 8:
                     del _ev[:len(_ev) - 8]
+        except Exception:
+            pass
+        # v2.22.7-internal6：连锁闪电被动的统一命中钩子（仅实际掉血时）。
+        # 钩子由游戏侧绑定为 Enemy.damage_hook；连锁伤害用 damage_type="chain"
+        # 且游戏侧有重入守卫，避免无限递归。
+        try:
+            if damage > 0:
+                _dmg_hook = getattr(type(self), "damage_hook", None)
+                if callable(_dmg_hook):
+                    _dmg_hook(self, float(self.last_actual_damage), str(damage_type))
         except Exception:
             pass
         if self.hp <= 0:

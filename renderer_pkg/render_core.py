@@ -160,13 +160,9 @@ class RenderCore:
             except Exception:
                 pass
             # v2.5.8：开发者面板每玩家独立——任一玩家面板打开就绘制（各自锁在自己视口内）
+            # v2.22.8：dev 模式下始终绘制，以便在每个视口右上角显示 DEV 入口芯片
             if getattr(self.game, 'dev_mode', False):
-                try:
-                    _any_open = any(st.panel_open for st in (getattr(self.game, 'dev_states', None) or {}).values())
-                except Exception:
-                    _any_open = getattr(self.game, 'dev_panel_open', False)
-                if _any_open:
-                    self._draw_dev_panel()
+                self._draw_dev_panel()
         elif state == GameState.PAUSED:
             self._draw_playing()
             try:

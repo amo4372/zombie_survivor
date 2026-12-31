@@ -203,8 +203,10 @@ class GameRecords:
                     "detail": '见证伪神降临。时间与空间的主宰带着四位使徒走入战场，这一眼足以写进幸存者的噩梦。'},
                 "falsegod_slayer": {"unlocked": False, "desc": "击败伪神", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 2.0,
                     "detail": '击败伪神。先斩断四位使徒的锚，再在绿圈与红圈之间求生，最后把子弹送进神的伤口。'},
-                "apostle_hunter": {"unlocked": False, "desc": "单局击杀4位伪神使徒", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 1.0,
-                    "detail": '单局击杀4位伪神使徒。每一次处决读条都是一次考试，逃出去，然后回头把它打碎。'},
+                "apostle_hunter": {"unlocked": False, "desc": "令4位伪神使徒同时沉睡", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 1.0,
+                    "detail": '令4位伪神使徒同时沉睡。使徒无法被彻底击杀，只能把它们的血量打到归零使其沉睡；每沉睡一位，伪神都会承受反噬，且技能封印会随之解开四分之一。'},
+                "apostle_revive_witness": {"unlocked": False, "desc": "见证沉睡使徒复苏", "date": None, "group":"战斗", "hidden":False, "coef_threshold": 0,
+                    "detail": '见证沉睡的伪神使徒重新苏醒。它们会在一段时间后集体复苏，封印也会随之重新收紧——趁它们沉睡时输出伪神。'},
                 "map_complete": {"unlocked": False, "desc": "通关全部故事地图", "date": None, "group":"剧情", "hidden":False, "coef_threshold": 0,
                     "detail": '通关全部故事地图。从岚川大学到零号设施，五张大地图、五种视角，等你一路走完。'},
                 "coin_rich": {"unlocked": False, "desc": "累计获得1000金币", "date": None, "group":"财富", "hidden":False, "coef_threshold": 0,
@@ -463,6 +465,7 @@ class GameRecords:
             targets = {
                 "first_blood": 1, "zombie_slayer": 100, "zombie_hunter": 1000,
                 "falsegod_witness": 1, "falsegod_slayer": 1, "apostle_hunter": 4,
+                "apostle_revive_witness": 1,
                 "zombie_destroyer": 10000, "boss_slayer": 10, "dragon_hunter": 5,
                 "xiang_hunter": 5, "centurion": 100, "crit_master": 500,
                 "damage_deal_500k": 500000, "gunner": 10000, "tough_guy": 200000,
@@ -493,7 +496,8 @@ class GameRecords:
             "xiang_hunter": (_kbt.get("boss_xiang", 0), 5),
             "falsegod_witness": (1 if _kbt.get("boss_falsegod", 0) or _kbt.get("apostle_falsegod", 0) else 0, 1),
             "falsegod_slayer": (_kbt.get("boss_falsegod", 0), 1),
-            "apostle_hunter": (_kbt.get("apostle_falsegod", 0), 4),
+            "apostle_hunter": (d.get("apostle_max_concurrent_sleep", 0), 4),
+            "apostle_revive_witness": (d.get("apostle_revive_count", 0), 1),
             "crit_master": (d.get("total_critical_hits", 0), 500),
             "damage_deal_500k": (d.get("total_damage_dealt", 0), 500000),
             "gunner": (d.get("total_shots_fired", 0), 10000),
@@ -746,8 +750,15 @@ class GameRecords:
         if _kbt.get("boss_falsegod", 0) >= 1:
             unlock("falsegod_witness")
             unlock("falsegod_slayer")
-        if _kbt.get("apostle_falsegod", 0) >= 4:
+        # v2.22.8：使徒成就要求「同一波 4 位同时沉睡」，按同波峰值判定；
+        # 旧存档若曾按旧机制击杀过 4 使徒（kills_by_type.apostle_falsegod>=4），一次性迁移解锁。
+        _apostle_best = int(d.get("apostle_max_concurrent_sleep", 0) or 0)
+        if _apostle_best >= 4 or _kbt.get("apostle_falsegod", 0) >= 4:
+            if _kbt.get("apostle_falsegod", 0) >= 4 and _apostle_best < 4:
+                d["apostle_max_concurrent_sleep"] = 4
             unlock("apostle_hunter")
+        if int(d.get("apostle_revive_count", 0) or 0) >= 1:
+            unlock("apostle_revive_witness")
         # v2.5.2 地狱难度成就（本局 difficulty 来自 session data）
         _hell_game = (d.get("difficulty") == "地狱")
         if _hell_game:

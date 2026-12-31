@@ -307,6 +307,7 @@ class EnemyType(Enum):
     ENEMY_SAPPER = auto()        # 公约工兵 - 手雷/燃烧瓶投掷
     ENEMY_SPECIAL = auto()       # 公约特种兵 - 高速侧翼 + 短点射
     ENEMY_OFFICER = auto()       # 公约军官 - 光环增益 + 呼叫增援
+    BOSS_MIMIC = auto()          # 模仿者 - 限时偷取玩家主动技能并模仿释放（v2.22.8）
 
 class WeaponType(Enum):
     PISTOL = auto()
@@ -592,7 +593,7 @@ SKILL_COOLDOWNS = {
     SkillType.BLINK: 8.0,
     SkillType.BLACK_HOLE: 25.0,
     SkillType.ICE_NOVA: 20.0,
-    SkillType.CHAIN_LIGHTNING: 15.0,
+    # v2.22.7-internal6：连锁闪电改为被动，不再有主动冷却
     SkillType.BERSERK: 20.0,
     SkillType.PHANTOM_STRIKE: 18.0,
     SkillType.MEDIC_POD: 30.0,

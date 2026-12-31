@@ -37,13 +37,11 @@ def _tint_vehicle_image(img, tint, cache_key=None):
         return _VEHICLE_TINT_CACHE[key]
     try:
         import numpy as np
-        arr = pygame.surfarray.pixels3d(img).astype(np.int32)  # (w,h,3) RGB
-        # v2.22.4：先把原始 alpha 拷出来。blit_array 只写 RGB，会把整层
-        # alpha 冲成 255 → 载具图带着黑色底图方块（黑底 bug 的真凶）。
-        try:
-            _alpha = pygame.surfarray.array_alpha(img).copy()
-        except Exception:
-            _alpha = None
+        # v2.22.8：先 copy（保留 per-pixel alpha），计算后只通过 pixels3d 的 RGB
+        # 视图原地写回。绝不能用 surfarray.blit_array——它在部分 pygame 版本会把
+        # alpha 一并冲成 255，透明四角变成不透明黑块（"载具黑底"真凶）。
+        res = img.copy()
+        arr = pygame.surfarray.pixels3d(res).astype(np.int32)  # 计算用副本
         r = arr[:, :, 0]
         g = arr[:, :, 1]
         b = arr[:, :, 2]
@@ -55,25 +53,19 @@ def _tint_vehicle_image(img, tint, cache_key=None):
         out[:, :, 0][mask] = np.clip(tr * lum / 128.0, 0, 255)[mask]
         out[:, :, 1][mask] = np.clip(tg * lum / 128.0, 0, 255)[mask]
         out[:, :, 2][mask] = np.clip(tb * lum / 128.0, 0, 255)[mask]
-        res = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-        pygame.surfarray.blit_array(res, np.ascontiguousarray(out.astype(np.uint8)))
-        if _alpha is not None:
-            try:
-                _ap = pygame.surfarray.pixels_alpha(res)
-                _ap[:, :] = _alpha
-                del _ap
-            except Exception:
-                pass
+        del arr
+        _rgbv = pygame.surfarray.pixels3d(res)
+        _rgbv[:] = np.ascontiguousarray(out.astype(np.uint8))
+        del _rgbv, out
         _VEHICLE_TINT_CACHE[key] = res
         return res
     except Exception:
-        # 无 numpy/无头环境：回退原透明度叠加（不崩）
+        # 无 numpy/无头环境：用 BLEND_RGB_MULT 只乘 RGB，alpha 原样保留（不会出黑底）
         try:
             _t = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-            _t.fill((*tint, 110))
+            _t.fill((tint[0], tint[1], tint[2], 255))
             _img2 = img.copy()
-            _img2.blit(_t, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
-            _img2.blit(_t, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+            _img2.blit(_t, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
             return _img2
         except Exception:
             return img
@@ -90,31 +82,14 @@ def load_vehicle_images():
                     surf = surf.convert_alpha()
                 except Exception:
                     pass  # 无显示环境（测试/无头）直接使用原 surface
-                # v2.6.1 修复底图黑背景：增强去黑逻辑（提高容差+确保alpha通道）
+                # v2.22.8：不再做任何"按颜色抠底"。三张载具 PNG 本身就是透明底，
+                # 早期的全局删暗色会挖空黑色轮胎/车窗，边缘 flood-fill 又会沿轮胎/旋翼
+                # 轮廓把整台车抠没（玩家反馈"轮子黑色没了/武直只剩一点"）。
+                # 运行时黑底的真正原因是染色 blit_array 冲掉 alpha，已在 _tint_vehicle_image
+                # 改为只写 RGB 视图解决。这里仅确保是 32 位带 alpha 的 surface。
                 try:
-                    # 确保有 alpha 通道
                     if surf.get_bitsize() < 32:
                         surf = surf.convert_alpha()
-                    _w, _h = surf.get_size()
-                    # 采样更多点（四角+四边中点）
-                    _samples = [
-                        (0, 0), (_w - 1, 0), (0, _h - 1), (_w - 1, _h - 1),
-                        (_w // 2, 0), (_w // 2, _h - 1), (0, _h // 2), (_w - 1, _h // 2)
-                    ]
-                    _corners = [surf.get_at(pos) for pos in _samples if 0 <= pos[0] < _w and 0 <= pos[1] < _h]
-                    _bgrs = [(c.r, c.g, c.b) for c in _corners if c.a > 0]
-                    if _bgrs:
-                        def _near_bg(c):
-                            # 提高容差到 25，并特别处理深色背景
-                            return any(abs(c.r - br) <= 25 and abs(c.g - bg) <= 25 and abs(c.b - bb) <= 25
-                                       for br, bg, bb in _bgrs) or (c.r < 30 and c.g < 30 and c.b < 30)
-                        _pa = pygame.PixelArray(surf)
-                        for _y in range(_h):
-                            for _x in range(_w):
-                                _c = _pa[_x, _y]
-                                if _c.a > 0 and _near_bg(_c):
-                                    _pa[_x, _y] = (0, 0, 0, 0)
-                        del _pa
                 except Exception:
                     pass
                 _VEHICLE_IMAGES[vid] = surf
@@ -141,31 +116,31 @@ class Vehicle:
 
         # === 类型属性表（等级1重卡为基础，2坦克、3武直增强）===
         base = {
-            "hp": 540, "speed": 250, "size": 46, "ram_damage": 70,
+            "hp": 540, "speed": 250, "size": 72, "ram_damage": 70,
             "immune_melee": False, "can_shoot": False,
             "mag_size": 0, "mag_left": 0, "reload_time": 0.0,
             "fire_rate": 0.0, "fire_timer": 0.0, "rocket_cd": 0.0,
-            "armor_reduction": 0.0, "collision": 74,   # v2.5.0 碰撞箱加大
+            "armor_reduction": 0.0, "collision": 104,   # v2.22.8 随体型放大
         }
         if vehicle_type == "tank":
             base.update({
-                "hp": 1080, "speed": 195, "size": 58, "ram_damage": 130,
+                "hp": 1080, "speed": 195, "size": 88, "ram_damage": 130,
                 "can_shoot": True, "mag_size": 4, "mag_left": 4,
                 "reload_time": 2.6, "fire_rate": 0.0, "armor_reduction": 0.35,
-                "collision": 88,   # v2.5.0 坦克碰撞箱最大
+                "collision": 126,   # v2.22.8 坦克碰撞箱随体型放大
             })
         elif vehicle_type == "heli":
             base.update({
-                "hp": 700, "speed": 340, "size": 48, "ram_damage": 95,
+                "hp": 700, "speed": 340, "size": 74, "ram_damage": 95,
                 "immune_melee": True, "can_shoot": True,
                 "fire_rate": 0.14, "fire_timer": 0.0, "rocket_cd": 0.0,
-                "armor_reduction": 0.15, "collision": 66,   # v2.5.0 武直碰撞箱
+                "armor_reduction": 0.15, "collision": 104,   # v2.22.8 武直碰撞箱
             })
         # v2.5.1 三级全为大运：属性按级增强（红→金→银），每级血量/撞击/车身/碰撞箱递增
         if vehicle_type == "truck" and self.level > 1:
             _lv_up = {
-                2: {"hp": 900, "speed": 265, "ram_damage": 110, "size": 50, "collision": 84},
-                3: {"hp": 1320, "speed": 282, "ram_damage": 160, "size": 55, "collision": 96},
+                2: {"hp": 900, "speed": 265, "ram_damage": 110, "size": 78, "collision": 114},
+                3: {"hp": 1320, "speed": 282, "ram_damage": 160, "size": 86, "collision": 126},
             }.get(self.level, {})
             base.update(_lv_up)
 
@@ -313,24 +288,57 @@ class Vehicle:
         self.passengers = []
 
     # ==================== 移动 ====================
-    def move(self, move_x, move_y, dt, clamp_func=None):
-        """按输入方向移动载具（重卡/坦克/武直共用），返回实际位移后的坐标"""
+    def move(self, move_x, move_y, dt, clamp_func=None, world=None):
+        """按输入方向移动载具（重卡/坦克/武直共用），返回实际位移后的坐标。
+
+        v2.22.8：
+        - 传入 world 时，用贴合车体的多圆碰撞箱做**分轴**墙体/障碍碰撞（贴墙滑动），
+          不再只有玩家大小的单点判定；
+        - 边界夹取使用车体外接半径 collision_radius（旧版用 self.size，车长明明更大）。
+        """
         if self.dead:
             return self.x, self.y
         length = math.hypot(move_x, move_y)
         if length > 0:
             move_x /= length
             move_y /= length
+            # 先更新朝向，让本帧碰撞箱与车头方向一致
+            self.facing_angle = math.degrees(math.atan2(move_y, move_x))
         nx = self.x + move_x * self.speed * dt
         ny = self.y + move_y * self.speed * dt
+
+        def _hull_blocked(cx, cy):
+            try:
+                _rot = math.radians(getattr(self, 'facing_angle', 0.0))
+                _cos = math.cos(_rot)
+                _sin = math.sin(_rot)
+                for _dx, _r in self.collision_hull_rel:
+                    _wx = cx + _dx * _cos
+                    _wy = cy + _dx * _sin
+                    _rr = max(4.0, float(_r))
+                    _rect = pygame.Rect(int(_wx - _rr), int(_wy - _rr),
+                                        int(_rr * 2), int(_rr * 2))
+                    if world.check_collision(_rect):
+                        return True
+                return False
+            except Exception:
+                return False
+
+        if world is not None:
+            # 分轴：X 被挡则保留旧 x，再单独尝试 Y，实现贴墙滑动
+            if not _hull_blocked(nx, self.y):
+                self.x = nx
+            if not _hull_blocked(self.x, ny):
+                self.y = ny
+        else:
+            self.x, self.y = nx, ny
+
         if clamp_func is not None:
             try:
-                nx, ny = clamp_func(nx, ny, self.size)
+                _cr = float(self.collision_radius or self.size)
+                self.x, self.y = clamp_func(self.x, self.y, _cr)
             except Exception:
                 pass
-        self.x, self.y = nx, ny
-        if length > 0:
-            self.facing_angle = math.degrees(math.atan2(move_y, move_x))
         return self.x, self.y
 
     # ==================== 撞击 ====================

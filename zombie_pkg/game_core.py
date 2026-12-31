@@ -496,6 +496,14 @@ class GameCore:
         from combat_pkg import MeleeFxSystem
         self.melee_fx = MeleeFxSystem(self)
         self.sweep_rings = []  # 圆形横扫扩散环特效（死神镰刀换弹横扫）
+        # v2.22.7-internal6：连锁闪电被动的瞬时电弧折线
+        self.chain_bolts = []
+        self._chain_resolving = False
+        try:
+            from entities_pkg.enemy import Enemy as _Enemy
+            _Enemy.damage_hook = self._on_enemy_damage_hook
+        except Exception:
+            pass
         self.enemy_projectiles = []
         # v2.10.9：镜面反射光线 / 涅槃清算光环（世界层特效容器）
         self.mirror_rays = []
@@ -825,6 +833,14 @@ class GameCore:
             index = int(index)
         except Exception:
             index = 1
+        # v2.22.8：统一走 player_of_slot（同屏/联机/机器人槽位的规范解析），
+        # 旧实现只 getattr player/player2..，遇到槽位重排或联机远端玩家会取空。
+        try:
+            _p = self.player_of_slot(index)
+            if _p is not None:
+                return _p
+        except Exception:
+            pass
         return getattr(self, "player" if index == 1 else f"player{index}", None)
 
     def _dev_player_indices(self):
@@ -847,26 +863,54 @@ class GameCore:
     DEV_PANEL_GAP = 6
 
     def _dev_viewport_rect(self, index=1):
-        """该玩家所在视口矩形（分屏时是各自那半，单人时全屏）
+        """该玩家所在视口矩形（分屏时是各自那格，单人时全屏）
 
-        与 renderer_pkg.draw_multiplayer.build_split_viewports 的切分规则保持一致：
-        存在的玩家按 P1..P4 顺序等分屏幕宽度。
+        v2.22.8 修复：旧实现按「存在玩家数等宽切竖条」，但真实分屏
+        （draw_multiplayer.build_split_viewports / player_view_rect）在 3/4 人时
+        是 2x2 网格，且支持自定义布局与旋转，导致 P3/P4 面板被放到错误的竖条里、
+        甚至超出自己的视口。这里直接复用 player_view_rect，保证面板与该玩家
+        实际画面、触控坐标系完全一致。
         """
         try:
             sw = int(self.scaled_width)
             sh = int(self.scaled_height)
         except Exception:
             return pygame.Rect(0, 0, 800, 600)
+        idx = int(index or 1)
         idxs = self._dev_player_indices()
-        try:
-            idx = int(index or 1)
-        except Exception:
-            idx = 1
         if idx not in idxs or len(idxs) <= 1:
             return pygame.Rect(0, 0, sw, sh)
+        try:
+            _r = self.player_view_rect(idx)
+            if _r and len(_r) == 4 and int(_r[2]) > 1 and int(_r[3]) > 1:
+                return pygame.Rect(int(_r[0]), int(_r[1]), int(_r[2]), int(_r[3]))
+        except Exception:
+            pass
+        # 兜底：旧的等宽竖条（player_view_rect 不可用时）
         k = idxs.index(idx)
         half = sw // len(idxs)
         return pygame.Rect(k * half, 0, half, sh)
+
+    def _dev_local_slots(self):
+        """拥有本机分屏视口、可显示 DEV 芯片的槽位。
+
+        同屏多人 = 各人类槽位（跳过空槽/AI 机器人，AI 不占视口）；
+        联机模式本机只有 P1 视口，远端玩家不画芯片，避免多个芯片叠在同一格。
+        """
+        out = []
+        try:
+            n = int(self.local_human_count())
+        except Exception:
+            n = 1
+        n = max(1, min(4, n))
+        for i in range(1, n + 1):
+            p = self._dev_player_entity(i)
+            if p is None or getattr(p, "is_bot", False):
+                continue
+            out.append(i)
+        if not out and self._dev_player_entity(1) is not None:
+            out = [1]
+        return out
 
     def _dev_sync_states(self):
         """把所有玩家状态同步到实体（开局/换人后调用）"""
@@ -1426,6 +1470,11 @@ class GameCore:
             pass
         # v2.16.0：本局计时（战斗 AI 的"开局多少秒"判断统一用它，而不是不存在的 game_time）
         self.play_time = 0.0
+        # v2.22.8：每场对局重置「整场一次」的濒死机会（跨复活保留，开新局清空）
+        try:
+            self._dying_used_tag_set = set()
+        except Exception:
+            pass
         # v2.16.0：Boss 新技能危险物清空
         try:
             self._init_boss_hazards()
@@ -1905,6 +1954,8 @@ class GameCore:
             except Exception:
                 pass
             self.sweep_rings = []
+            self.chain_bolts = []
+            self._chain_resolving = False
             self.enemy_projectiles = []
             self.smoke_zones = []
             self.grenades = []
@@ -1991,6 +2042,14 @@ class GameCore:
 
     def _execute_skill(self, skill_type):
         """执行具体技能效果"""
+        # v2.22.7-internal6：技能封印最后一道拦截（伪神使徒），
+        # 覆盖别名复用、机器人等绕过统一入口的调用。
+        try:
+            if hasattr(self, "_skill_block_reason") and \
+                    self._skill_block_reason(getattr(self, "player", None), skill_type):
+                return False
+        except Exception:
+            pass
         if skill_type == SkillType.DASH:
             return self._skill_dash()
         elif skill_type == SkillType.GRENADE:
@@ -2914,14 +2973,10 @@ class GameCore:
                 if getattr(self, "net_role", None) is None:
                     raise
                 self._update_playing(dt)
-            # 开发者调试面板（v2.5.8：任一玩家面板打开即处理，各自独立）
+            # 开发者调试面板（v2.5.8：任一玩家面板打开即处理，各自独立；
+            # v2.22.8：dev 模式下始终处理，以便点击各视口的 DEV 入口芯片）
             if self.dev_mode:
-                try:
-                    _dev_any = any(st.panel_open for st in (self.dev_states or {}).values())
-                except Exception:
-                    _dev_any = self.dev_panel_open
-                if _dev_any:
-                    self._update_dev_panel(pygame.mouse.get_pos(), pygame.mouse.get_pressed(), self.touch_events, self.scale)
+                self._update_dev_panel(pygame.mouse.get_pos(), pygame.mouse.get_pressed(), self.touch_events, self.scale)
         elif self.state == GameState.DIALOGUE:
             # v2.2.6 兜底：对话对象缺失或已非活跃但状态仍卡在 DIALOGUE → 自动恢复 PLAYING，
             # 防止"整个游戏卡住、点关闭无反应"（异常残留导致输入分支被跳过）

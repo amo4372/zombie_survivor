@@ -1250,12 +1250,111 @@ class EffectsMixin:
         if self._net_is_client():
             return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
 
-        """v2.14.0 战地生命舱：百分比治疗、范围减伤、清创、满级保命。"""
+        """v2.14.0 战地生命舱；v2.22.8 改为可自动跟随的治疗机器人：
+        优先奔赴倒地队友，到位后由统一救援流程累积进度把人救起；
+        无倒地者时跟随/靠近受伤队友并持续范围治疗。"""
         if not hasattr(self, 'medic_pods'):
             self.medic_pods = []
+        import pygame as _pg
         for pod in self.medic_pods[:]:
-            pod["timer"] -= dt
-            pod["heal_timer"] -= dt
+            pod.setdefault("robot", True)
+            pod["heal_timer"] = pod.get("heal_timer", 0.0) - dt
+            _radius = float(pod.get("radius", 100))
+            _team = pod.get("team")
+            if _team is None:
+                _owner0 = pod.get("owner")
+                _team = int(getattr(_owner0, "team_id", 0) or 0)
+            else:
+                _team = int(_team or 0)
+
+            # ---- 目标选择：倒地队友优先，其次受伤队友，最后跟随 owner/最近队友 ----
+            _owner = pod.get("owner")
+            # v2.22.8：宿主（召唤者）血量危险时，机器人先贴身保宿主，不丢下他去远处救人；
+            # 宿主健康（>=45%）时才主动追踪倒地队友。宿主自己倒地时不受此限制（仍去救他）。
+            _owner_danger = False
+            try:
+                if _owner is not None and getattr(_owner, "alive", True) \
+                        and not getattr(_owner, "downed", False):
+                    _omax = max(1.0, float(getattr(_owner, "max_hp", 100) or 100))
+                    _owner_danger = (float(getattr(_owner, "hp", _omax)) / _omax) < 0.45
+            except Exception:
+                _owner_danger = False
+
+            _down = None
+            _bd = 1e18
+            for _p in self._all_players():
+                if _p is None or getattr(_p, "permanently_dead", False):
+                    continue
+                if int(getattr(_p, "team_id", 0) or 0) != _team:
+                    continue
+                if getattr(_p, "downed", False):
+                    _d = math.hypot(_p.x - pod["x"], _p.y - pod["y"])
+                    if _d < _bd:
+                        _bd, _down = _d, _p
+            # 宿主残血且站立：暂缓奔赴远处倒地者，先回到宿主身边
+            if _owner_danger:
+                _down = None
+            _follow = None
+            if _down is None:
+                _wf, _wd = None, 1e18
+                for _p in self._alive_players():
+                    if int(getattr(_p, "team_id", 0) or 0) != _team:
+                        continue
+                    if float(getattr(_p, "hp", 0)) < float(getattr(_p, "max_hp", 100)) * 0.995:
+                        _d = math.hypot(_p.x - pod["x"], _p.y - pod["y"])
+                        if _d < _wd:
+                            _wd, _wf = _d, _p
+                _follow = _wf
+                if _owner_danger and _owner is not None and getattr(_owner, "alive", True):
+                    _follow = _owner
+                elif _follow is None:
+                    if _owner is not None and getattr(_owner, "alive", True) and not getattr(_owner, "downed", False):
+                        _follow = _owner
+                    else:
+                        _best = 1e18
+                        for _p in self._alive_players():
+                            if int(getattr(_p, "team_id", 0) or 0) != _team:
+                                continue
+                            _d = math.hypot(_p.x - pod["x"], _p.y - pod["y"])
+                            if _d < _best:
+                                _best, _follow = _d, _p
+            _target = _down if _down is not None else _follow
+            _rescue_range = 56.0
+            _move_speed = 235.0   # v2.22.8：移速加快（原 150），更快赶到倒地队友身边
+            _moving = False
+            _rescuing = False
+            if _target is not None:
+                _tx, _ty = float(_target.x), float(_target.y)
+                _dd = math.hypot(_tx - pod["x"], _ty - pod["y"])
+                _stop = _rescue_range if _down is not None else 52.0
+                if _down is not None and _dd <= _rescue_range:
+                    _rescuing = True
+                    pod["mode"] = "rescue"
+                    # 救援进度统一由 _update_rescue 累积（避免双份/被每帧清零），
+                    # 这里只负责到位与表现。
+                elif _dd > _stop:
+                    _ux = (_tx - pod["x"]) / max(1e-6, _dd)
+                    _uy = (_ty - pod["y"]) / max(1e-6, _dd)
+                    _step = _move_speed * dt
+                    _nx, _ny = pod["x"] + _ux * _step, pod["y"] + _uy * _step
+                    try:
+                        _rx = _pg.Rect(_nx - 12, pod["y"] - 12, 24, 24)
+                        _ry = _pg.Rect(pod["x"] - 12, _ny - 12, 24, 24)
+                        if self.world is None or not self.world.check_collision(_rx):
+                            pod["x"] = _nx
+                        if self.world is None or not self.world.check_collision(_ry):
+                            pod["y"] = _ny
+                    except Exception:
+                        pod["x"], pod["y"] = _nx, _ny
+                    pod["face"] = 1 if _ux >= 0 else -1
+                    _moving = True
+                    pod["mode"] = "rescue" if _down is not None else "follow"
+            pod["moving"] = _moving
+            pod["rescuing"] = _rescuing
+            # 救援中不消耗持续时间，避免救到一半机器人消失
+            if not _rescuing:
+                pod["timer"] -= dt
+
             _radius = float(pod.get("radius", 100))
             # 每帧刷新范围减伤标记（离开力场 0.35 秒后失效）
             for _p in self._alive_players():
@@ -1287,7 +1386,10 @@ class EffectsMixin:
                             pod["save_used"] = True
                             self.floating_texts.append(FloatingText(
                                 _p.x, _p.y - 58, "生命之泉·回响！", color=(120, 255, 170), lifetime=1.8))
-            self.particles.spawn(pod["x"], pod["y"], GREEN, 3, (2, 4), (-1, 1), (0.5, 1.0))
+            if _rescuing:
+                self.particles.spawn(pod["x"], pod["y"] - 6, GREEN, 2, (3, 6), (-1, 1), (0.4, 0.8))
+            else:
+                self.particles.spawn(pod["x"], pod["y"], GREEN, 3, (2, 4), (-1, 1), (0.5, 1.0))
             if pod["timer"] <= 0:
                 self.medic_pods.remove(pod)
 
@@ -1647,6 +1749,111 @@ class EffectsMixin:
                     _p.take_damage(int(damage), damage_type="melee")
                     if random.random() < 0.4:
                         _p.buff_manager.add_buff(BuffType.STUN, duration=1.0)
+
+    def _proj_intercept_consume(self, proj):
+        """子弹打爆追踪弹/投掷物时，是否耗尽穿透而销毁。
+
+        v2.22.8：此前拦截 Boss 追踪弹/投掷物一律直接移除子弹，穿透词条完全失效。
+        现在把"打爆一个飞行物"视作一次命中：pierce 还有剩余就继续飞（返回 False），
+        耗尽才销毁（返回 True）。
+        """
+        try:
+            _p = int(getattr(proj, 'pierce', 1) or 1)
+        except Exception:
+            _p = 1
+        if _p > 1:
+            try:
+                proj.pierce = _p - 1
+            except Exception:
+                pass
+            return False
+        return True
+
+    def _bullet_intercept_throwable(self, proj):
+        """v2.22.8：任何实体投掷物都能被子弹主动打爆。
+
+        覆盖：玩家手雷/燃烧/烟雾/EMP、敌方石块/火瓶/酸液/诅咒、冰霜僵尸冷罐。
+        用子弹本帧扫掠线段（prev→current）与投掷物圆做相交，避免高速弹穿透。
+        命中即引爆并由调用方销毁子弹（投掷物视为硬障碍，不消耗穿透次数）。
+        返回 True 表示本帧子弹已被投掷物拦下。
+        """
+        try:
+            if getattr(proj, 'is_laser', False):
+                return False
+            x0 = float(getattr(proj, 'prev_x', proj.x))
+            y0 = float(getattr(proj, 'prev_y', proj.y))
+            x1 = float(proj.x)
+            y1 = float(proj.y)
+            _dx = x1 - x0
+            _dy = y1 - y0
+            _l2 = _dx * _dx + _dy * _dy
+
+            def _seg_hits(cx, cy, r):
+                if _l2 <= 1e-6:
+                    return math.hypot(cx - x1, cy - y1) <= r
+                _t = ((cx - x0) * _dx + (cy - y0) * _dy) / _l2
+                _t = 0.0 if _t < 0.0 else (1.0 if _t > 1.0 else _t)
+                _px = x0 + _t * _dx
+                _py = y0 + _t * _dy
+                return math.hypot(cx - _px, cy - _py) <= r
+
+            _hit_r = 15.0 + max(0.0, float(getattr(proj, 'size', 4) or 4) * 0.5)
+
+            # 1) 玩家投掷物（手雷/燃烧/烟雾/EMP…）
+            for g in list(getattr(self, 'grenades_in_flight', []) or []):
+                try:
+                    if g.get("_mirror"):
+                        continue
+                    if _seg_hits(float(g.get("x", 0)), float(g.get("y", 0)), _hit_r):
+                        self._detonate_grenade(g)
+                        try:
+                            self.grenades_in_flight.remove(g)
+                        except ValueError:
+                            pass
+                        return True
+                except Exception:
+                    continue
+
+            # 2) 敌方投掷物（石块/火瓶/酸液/诅咒）
+            for g in list(getattr(self, 'enemy_throwables', []) or []):
+                try:
+                    if _seg_hits(float(g.get("x", 0)), float(g.get("y", 0)), _hit_r):
+                        self._detonate_enemy_throwable(g)
+                        try:
+                            self.enemy_throwables.remove(g)
+                        except ValueError:
+                            pass
+                        return True
+                except Exception:
+                    continue
+
+            # 3) 冰霜僵尸冷罐：在空中被打爆，原地生成冰冻区
+            for c in list(getattr(self, 'frost_cans', []) or []):
+                try:
+                    if _seg_hits(float(c.get("x", 0)), float(c.get("y", 0)), _hit_r):
+                        if not hasattr(self, 'frost_zones'):
+                            self.frost_zones = []
+                        self.frost_zones.append({
+                            "x": float(c.get("x", 0)), "y": float(c.get("y", 0)),
+                            "radius": float(c.get("radius", 64.0)),
+                            "duration": float(c.get("duration", 3.0)),
+                            "timer": 0.0, "applied": {},
+                        })
+                        try:
+                            self.particles.spawn_explosion(
+                                c.get("x", 0), c.get("y", 0), (150, 220, 255), 14)
+                        except Exception:
+                            pass
+                        try:
+                            self.frost_cans.remove(c)
+                        except ValueError:
+                            pass
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            return False
+        return False
 
     def _spawn_horde_rewards(self):
         """尸潮过后根据规模刷新奖励"""
@@ -2055,6 +2262,21 @@ class EffectsMixin:
         if getattr(enemy, '_death_processed', False):
             return
         enemy._death_processed = True
+        # v2.22.7-internal5：伪神使徒不可击杀，血量归 0 仅暂时沉睡，
+        # 不发经验/掉落、不移除，由 mix_falsegod 定时复苏。
+        if getattr(enemy, "is_apostle", False):
+            if not getattr(enemy, "apostle_sleeping", False):
+                try:
+                    from zombie_pkg.mix_falsegod import _sleep_apostle
+                    _sleep_apostle(self, enemy)
+                except Exception:
+                    try:
+                        enemy.apostle_sleeping = True
+                        enemy.alive = True
+                        enemy.hp = 0.0
+                    except Exception:
+                        pass
+            return
         # v2.9.46 狂暴：Lv3+ 击杀回血（由 _skill_berserk 写入比率）
         try:
             if float(getattr(self, 'berserk_lifesteal', 0.0) or 0.0) > 0 and \

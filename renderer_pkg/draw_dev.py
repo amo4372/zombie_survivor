@@ -27,7 +27,7 @@ class DevMixin:
             g.dev_input_active = False
             g.dev_input_str = ""
             g._blur_dev_input()
-            g.update_status_text = "开发者模式已开启！局内按 F9 键打开调试面板"
+            g.update_status_text = "开发者模式已开启！局内按 F9~F12 打开 P1~P4 调试面板"
         else:
             g.dev_input_active = False
             g.dev_input_str = ""
@@ -124,16 +124,45 @@ class DevMixin:
                                            or cancel_rect.collidepoint(te["pos"])):
                 g._blur_dev_input()
 
+    def _draw_dev_chip(self, idx, st):
+        """视口右上角的 DEV 入口小芯片（P1~P4 各一个，面板打开时高亮）。"""
+        g = self.game
+        try:
+            r = g._dev_chip_rect(idx)
+        except Exception:
+            return
+        opened = bool(getattr(st, "panel_open", False))
+        try:
+            bg = (46, 128, 70) if opened else (28, 38, 32)
+            border = (140, 235, 150) if opened else (96, 150, 108)
+            pygame.draw.rect(self.screen, bg, r, border_radius=4)
+            pygame.draw.rect(self.screen, border, r, 1, border_radius=4)
+            txt = g.font_small.render("DEV P%d" % idx, True, (224, 255, 228))
+            self.screen.blit(txt, (r.centerx - txt.get_width() // 2,
+                                  r.centery - txt.get_height() // 2))
+        except Exception:
+            pass
+
     def _draw_dev_panel(self):
         """绘制局内开发者调试面板（v2.5.8：每玩家独立面板，各自锁在自己视口内）"""
         g = self.game
         scale = g.scale
         sw = g.scaled_width
+        try:
+            _local = set(g._dev_local_slots())
+        except Exception:
+            _local = {1, 2, 3, 4}
         for idx in (1, 2, 3, 4):
             try:
                 st = g._dev_state(idx)
             except Exception:
                 continue
+            # v2.22.8：无论面板是否打开，都在该玩家视口右上角画 DEV 入口
+            if idx in _local:
+                try:
+                    self._draw_dev_chip(idx, st)
+                except Exception:
+                    pass
             if not st.panel_open:
                 continue
             if not st.buttons:
@@ -182,7 +211,7 @@ class DevMixin:
                 self.screen.blit(status, (bg.left + 6, bg.top - 4))
             except Exception:
                 pass
-            tip = g.font_small.render("F9/F10 开关面板", True, (150, 150, 160))
+            tip = g.font_small.render("F9~F12 开关 P1~P4 · Ctrl+F11 伪神", True, (150, 150, 160))
             self.screen.blit(tip, (bg.left + 6, bg.bottom + 2))
             # v2.21.0：Surface 缓存占用（排查"玩久了内存暴涨/闪退"用）
             try:

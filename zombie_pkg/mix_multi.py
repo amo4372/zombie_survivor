@@ -372,6 +372,37 @@ class MultiplayerMixin:
         """更新第二位玩家：移动/射击/技能/投掷/拾取（同屏键控或网络输入）"""
         p2 = self.player2
         if not p2 or not getattr(p2, "alive", True):
+            # v2.22.8：倒地（可爬行/濒死）时不能直接 return——否则摇杆的抬手 up
+            # 事件永远不被消费，手指松开后摇杆仍卡在 active，表现为"老摇杆卡死"。
+            # 这里只做触摸排空 + 爬行位移（Player.update 内部按阶段限速/清零），
+            # 跳过射击/技能等战斗逻辑。
+            if p2 is not None and getattr(p2, "downed", False) \
+                    and not getattr(p2, "permanently_dead", False):
+                try:
+                    _slot = self.slot_of_player(p2) or 2
+                    _dx = _dy = 0.0
+                    if self.config.control_mode == ControlMode.TOUCH and self.p2_controls:
+                        for _tev in self.touch_events:
+                            if _tev["type"] == "down":
+                                if self.touch_in_slot(_slot, _tev["pos"]):
+                                    self._p2_finger_ids.add(_tev["id"])
+                            elif _tev["type"] == "up":
+                                self._p2_finger_ids.discard(_tev["id"])
+                        _joy = self.p2_controls.get("joystick") if isinstance(self.p2_controls, dict) else None
+                        if _joy is not None:
+                            _joy.handle_touch(self.touch_events, self.scale, self._p2_finger_ids)
+                            if getattr(_joy, "active", False):
+                                _dx, _dy = _joy.get_direction()
+                        try:
+                            for _c in self.p2_controls.values():
+                                _tid = getattr(_c, "touch_id", None)
+                                if _tid is not None:
+                                    self._p2_finger_ids.add(_tid)
+                        except Exception:
+                            pass
+                    p2.update(dt, _dx, _dy, p2.facing_angle, self.world)
+                except Exception:
+                    pass
             return
         # v2.5.7 修复：预瞄释放标记每帧重置（此前长按后残留 True，
         #   导致之后的短按也被当成"拖拽预瞄释放"，方向/距离全是上一次的旧值）
@@ -549,7 +580,7 @@ class MultiplayerMixin:
         if _veh2 is not None and _veh2.alive:
             # v2.2.0 P2 载具并行：载具移动/撞击接管玩家移动
             _veh2.update(dt)
-            _veh2.move(mx, my, dt, self.world.clamp_position)
+            _veh2.move(mx, my, dt, self.world.clamp_position, world=self.world)
             p2.x, p2.y = _veh2.x, _veh2.y
             try:
                 _hits = _veh2.ram_enemies(self.enemies, self.damage_numbers, self.particles)
@@ -840,6 +871,12 @@ class MultiplayerMixin:
         p2 = self.player2
         if not p2:
             return
+        # v2.22.8：被模仿者偷走的技能禁止释放（P2/P3/P4 共用此入口）
+        try:
+            if self._skill_seal_block_cast(p2, skill_type):
+                return
+        except Exception:
+            pass
         # v2.2.7：未解锁技能不允许施放（P2 不再默认解锁手雷）
         try:
             if skill_type not in self._get_unlocked_skills_for(p2):
@@ -999,6 +1036,12 @@ class MultiplayerMixin:
             return False
         if not p2.can_act():
             return False
+        # v2.22.8：被模仿者偷走的技能禁止释放（长按瞄准入口）
+        try:
+            if self._skill_seal_block_cast(p2, skill_type):
+                return False
+        except Exception:
+            pass
         if skill_type in p2.active_skills:
             self.floating_texts.append(FloatingText(p2.x, p2.y - 40, "冷却中...", color=GRAY, lifetime=1.0))
             return False

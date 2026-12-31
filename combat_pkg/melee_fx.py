@@ -428,8 +428,8 @@ class MeleeSlash:
 class MeleeFxSystem:
     """挂在 game.melee_fx 上：生成 / 推进 / 绘制"""
 
-    MAX_SLASH = 12
-    MAX_QI = 64
+    MAX_SLASH = 6
+    MAX_QI = 32
 
     def __init__(self, game=None):
         self.game = game
@@ -445,6 +445,15 @@ class MeleeFxSystem:
         # 允许调用方直接传 style_for() 的结果（dict），避免"传样式却按武器解析"
         st = (weapon if isinstance(weapon, dict) and "blade" in weapon
               else style_for(weapon))
+        # v2.22.7-internal6：削弱近战特效——每刀只保留一段干净刀光，
+        # 不再连发多段弧光与飞行剑气，降低画面杂乱与同屏粒子负担。
+        try:
+            st = dict(st)
+            st["segs"] = 1
+            st["qi_count"] = 0
+            st["duration"] = min(float(st.get("duration", 0.30)), 0.22)
+        except Exception:
+            pass
         sl = MeleeSlash(x, y, angle, radius, st, combo=combo, owner=owner)
         self.slashes.append(sl)
         if len(self.slashes) > self.MAX_SLASH:

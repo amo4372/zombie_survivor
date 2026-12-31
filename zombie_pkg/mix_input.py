@@ -939,7 +939,7 @@ class InputMixin:
                             self.dev_input_active = False
                             self.dev_input_str = ""
                             self._blur_dev_input()
-                            self.update_status_text = "开发者模式已开启！局内按 F9 键打开调试面板"
+                            self.update_status_text = "开发者模式已开启！局内按 F9~F12 打开 P1~P4 调试面板"
                         else:
                             self.dev_input_active = False
                             self.dev_input_str = ""
@@ -953,27 +953,30 @@ class InputMixin:
         for ev in events:
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F9:
                 if self.state == GameState.PLAYING and self.dev_mode:
-                    # v2.5.8：F9 切换 P1 面板，F10 切换 P2 面板（各自独立）
-                    st = self._dev_state(1)
-                    st.panel_open = not st.panel_open
-                    self._rebuild_dev_buttons(1)
-            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F11:
-                # v2.9.34：开发者测试——立即召唤伪神 + 4 使徒
-                if self.state == GameState.PLAYING and self.dev_mode:
-                    try:
-                        from zombie_pkg.mix_falsegod import summon_falsegod
-                        _st = summon_falsegod(self)
-                        self.update_status_text = ("伪神已降临" if _st else "伪神已在场")
-                    except Exception as _e:
-                        self.update_status_text = f"召唤失败: {_e}"
+                    # v2.5.8：F9 切换 P1 面板（各自独立）
+                    self._dev_toggle_panel(1)
             if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F10:
                 if self.state == GameState.PLAYING and self.dev_mode:
-                    if self._dev_player_entity(2) is None:
-                        self.update_status_text = "当前没有 P2（多人模式才有）"
+                    # F10 切换 P2 面板
+                    self._dev_toggle_panel(2)
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F11:
+                if self.state == GameState.PLAYING and self.dev_mode:
+                    if ev.mod & pygame.KMOD_CTRL:
+                        # 旧版 F11 直接召唤伪神；v2.22.8 起 F11 让给 P3 面板，
+                        # 伪神召唤保留为 Ctrl+F11（面板里也有"召唤伪神"按钮）。
+                        try:
+                            from zombie_pkg.mix_falsegod import summon_falsegod
+                            _st = summon_falsegod(self)
+                            self.update_status_text = ("伪神已降临" if _st else "伪神已在场")
+                        except Exception as _e:
+                            self.update_status_text = f"召唤失败: {_e}"
                     else:
-                        st = self._dev_state(2)
-                        st.panel_open = not st.panel_open
-                        self._rebuild_dev_buttons(2)
+                        # v2.22.8：F11 切换 P3 面板
+                        self._dev_toggle_panel(3)
+            if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F12:
+                # v2.22.8：F12 切换 P4 面板
+                if self.state == GameState.PLAYING and self.dev_mode:
+                    self._dev_toggle_panel(4)
             # v2.15.3：P2 键控点按锁存（get_pressed 在极短点按/掉帧时采不到）
             if ev.type == pygame.KEYDOWN and ev.key in (pygame.K_j, pygame.K_k):
                 self._p2_key_shoot_latch = 0.12
@@ -1050,6 +1053,20 @@ class InputMixin:
                 specs.append((f"技能:{_cur_sk.name} Lv{_cur_sk.current_level}",
                               (70, 110, 200), "skill_cycle"))
                 specs.append(("技能+1", (60, 180, 120), "skill_up"))
+        except Exception:
+            pass
+        # v2.22.7-internal6：开发者面板可指认要刷新的 Boss（0=随机）
+        try:
+            from config import EnemyType as _ETB
+            _boss_choices = [
+                ("随机", None), ("龙某", _ETB.BOSS_LONG), ("向某", _ETB.BOSS_XIANG),
+                ("白垩-7", _ETB.BOSS_MUTANT), ("第一执政", _ETB.BOSS_QUEEN),
+                ("铁砧T-04", _ETB.BOSS_TITAN), ("王某", _ETB.BOSS_WANG),
+                ("A-150", _ETB.BOSS_A150),
+                ("伪神", _ETB.BOSS_FALSEGOD),
+            ]
+            _bp = int(getattr(st, "boss_pick", 0) or 0) % len(_boss_choices)
+            specs.append((f"Boss:{_boss_choices[_bp][0]}", (150, 70, 180), "boss_cycle"))
         except Exception:
             pass
         specs += [
@@ -1142,6 +1159,60 @@ class InputMixin:
         x = lay["x"] - 16
         return pygame.Rect(int(x), int(lay["top"]), 12, int(lay["avail"]))
 
+    def _dev_toggle_panel(self, index=1):
+        """切换某槽位（1~4）的开发者面板；该槽位无玩家时给出提示。"""
+        try:
+            idx = int(index)
+        except Exception:
+            idx = 1
+        if self._dev_player_entity(idx) is None:
+            self.update_status_text = f"当前没有 P{idx}（同屏多人模式才有）"
+            return False
+        st = self._dev_state(idx)
+        st.panel_open = not st.panel_open
+        if st.panel_open:
+            # v2.22.8：打开面板会接管触摸，先清掉该槽位摇杆/按键，避免老摇杆卡死
+            try:
+                self._reset_touch_state_for("P%d" % idx)
+            except Exception:
+                pass
+            try:
+                self._rebuild_dev_buttons(idx)
+            except Exception:
+                pass
+        return True
+
+    def _dev_chip_rect(self, index=1):
+        """每个视口右上角的小型 DEV 入口按钮（鼠标/触摸可点，P1~P4 通用）。"""
+        r = self._dev_viewport_rect(index)
+        w, h = 56, 22
+        return pygame.Rect(int(r.right - w - 8), int(r.y + 6), w, h)
+
+    def _dev_chip_clicked(self, index, mouse_pos, mouse_pressed, touch_events):
+        """芯片点击：鼠标按下沿触发 + 触摸抬起触发（避免按住连发）。"""
+        try:
+            r = self._dev_chip_rect(index)
+        except Exception:
+            return False
+        held = getattr(self, "_dev_chip_mouse_down", None)
+        if not isinstance(held, dict):
+            held = {}
+        try:
+            down = bool(mouse_pressed and len(mouse_pressed) > 0 and mouse_pressed[0])
+        except Exception:
+            down = False
+        was = bool(held.get(index, False))
+        clicked = bool(down and not was and r.collidepoint(mouse_pos))
+        held[index] = down
+        self._dev_chip_mouse_down = held
+        for te in (touch_events or []):
+            try:
+                if te.get("type") == "up" and r.collidepoint(te.get("pos", (-1, -1))):
+                    clicked = True
+            except Exception:
+                continue
+        return clicked
+
     def _dev_panel_positions(self, index=1):
         """面板按钮的全局屏幕坐标（单列 + 竖向滚动）"""
         st = self._dev_state(index)
@@ -1157,6 +1228,13 @@ class InputMixin:
         """局内调试面板：按钮点击检测与功能执行（逐玩家独立面板）"""
         if not self.dev_mode:
             return
+        # v2.22.8：每个视口右上角的 DEV 芯片，面板全关时也能点开 P1~P4。
+        for idx in self._dev_local_slots():
+            try:
+                if self._dev_chip_clicked(idx, mouse_pos, mouse_pressed, touch_events):
+                    self._dev_toggle_panel(idx)
+            except Exception:
+                continue
         for idx in (1, 2, 3, 4):
             st = self._dev_state(idx)
             if not st.panel_open:
@@ -1311,12 +1389,33 @@ class InputMixin:
             except Exception as _e:
                 logger.log_exception(_e)
                 self._dev_notify(idx, "召唤失败", (255, 140, 140))
+        elif action == "boss_cycle":
+            try:
+                from config import EnemyType as _ETB
+                _n = 9
+                st.boss_pick = (int(getattr(st, "boss_pick", 0) or 0) + 1) % _n
+                self._rebuild_dev_buttons(idx)
+            except Exception:
+                pass
         elif action == "spawn_boss":
             from config import EnemyType as _ET
             bs = [_ET.BOSS_LONG, _ET.BOSS_XIANG, _ET.BOSS_MUTANT, _ET.BOSS_QUEEN,
-                  _ET.BOSS_TITAN, _ET.BOSS_WANG, _ET.BOSS_A150, _ET.BOSS_FALSEGOD]
+                  _ET.BOSS_TITAN, _ET.BOSS_WANG, _ET.BOSS_A150,
+                  _ET.BOSS_FALSEGOD]
             import random as _r
-            et = _r.choice(bs)
+            # v2.22.8：面板指定了 Boss 就刷指定的；“随机”才从全表抽取
+            et = None
+            try:
+                _choices = [None, _ET.BOSS_LONG, _ET.BOSS_XIANG, _ET.BOSS_MUTANT,
+                            _ET.BOSS_QUEEN, _ET.BOSS_TITAN, _ET.BOSS_WANG,
+                            _ET.BOSS_A150, _ET.BOSS_FALSEGOD]
+                _bp = int(getattr(st, "boss_pick", 0) or 0)
+                if 0 < _bp < len(_choices):
+                    et = _choices[_bp]
+            except Exception:
+                et = None
+            if et is None:
+                et = _r.choice(bs)
             _px = player.x if player is not None else self.player.x
             _py = player.y if player is not None else self.player.y
             e = Enemy(_px + _r.randint(-100, 100), _py + _r.randint(-100, 100), et, 1, self.config.difficulty)

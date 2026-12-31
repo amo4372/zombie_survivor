@@ -794,7 +794,17 @@ class LocalFourMixin:
         if getattr(_pl, "upgrade_paused", False):
             return
         if not getattr(_pl, "alive", True):
-            return
+            # v2.22.8：倒地（爬行/濒死）仍需处理摇杆触摸与爬行，不能提前 return，
+            # 否则抬手事件丢失导致 P3/P4 摇杆卡死；真正阵亡则清空该槽控件。
+            if getattr(_pl, "downed", False) and not getattr(_pl, "permanently_dead", False):
+                pass
+            else:
+                try:
+                    self._reset_touch_state_for(
+                        self.tag_of(_pl) if hasattr(self, "tag_of") else ("P%d" % idx))
+                except Exception:
+                    pass
+                return
         # v2.22.5：本槽位画面若被旋转，先用逆变换后的触摸事件再分发给控件
         _prev_tev = self.touch_events
         self.touch_events = self.view_events_for(idx)

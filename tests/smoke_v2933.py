@@ -134,14 +134,16 @@ _sp = {'rect': pygame.Rect(int(g.player.x) + 300, int(g.player.y) + 300, 90, 90)
 _w.obstacles.append(_sp); _w.invalidate_obs_grid()
 check(_w.check_collision_for_enemy(_sp['rect']), '特殊建筑仍阻挡僵尸')
 
-# ---- 9. 冰罐投掷减速 ----
+# ---- 9. 冰罐投掷减速（v2.22.8：对齐远程僵尸投掷，范围/控场削弱）----
 _mp = open('zombie_pkg/mix_playing.py', encoding='utf-8').read()
-check('9.5 +' in _mp and '"dur": 1.35' in _mp, '冷罐 CD 与飞行时间已放慢')
+check('9.5 +' in _mp and '_tdist / 250.0' in _mp and '"radius": 64.0' in _mp
+      and '150.0' in _mp and '450.0' in _mp,
+      '冷罐 CD 保留，飞行速度对齐远程僵尸(250)，射程150-450，范围削弱至64')
 
 # ---- 10. 伪神 + 4 使徒 ----
 from entities_pkg.enemy import Enemy
 from zombie_pkg.mix_falsegod import (spawn_falsegod_encounter, update_falsegod,
-                                     draw_falsegod)
+                                     draw_falsegod, _sleep_apostle)
 _god = Enemy(g.player.x + 900, g.player.y, EnemyType.BOSS_FALSEGOD, 1, g.config.difficulty)
 g.enemies.append(_god)
 _stt = spawn_falsegod_encounter(g, _god)
@@ -150,13 +152,30 @@ check(abs(_god.extra_damage_taken_mult - 0.0) < 1e-6, '4 使徒 → 伪神免疫
 _god.hp = _god.max_hp
 _god.take_damage(5000)
 check(abs(_god.hp - _god.max_hp) < 1e-6, '免疫期伤害不生效')
+# v2.22.8：使徒血量归 0 进入「沉睡」而非死亡；沉睡 1 位 → 抗性 -25%，并反噬伪神
+_god_hp_before_sleep = _god.hp
 for _a in _stt['apostles'][:1]:
-    _a.alive = False
+    _sleep_apostle(g, _a)
 update_falsegod(g, 0.05)
+check(abs(_god.extra_damage_taken_mult - 0.25) < 1e-6, '每沉睡一个使徒抗性 -25%')
+check(_god.hp < _god_hp_before_sleep, '使徒沉睡对伪神造成反噬伤害')
 check(abs(_god.extra_damage_taken_mult - 0.25) < 1e-6, '每少一个使徒抗性 -25%')
 # 跑 30 秒模拟：出现领域圈 / 使徒处决圈 / 王车易位
+# v2.22.8：本用例只验证「刷圈/刷处决圈」，不验证玩家生存。前面的处决用例可能已把
+# 玩家置为死亡/隐藏，而 _players 为空时伪神会跳过刷圈（cast_t 保持 0），因此每帧
+# 稳住玩家存活可见，并把首次施法计时清零，避免依赖初始 CD 与随机走位。
 _seen_circle = _seen_zone = _seen_fx = False
+try:
+    g._player_hidden = lambda _p: False
+except Exception:
+    pass
+_stt["cast_t"] = 0.0
 for _i in range(300):
+    _p = g.player
+    _p.alive = True
+    _p.hp = _p.max_hp
+    _p.permanently_dead = False
+    _p.downed = False
     update_falsegod(g, 0.1)
     if g.falsegod is None:
         break
@@ -168,9 +187,10 @@ for _i in range(300):
         _seen_fx = True
 check(_seen_circle, '伪神周期刷出领域范围圈')
 check(_seen_zone, '使徒刷出处决圈（虚线路径）')
-# 使徒全灭 → 处决圈
+# 使徒全部沉睡 → 处决圈（v2.22.8：沉睡而非死亡，抗性归零）
 for _a in g.falsegod['apostles']:
-    _a.alive = False
+    if not getattr(_a, 'apostle_sleeping', False):
+        _sleep_apostle(g, _a)
 _p0 = g.player
 _p0.alive = True; _p0.hp = _p0.max_hp; _p0.permanently_dead = False
 _p0.downed = False; _p0.execution_locked = False

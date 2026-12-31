@@ -31,6 +31,154 @@ import surf_cache as _sc
 
 # ---------------------------------------------------------------- 常量
 APOSTLE_COUNT = 4
+# v2.22.7-internal6：使徒无法被击杀，血量归 0 仅「暂时沉睡」。
+# 基础复苏间隔 90s，随难度缩短（越难复苏越快）。
+APOSTLE_REVIVE_BASE = 90.0
+_APOSTLE_REVIVE_DIFF_MUL = {
+    "简单": 1.25, "普通": 1.0, "困难": 0.8, "噩梦": 0.65, "地狱": 0.55,
+}
+# 沉睡使徒复苏时恢复的最大生命比例
+APOSTLE_REVIVE_HP_RATIO = 1.0
+# 每有一位使徒沉睡，伪神立刻受到其最大生命一定比例的「反噬」真伤（无视抗性）
+APOSTLE_SLEEP_GOD_DMG_RATIO = 0.08
+
+
+def _apostle_revive_interval(game):
+    diff = getattr(getattr(game, "config", None), "difficulty", None)
+    if not diff:
+        diff = getattr(game, "difficulty", "普通")
+    mul = _APOSTLE_REVIVE_DIFF_MUL.get(str(diff), 1.0)
+    try:
+        return max(18.0, APOSTLE_REVIVE_BASE * float(mul))
+    except Exception:
+        return APOSTLE_REVIVE_BASE
+
+
+def _sleep_apostle(game, a):
+    """使徒血量归 0：进入沉睡（保留在场上、不可受伤、不死亡掉落）。"""
+    try:
+        a.apostle_sleeping = True
+        a.alive = True
+        a.hp = 0.0
+        a._death_processed = True
+        a._atk = None
+        a._atk_cd = 2.0
+        a.skill_windup = 0.0
+        a.knockdown_timer = 0.0
+        try:
+            a.knockback_vx = a.knockback_vy = 0.0
+        except Exception:
+            pass
+        from ui_pkg.fx import FloatingText
+        game.floating_texts.append(FloatingText(
+            a.x, a.y - 46, "使徒沉睡", color=(170, 190, 255), lifetime=2.0))
+        if hasattr(game, "sweep_rings"):
+            game.sweep_rings.append({
+                "x": a.x, "y": a.y, "r": 10, "max_r": 90,
+                "color": (150, 175, 255), "width": 6,
+                "life": 0.6, "max_life": 0.6})
+        game.assets.play_sound_random(["boss_death", "explosion"])
+
+        # 沉睡反噬：使徒被镇压时，伪神承受其最大生命一定比例的真实伤害
+        # （直接扣血，绕过按活跃使徒数计算的伤害抗性，避免当帧抗性未刷新）。
+        try:
+            fg = getattr(game, "falsegod", None)
+            god = fg.get("god") if isinstance(fg, dict) else None
+            if god is not None and getattr(god, "alive", False):
+                _dmg = float(getattr(a, "max_hp", a.hp) or 1.0) * APOSTLE_SLEEP_GOD_DMG_RATIO
+                god.hp = max(0.0, float(getattr(god, "hp", 0.0)) - _dmg)
+                try:
+                    from ui_pkg.fx import DamageNumber
+                    game.damage_numbers.append(DamageNumber(
+                        god.x, god.y - 60, int(_dmg), (190, 150, 255),
+                        big=True, crit=False))
+                except Exception:
+                    pass
+                game.floating_texts.append(FloatingText(
+                    god.x, god.y - 92, "使徒反噬 -%d" % int(_dmg),
+                    color=(214, 180, 255), lifetime=1.6))
+                if god.hp <= 0.0:
+                    god.alive = False
+        except Exception:
+            pass
+
+        # 成就：同一波 4 位使徒「同时」沉睡才解锁「四柱皆眠」。
+        # apostle_sleep_count 仅作累计统计；apostle_max_concurrent_sleep 记录同波峰值用于进度。
+        try:
+            rec = getattr(game, "records", None)
+            _fg = getattr(game, "falsegod", None)
+            _ap = _fg.get("apostles", []) if isinstance(_fg, dict) else []
+            _sleeping = sum(1 for x in _ap if getattr(x, "apostle_sleeping", False))
+            if rec is not None:
+                data = getattr(rec, "data", None)
+                if isinstance(data, dict):
+                    data["apostle_sleep_count"] = int(
+                        data.get("apostle_sleep_count", 0) or 0) + 1
+                    data["apostle_max_concurrent_sleep"] = max(
+                        int(data.get("apostle_max_concurrent_sleep", 0) or 0), _sleeping)
+                if _sleeping >= APOSTLE_COUNT:
+                    rec.unlock_achievement("apostle_hunter")
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _revive_apostle(game, a):
+    """沉睡使徒复苏：恢复生命、清除沉睡状态。"""
+    try:
+        a.apostle_sleeping = False
+        a.alive = True
+        a.hp = float(getattr(a, "max_hp", a.hp) or a.hp) * APOSTLE_REVIVE_HP_RATIO
+        a._death_processed = False
+        a._atk = None
+        a._atk_cd = random.uniform(1.6, 3.0)
+        a.skill_windup = 0.0
+        from ui_pkg.fx import FloatingText
+        game.floating_texts.append(FloatingText(
+            a.x, a.y - 52, "使徒复苏!", color=(210, 180, 255), lifetime=2.2))
+        if hasattr(game, "sweep_rings"):
+            game.sweep_rings.append({
+                "x": a.x, "y": a.y, "r": 20, "max_r": 130,
+                "color": (206, 150, 255), "width": 8,
+                "life": 0.7, "max_life": 0.7})
+        game.assets.play_sound_random(["boss_roar", "boss_death"])
+        try:
+            rec = getattr(game, "records", None)
+            if rec is not None:
+                _rd = getattr(rec, "data", None)
+                if isinstance(_rd, dict):
+                    _rd["apostle_revive_count"] = int(
+                        _rd.get("apostle_revive_count", 0) or 0) + 1
+                rec.unlock_achievement("apostle_revive_witness")
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _update_apostle_revive(game, st, all_apostles, dt):
+    """每基础 90s（难度缩放）复活场上所有沉睡使徒。"""
+    sleeping = [a for a in all_apostles if getattr(a, "apostle_sleeping", False)]
+    interval = _apostle_revive_interval(game)
+    if not sleeping:
+        st["revive_timer"] = interval
+        return
+    t = float(st.get("revive_timer", interval) or interval) - float(dt)
+    st["revive_timer"] = t
+    if t <= 0:
+        for a in sleeping:
+            _revive_apostle(game, a)
+        st["revive_timer"] = interval
+        try:
+            from ui_pkg.fx import FloatingText
+            _p = getattr(game, "player", None)
+            if _p is not None:
+                game.floating_texts.append(FloatingText(
+                    _p.x, _p.y - 120, "伪神召回复苏的使徒",
+                    color=(220, 190, 255), lifetime=2.4))
+        except Exception:
+            pass
 
 # ---------------------------------------------------------------- 神性设定 (v2.9.43)
 # 伪神不是"被制造出来的 Boss"，也不是"某种更厉害的僵尸"。
@@ -277,6 +425,7 @@ def spawn_falsegod_encounter(game, god):
         "outer": {},             # id(player) -> 剩余帧伤时间
         "announced": False,
         "spawn_t": 0.0,
+        "revive_timer": _apostle_revive_interval(game),  # 沉睡使徒复苏倒计时
     }
     # v2.9.43：伪神登场 = 终局 —— 冻结尸潮/刷怪/争分夺秒倒计时
     try:
@@ -471,9 +620,15 @@ def update_falsegod(game, dt):
     st["spawn_t"] = float(st.get("spawn_t", 0.0)) + dt
 
     players = _players(game)
-    apostles = [a for a in st.get("apostles", []) if getattr(a, 'alive', False)]
-    st["apostles"] = apostles
-    # 抗性随使徒数量实时刷新
+    # v2.22.7-internal5：沉睡使徒仍保留在 st["apostles"] 中等待复苏，
+    # 不能再按 alive 过滤丢弃；只有「活跃（未沉睡）」使徒参与跟随/攻击/抗性。
+    all_apostles = [a for a in st.get("apostles", []) if a is not None]
+    st["apostles"] = all_apostles
+    apostles = [a for a in all_apostles
+                if getattr(a, 'alive', False) and not getattr(a, 'apostle_sleeping', False)]
+    # 沉睡使徒的复苏计时（先于行动更新，本帧复苏的使徒可立即行动）
+    _update_apostle_revive(game, st, all_apostles, dt)
+    # 抗性随「仍在场活跃」的使徒数量实时刷新（沉睡 = 暂时失去庇护）
     god.extra_damage_taken_mult = max(0.0, 1.0 - 0.25 * len(apostles))
 
     if not st.get("announced"):
@@ -1229,7 +1384,10 @@ def draw_falsegod(game, surface, player=None):
 
     _sw, _sh = surface.get_width(), surface.get_height()
     # 没有使徒阵亡（4 个都在）→ 倒计时全部是乱码
-    _junk_mode = len(st.get("apostles", [])) >= APOSTLE_COUNT
+    # v2.22.7-internal5：沉睡也算「倒下」，只要有使徒沉睡就解除乱码
+    _all_ap = st.get("apostles", []) or []
+    _active_ap = [a for a in _all_ap if not getattr(a, "apostle_sleeping", False)]
+    _junk_mode = len(_active_ap) >= APOSTLE_COUNT
 
     god = st.get("god")
 
@@ -1327,13 +1485,18 @@ def draw_falsegod(game, surface, player=None):
     if god is not None and getattr(god, 'alive', False):
         gx, gy = _s(god.x, god.y)
         gr = max(30, 58 * _sc)
-        n = len(st.get("apostles", []))
+        _all_n = len(st.get("apostles", []))
+        n = len([a for a in (st.get("apostles", []) or [])
+                 if not getattr(a, "apostle_sleeping", False)])
         if n > 0:
             for i in range(n):
                 a0 = -math.pi / 2 + i * (math.pi * 2 / 4)
                 _arc_seg(surface, (232, 226, 255), gx, gy, gr, a0, a0 + math.pi * 1.9 / 4)
-        _text(surface, f"四柱 {n}/4（抗性 {int(25 * n)}%）", gx, gy - gr - 16,
-              (226, 228, 244), 14)
+        _sleep_n = max(0, _all_n - n)
+        _hud = f"四柱 {n}/4（抗性 {int(25 * n)}%）"
+        if _sleep_n > 0:
+            _hud += f" · 沉睡{_sleep_n}"
+        _text(surface, _hud, gx, gy - gr - 16, (226, 228, 244), 14)
         # 王车易位前兆
         if st.get("castling_t", 99) < 1.4:
             _ring(surface, (240, 240, 255), gx, gy, gr + 8)

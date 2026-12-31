@@ -110,6 +110,11 @@ BUILTIN_TEMPLATES = {
         "color": (86, 96, 104), "exp": 1400, "score": 3000,
         "is_boss": True, "name": "A-150 猎钩",
     },
+    "BOSS_MIMIC": {
+        "hp": 7600, "speed": 1.62, "damage": 44, "size": 34,
+        "color": (198, 92, 220), "exp": 1500, "score": 3200,
+        "is_boss": True, "name": "模仿者",
+    },
     # === 精英怪 ===
     "ELITE_BRUTE": {
         "hp": 300, "speed": 1.4, "damage": 35, "size": 24,

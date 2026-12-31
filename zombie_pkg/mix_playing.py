@@ -224,7 +224,83 @@ class PlayingMixin:
     # v2.2.6：救援平衡参数（防"挨得近无限互救根本死不掉"）
     RESCUE_COOLDOWN = 15.0      # 被救活后再次可被救援的冷却（秒）
     # v2.8.8：合作模式倒地时间 20s → 45s（原时长太短，队友根本来不及赶到）
-    DOWNED_DEATH_TIME = 45.0    # 同屏倒地超过该时间未获救 → 彻底死亡
+    # 保留为旧常量/旧测试兼容；v2.22.8 起实际走下面两阶段计时。
+    DOWNED_DEATH_TIME = 45.0    # （已废弃）旧版倒地总超时
+    # v2.22.8 倒地两阶段（用户定制）：
+    #   阶段一 倒地爬行 30s：可缓慢爬行，可被救援；
+    #   30s 未救起 → 阶段二 濒死 60s：无法爬行，仍可被救援；
+    #   每场对局每个玩家只有一次进入濒死的机会（整场计数，跨复活保留，开新局重置），
+    #   机会已用后，阶段一超时直接阵亡；濒死 60s 仍未救起也阵亡。
+    CRAWL_DOWN_TIME = 30.0
+    BLEEDOUT_TIME = 60.0
+
+    def _dying_used_tags(self):
+        """本场已用过「濒死机会」的玩家标签集合（整场一次，跨复活保留）。
+
+        注意：存储属性必须叫 _dying_used_tag_set，不能与本方法同名，
+        否则 start_game 赋值集合后会把方法覆盖，调用即 TypeError: 'set' object is not callable。
+        """
+        _s = getattr(self, "_dying_used_tag_set", None)
+        if not isinstance(_s, set):
+            _s = set()
+            self._dying_used_tag_set = _s
+        return _s
+
+    def _dying_chance_used(self, p):
+        try:
+            _tag = self.tag_of(p) if hasattr(self, "tag_of") else "P1"
+        except Exception:
+            _tag = "P1"
+        return str(_tag) in self._dying_used_tags() or bool(getattr(p, "dying_chance_used", False))
+
+    def _consume_dying_chance(self, p):
+        try:
+            _tag = self.tag_of(p) if hasattr(self, "tag_of") else "P1"
+        except Exception:
+            _tag = "P1"
+        self._dying_used_tags().add(str(_tag))
+        try:
+            p.dying_chance_used = True
+        except Exception:
+            pass
+
+    def _permanently_kill(self, p, reason="救援超时，未能生还..."):
+        """统一的永久阵亡结算（倒地/濒死超时、无人救援）。"""
+        p.downed = False
+        p.bleedout = False
+        p.alive = False
+        p.permanently_dead = True
+        p.rescue_progress = 0.0
+        try:
+            self.floating_texts.append(FloatingText(
+                p.x, p.y - 40, reason, color=(200, 60, 60), lifetime=2.5))
+            self.assets.play_sound_random(["player_hurt", "hurt"])
+        except Exception:
+            pass
+        try:
+            self._spawn_player_death_fx(p)
+            self._reset_touch_state_for(self.tag_of(p) if hasattr(self, 'tag_of') else 'P1')
+            self._reset_weapons_reload(p)
+        except Exception:
+            pass
+
+    def _enter_bleedout(self, p):
+        """阶段一超时：若本场还有濒死机会则进入 60s 濒死，否则直接阵亡。返回是否进入濒死。"""
+        if self._dying_chance_used(p):
+            self._permanently_kill(p, "已无濒死机会，未能生还...")
+            return False
+        self._consume_dying_chance(p)
+        p.bleedout = True
+        p.bleedout_timer = 0.0
+        p.downed_timer = self.CRAWL_DOWN_TIME
+        p.rescue_progress = 0.0
+        try:
+            self.floating_texts.append(FloatingText(
+                p.x, p.y - 44, "濒死！60秒内仍可被救起", color=(255, 120, 120), lifetime=2.6))
+            self.assets.play_sound_random(["player_hurt", "hurt"])
+        except Exception:
+            pass
+        return True
 
     def _team_has_survivor(self, team_id=None):
         """v2.9.19：同阵营是否还有存活玩家（**含 AI**）。
@@ -240,24 +316,20 @@ class PlayingMixin:
                     continue
                 if int(getattr(_p, 'team_id', 0) or 0) != int(team_id):
                     continue
-                # v2.19.0：人死透了、但生前召唤的机动支援兵还在替他打 —— 本局不结束
+                # 永久死亡：若生前召唤的机动支援兵还在，阵营仍有战力（可救援/可获胜）
                 if getattr(_p, 'permanently_dead', False):
                     if self._friendly_support_of(_p):
                         return True
                     continue
-                if getattr(_p, 'alive', True) and not getattr(_p, 'downed', False):
-                    return True
-                # v2.19.1：PvP 里倒地 + 机动支援兵还在 → 阵营仍在局内（士兵会来拖人）
-                if getattr(_p, 'downed', False) and self._friendly_support_of(_p):
-                    return True
-                # v2.10.5：倒地 ≠ 出局。只要队友还能过来救（没到永久死亡），
-                # 本局就必须继续，不能因为 "downed=True" 直接判团灭。
-                # v2.10.7：PvP 没有倒地机制，这一条只在合作模式成立。
-                if (getattr(_p, 'downed', False) and self.is_multiplayer_active()
-                        and not getattr(getattr(self, 'config', None), 'pvp_enabled', False)):
-                    # v2.18.0：机动支援的士兵能把他救起来，所以"阵营还有人"也包括他们
-                    if self._friendly_support_of(_p):
-                        return True
+                # 活着站立，或倒地爬行 / 濒死待救，都算阵营仍在局内。
+                # （无人可救援时会在救援流程里立即永久阵亡，不会长期挂着。）
+                return True
+            # 兜底：所有玩家都已永久死亡，但该阵营仍有存活的机动支援兵
+            # （v2.22.8：支援兵算正式阵营单位，可单独获胜）。
+            for _u in list(getattr(self, "support_units", []) or []):
+                if not _u.get("alive", True):
+                    continue
+                if int(_u.get("team", _u.get("team_id", 0)) or 0) == int(team_id):
                     return True
             return False
         except Exception:
@@ -327,6 +399,25 @@ class PlayingMixin:
                 if int(_u.get("team", _u.get("team_id", 0)) or 0) != _team:
                     continue
                 _out.append(_u)
+        except Exception:
+            pass
+        return _out
+
+    def _friendly_medic_of(self, p):
+        """v2.22.8：该玩家同阵营、仍在场上的战地医疗机器人（可自动前来救援）。"""
+        _out = []
+        try:
+            _team = int(getattr(p, "team_id", 0) or 0)
+            for _pod in list(getattr(self, "medic_pods", []) or []):
+                if _pod.get("timer", 0.0) <= 0:
+                    continue
+                _pt = _pod.get("team")
+                if _pt is None:
+                    _owner = _pod.get("owner")
+                    _pt = getattr(_owner, "team_id", 0) if _owner is not None else 0
+                if int(_pt or 0) != _team:
+                    continue
+                _out.append(_pod)
         except Exception:
             pass
         return _out
@@ -417,6 +508,8 @@ class PlayingMixin:
             _p.downed = True
             _p.alive = False
             _p.downed_timer = 0.0
+            _p.bleedout = False
+            _p.bleedout_timer = 0.0
             _p.rescue_progress = 0.0
             _p.last_rescue_time = -999.0
             try:
@@ -444,18 +537,19 @@ class PlayingMixin:
         else:
             _p.rescue_progress = max(0.0, _p.rescue_progress - dt * 0.35)
         # 拖行中也算体力流失，但比"没人管"慢得多
-        if _p.downed_timer >= self.DOWNED_DEATH_TIME:
-            _p.downed = False
-            _p.alive = False
-            _p.permanently_dead = True
-            try:
-                self.floating_texts.append(FloatingText(
-                    _p.x, _p.y - 42, "拖不回来了...", color=(200, 60, 60), lifetime=2.5))
-            except Exception:
-                pass
-            return True     # 士兵还在，让他们继续打
+        # v2.22.8：30s 爬行 → 60s 濒死（整场仅一次）；超时永久阵亡，援军继续作战
+        if getattr(_p, "bleedout", False):
+            _p.bleedout_timer += dt
+            if _p.bleedout_timer >= self.BLEEDOUT_TIME:
+                self._permanently_kill(_p, "拖不回来了...")
+                return True     # 士兵还在，让他们继续打
+        elif _p.downed_timer >= self.CRAWL_DOWN_TIME:
+            if not self._enter_bleedout(_p):
+                return True
         if _p.rescue_progress >= 2.5:
             _p.downed = False
+            _p.bleedout = False
+            _p.bleedout_timer = 0.0
             _p.alive = True
             _p.permanently_dead = False
             _p.hp = int(_p.max_hp * 0.5)
@@ -514,15 +608,17 @@ class PlayingMixin:
                             continue
                         if int(getattr(_m, 'team_id', 0) or 0) != int(getattr(p, 'team_id', 0) or 0):
                             continue
-                        if not getattr(_m, 'is_bot', False):
-                            _ally_can_help = True
-                            break
+                        # v2.22.8：人类队友与 AI 队友都算可救援者（与合作模式一致）
+                        _ally_can_help = True
+                        break
                 except Exception:
                     _ally_can_help = False
-                if self._friendly_support_of(p) or _ally_can_help:
+                if self._friendly_support_of(p) or _ally_can_help or self._friendly_medic_of(p):
                     p.downed = True
                     p.alive = False
                     p.downed_timer = 0.0
+                    p.bleedout = False
+                    p.bleedout_timer = 0.0
                     p.rescue_progress = 0.0
                     p.last_rescue_time = -999.0
                     p._rescue_mate_last_hp = 0.0
@@ -539,28 +635,15 @@ class PlayingMixin:
                     except Exception:
                         pass
                     continue
-                # PvP：没有援军 → 直接判死（走死亡反应，_begin_death_reaction 由外层调用）
-                p.downed = False
-                p.downed_timer = 0.0
-                p.rescue_progress = 0.0
-                p.alive = False
-                p.permanently_dead = True
-                try:
-                    self.floating_texts.append(FloatingText(
-                        p.x, p.y - 40, "阵亡", color=(230, 90, 90), lifetime=2.2))
-                    self.assets.play_sound_random(["player_hurt", "hurt"])
-                except Exception:
-                    pass
-                self._spawn_player_death_fx(p)
-                try:
-                    self._reset_weapons_reload(p)
-                except Exception:
-                    pass
+                # PvP：没有任何可救援者（无站立队友/AI、无机动支援）→ 直接阵亡
+                self._permanently_kill(p, "阵亡（无人救援）")
                 continue
             if p.hp <= 0 and not p.downed:
                 p.downed = True
                 p.alive = False
                 p.downed_timer = 0.0
+                p.bleedout = False
+                p.bleedout_timer = 0.0
                 p.rescue_progress = 0.0
                 p.last_rescue_time = getattr(p, 'last_rescue_time', -999.0)
                 p._rescue_mate_last_hp = 0.0
@@ -606,8 +689,20 @@ class PlayingMixin:
                             break
                     except Exception:
                         continue
-                if (near or _su_near) and _cd_ok:
-                    p.rescue_progress += dt * (1.15 if (_su_near and not near) else 1.0)
+                # v2.22.8：医疗机器人赶到倒地者身边也会累积救援进度
+                _medic = self._friendly_medic_of(p)
+                _medic_near = False
+                for _m in _medic:
+                    try:
+                        if math.hypot(float(_m.get("x", 0)) - p.x,
+                                      float(_m.get("y", 0)) - p.y) < 58.0:
+                            _medic_near = True
+                            break
+                    except Exception:
+                        continue
+                if (near or _su_near or _medic_near) and _cd_ok:
+                    _remote = (_su_near or _medic_near) and not near
+                    p.rescue_progress += dt * (1.15 if _remote else 1.0)
                     # v2.19.0：支援兵不只是蹲在旁边 —— 边拖边救（把人往安全方向拽）
                     if _su_near:
                         self._drag_downed_player(p, _su, dt)
@@ -620,25 +715,35 @@ class PlayingMixin:
                             pass
                 else:
                     p.rescue_progress = 0.0
-                # v2.18.0：确认「根本没人能来救」时不再干躺 45 秒——
+                # v2.22.8：无人可救援 → 直接阵亡；否则按「30s 爬行 → 60s 濒死」结算。
                 # 旧版双倒会一直卡在倒地状态，玩家看到的只是"游戏不结束"。
-                _help_exists = bool(_same) or bool(_su)
-                _limit = self.DOWNED_DEATH_TIME if _help_exists else 6.0
-                if p.downed_timer >= _limit:
-                    p.downed = False
-                    p.alive = False
-                    p.permanently_dead = True
-                    try:
-                        self.floating_texts.append(FloatingText(
-                            p.x, p.y - 40, "救援超时，未能生还...", color=(200, 60, 60), lifetime=2.5))
-                    except Exception:
-                        pass
+                _help_exists = bool(_same) or bool(_su) or bool(_medic)
+                if not _help_exists:
+                    self._permanently_kill(p, "无人可救援，直接阵亡")
                     continue
+                if getattr(p, "bleedout", False):
+                    p.bleedout_timer += dt
+                    if p.bleedout_timer >= self.BLEEDOUT_TIME:
+                        self._permanently_kill(p, "濒死超时，未能生还...")
+                        continue
+                elif p.downed_timer >= self.CRAWL_DOWN_TIME:
+                    # 本场还有濒死机会则进入 60s 濒死；机会已用则直接阵亡
+                    if not self._enter_bleedout(p):
+                        continue
             else:
-                if p.downed_timer >= 8.0:
-                    rescued = True
+                # 兜底分支（非联机 / 无 AI 队友）：同样走两阶段，不再 8s 自动复活
+                if getattr(p, "bleedout", False):
+                    p.bleedout_timer += dt
+                    if p.bleedout_timer >= self.BLEEDOUT_TIME:
+                        self._permanently_kill(p, "濒死超时，未能生还...")
+                        continue
+                elif p.downed_timer >= self.CRAWL_DOWN_TIME:
+                    if not self._enter_bleedout(p):
+                        continue
             if rescued:
                 p.downed = False
+                p.bleedout = False
+                p.bleedout_timer = 0.0
                 p.alive = True
                 p.permanently_dead = False
                 p._rescue_cd_hint = 0.0
@@ -649,9 +754,13 @@ class PlayingMixin:
                     pass
                 p.hp = int(p.max_hp * 0.5)
                 # v2.9.20：毒圈可能已收缩，倒地位置在圈外 → 复活瞬间又死。
-                # 统一把复活点拉回当前圈内安全区。
+                # v2.22.8 修复"救活后瞬移"：旧实现复用出生点找位
+                # _zone_safe_point(pad=0.68)，会按 38 半径重新摆放，失败还兜底到
+                # 地图/毒圈中心，导致人被救起时瞬移。改为优先保留倒地坐标，仅在
+                # 真的越界/卡墙时就近小范围修正（见 _revive_safe_position）。
                 try:
-                    p.x, p.y = self._zone_safe_point(p.x, p.y, pad=0.68)
+                    _rsize = max(18.0, float(getattr(p, "size", 18) or 18))
+                    p.x, p.y = self._revive_safe_position(p.x, p.y, _rsize)
                 except Exception:
                     pass
                 p.rescue_progress = 0.0
@@ -1109,21 +1218,30 @@ class PlayingMixin:
                 if _cd > 0:
                     _e._frost_cd = _cd
                     continue
+                # 目标：最近玩家，带 0.35s 提前量（用位置差分更稳）
+                _tg = min(_players, key=lambda q: (q.x - _e.x) ** 2 + (q.y - _e.y) ** 2)
+                _tdist = math.hypot(float(_tg.x) - float(_e.x), float(_tg.y) - float(_e.y))
+                # v2.22.8：投掷距离窗口与普通远程僵尸（try_throw 150~450）一致；
+                # 过近/过远都不投，只给一个很短的重试节拍，不进入长 CD。
+                if _tdist < 150.0 or _tdist > 450.0:
+                    _e._frost_cd = 0.4
+                    continue
                 # v2.9.33：投罐节奏大幅放缓（并带明显抬手前摇，不再是连环砸）
                 _e._frost_cd = 9.5 + (hash(str(getattr(_e, 'id', id(_e)))) % 21) / 10.0
                 _e._frost_windup = 0.55
-                # 目标：最近玩家，带 0.35s 提前量（用位置差分更稳）
-                _tg = min(_players, key=lambda q: (q.x - _e.x) ** 2 + (q.y - _e.y) ** 2)
                 _tvx = float(getattr(_tg, '_last_vel_x', 0) or 0)
                 _tvy = float(getattr(_tg, '_last_vel_y', 0) or 0)
                 _tx = float(_tg.x) + _tvx * 0.35
                 _ty = float(_tg.y) + _tvy * 0.35
+                # v2.22.8：飞行速度对齐远程僵尸投掷（250 px/s），飞行时间按距离计算；
+                # 范围/持续/冻结时长一并削弱（旧版半径 96、冻结 3.2s 近乎永久控场）。
+                _fdur = max(0.4, min(1.6, _tdist / 250.0))
                 self.frost_cans.append({
                     "x": float(_e.x), "y": float(_e.y),
                     "sx": float(_e.x), "sy": float(_e.y),
                     "tx": _tx, "ty": _ty,
-                    "t": 0.0, "dur": 1.35,
-                    "radius": 96.0, "duration": 4.6,
+                    "t": 0.0, "dur": _fdur,
+                    "radius": 64.0, "duration": 3.0,
                 })
                 try:
                     self.replay_event("skill", "冰霜僵尸·冷罐", _tx, _ty, 0, tag="frost")
@@ -1166,7 +1284,7 @@ class PlayingMixin:
         _zs = getattr(self, 'frost_zones', None) or []
         for _z in _zs[:]:
             _z["timer"] = float(_z.get("timer", 0.0)) + dt
-            if _z["timer"] >= float(_z.get("duration", 4.6)):
+            if _z["timer"] >= float(_z.get("duration", 3.0)):
                 _zs.remove(_z)
                 continue
             _applied = _z.setdefault("applied", {})
@@ -1174,13 +1292,12 @@ class PlayingMixin:
                 if not getattr(_p, 'alive', True):
                     continue
                 _d = ((_p.x - _z["x"]) ** 2 + (_p.y - _z["y"]) ** 2) ** 0.5
-                if _d > float(_z.get("radius", 96.0)):
+                if _d > float(_z.get("radius", 64.0)):
                     continue
-                # v2.9.22：0.9s 节流 + 长持续（3.2s > 节流），保证区域内
-                # 稳定冻结而不是"冻一下马上解冻"。免疫由 EntityStatus 按
-                # 满层后的覆盖次数触发，免疫期间不再刷新但保留现有 debuff。
+                # v2.22.8：削弱控场——刷新节流放宽到 1.4s、冻结 1.8s（旧 0.9s/3.2s
+                # 几乎在区内永久冻结），减速也同步缩短，给玩家走出范围的窗口。
                 _last = float(_applied.get(id(_p), -99.0))
-                if _z["timer"] - _last < 0.9:
+                if _z["timer"] - _last < 1.4:
                     continue
                 _applied[id(_p)] = _z["timer"]
                 _st = getattr(_p, 'status', None)
@@ -1199,14 +1316,14 @@ class PlayingMixin:
                         except Exception:
                             pass
                         continue
-                    _st.apply('freeze', duration=3.2, bridge=False)
+                    _st.apply('freeze', duration=1.8, bridge=False)
                 # v2.9.34：冷罐区域同时提供减速（原烟雾弹的减速职责移到这里）
                 try:
-                    _p.buff_manager.add_buff(BuffType.SLOW, duration=3.0)
+                    _p.buff_manager.add_buff(BuffType.SLOW, duration=1.6)
                 except Exception:
                     pass
                 # 兼容旧链路（移速 / 冰块覆盖）
-                _p.frozen_timer = max(float(getattr(_p, 'frozen_timer', 0) or 0), 3.2)
+                _p.frozen_timer = max(float(getattr(_p, 'frozen_timer', 0) or 0), 1.8)
         self.frost_zones = _zs
 
     def _update_playing(self, dt):
@@ -1810,7 +1927,8 @@ class PlayingMixin:
             _veh = getattr(self.player, 'vehicle', None)
             if _veh is not None and _veh.alive:
                 _veh.update(dt)
-                _veh.move(move_x * _zone_mult, move_y * _zone_mult, dt, self.world.clamp_position)
+                _veh.move(move_x * _zone_mult, move_y * _zone_mult, dt,
+                          self.world.clamp_position, world=self.world)
                 self.player.x, self.player.y = _veh.x, _veh.y
                 # 载具撞击伤害
                 try:
@@ -3370,11 +3488,25 @@ class PlayingMixin:
             if getattr(proj, 'alive', True):
                 try:
                     if self._seeker_intercept_projectile(proj):
-                        try:
-                            self.projectiles.remove(proj)
-                        except ValueError:
-                            pass
-                        continue
+                        # v2.22.8：打爆追踪弹也吃子弹穿透，未耗尽则继续飞
+                        if self._proj_intercept_consume(proj):
+                            try:
+                                self.projectiles.remove(proj)
+                            except ValueError:
+                                pass
+                            continue
+                except Exception:
+                    pass
+            # v2.22.8：任何实体投掷物（手雷/敌方投掷/冷罐）都能被子弹主动打爆
+            if getattr(proj, 'alive', True):
+                try:
+                    if self._bullet_intercept_throwable(proj):
+                        if self._proj_intercept_consume(proj):
+                            try:
+                                self.projectiles.remove(proj)
+                            except ValueError:
+                                pass
+                            continue
                 except Exception:
                     pass
             # v2.15.3：同屏 PvP 下敌方玩家的子弹同样在镜面盾面上反弹
@@ -4151,6 +4283,15 @@ class PlayingMixin:
             if sr["life"] <= 0:
                 self.sweep_rings.remove(sr)
 
+        # v2.22.7-internal6：连锁闪电被动电弧淡出
+        for _cb in getattr(self, "chain_bolts", [])[:]:
+            _cb["life"] -= dt
+            if _cb["life"] <= 0:
+                try:
+                    self.chain_bolts.remove(_cb)
+                except Exception:
+                    pass
+
         # 摄像机跟随（v2.5.0：钳制到有限地图界内）
         # v2.5.6：先同步视口尺寸（窗口缩放后玩家仍居中）
         self._sync_camera_viewports()
@@ -4190,23 +4331,24 @@ class PlayingMixin:
             # 同屏多人：救援系统——全部倒地才游戏结束
             # v2.8.0：不再立刻结算，先进死亡反应时间（慢放+镜头），给玩家反应余地
             # v2.8.8：合作模式下若仍有队友存活，则**不结算**，转为观战
-            if self._update_rescue(dt):
-                # v2.10.7：PvP 团灭同样要先播死亡过渡（慢放/镜头/死亡提示），
-                # 过渡结束再写「X 阵营胜利」。旧版 PvP 直接 _begin_death_reaction()
-                # 之后进的是普通"游戏结束"，看不到阵营胜负；合作模式保持原逻辑。
+            _rescue_done = self._update_rescue(dt)
+            _is_pvp = bool(getattr(getattr(self, 'config', None), 'pvp_enabled', False))
+            if _is_pvp:
+                # v2.22.8 修复"只剩一个阵营却不结束"：PvP 必须每帧检查阵营胜负。
+                # 旧逻辑把 _check_round_end 嵌在 _update_rescue 返回 True（P1 阵营团灭）
+                # 的分支里，于是敌方先被全灭、P1 还活着时根本不结算。
                 _pvp_win = None
-                if bool(getattr(getattr(self, 'config', None), 'pvp_enabled', False)):
-                    try:
-                        _pvp_win = self._check_round_end(dt)
-                    except Exception:
-                        _pvp_win = None
+                try:
+                    _pvp_win = self._check_round_end(dt)
+                except Exception:
+                    _pvp_win = None
                 if _pvp_win is not None and int(_pvp_win) >= 0:
                     if self._pvp_needs_death_reaction(int(_pvp_win)):
                         self._pvp_pending_winner = int(_pvp_win)
                         self._begin_death_reaction()
                     else:
                         self._trigger_team_victory(int(_pvp_win))
-                else:
+                elif _rescue_done:
                     try:
                         if hasattr(self, 'update_spectate') and self.update_spectate(dt):
                             # 还有队友活着 → 进入观战，本局继续
@@ -4215,6 +4357,21 @@ class PlayingMixin:
                             self._begin_death_reaction()
                     except Exception:
                         self._begin_death_reaction()
+                else:
+                    try:
+                        if hasattr(self, 'update_spectate'):
+                            self.update_spectate(dt)
+                    except Exception:
+                        pass
+            elif _rescue_done:
+                try:
+                    if hasattr(self, 'update_spectate') and self.update_spectate(dt):
+                        # 还有队友活着 → 进入观战，本局继续
+                        pass
+                    else:
+                        self._begin_death_reaction()
+                except Exception:
+                    self._begin_death_reaction()
             else:
                 try:
                     if hasattr(self, 'update_spectate'):
@@ -4322,16 +4479,21 @@ class PlayingMixin:
             return None
         _alive_teams = set()
         for _pp in _players:
+            _t = int(getattr(_pp, 'team_id', 0) or 0)
             if getattr(_pp, 'permanently_dead', False):
+                # 玩家已永久阵亡，但生前召唤的机动支援兵还在 → 阵营仍在局内，
+                # 且支援兵可作为正式单位单独获胜（v2.22.8）。
+                if self._friendly_support_of(_pp):
+                    _alive_teams.add(_t)
                 continue
-            # v2.10.5：只有"还有站着的活人"才算阵营在局内。
-            # 倒地的人能不能续命取决于有没有活着的队友（有队友 → 队友 alive
-            # 已经让该阵营留在局内，能被救）；1v1 单人倒地没人能救 → 立即出局。
-            if getattr(_pp, 'alive', False) and not getattr(_pp, 'downed', False):
-                _alive_teams.add(getattr(_pp, 'team_id', 0))
-            elif self._friendly_support_of(_pp):
-                # v2.19.0：机动支援兵还在场上 → 该阵营没被清空
-                _alive_teams.add(getattr(_pp, 'team_id', 0))
+            # 站立、倒地爬行、濒死待救都算阵营在局内（倒地者仍可被救）。
+            _alive_teams.add(_t)
+        # 兜底：支援兵可能挂在已不在玩家列表的 owner 下，直接按单位阵营统计，
+        # 保证"敌方玩家全灭、只剩我方支援兵"时能正确判胜。
+        for _u in list(getattr(self, "support_units", []) or []):
+            if not _u.get("alive", True):
+                continue
+            _alive_teams.add(int(_u.get("team", _u.get("team_id", 0)) or 0))
         if self.config.game_mode == GameMode.TIMED:
             if not getattr(self, '_team_race_inited', False):
                 self._init_team_race()
