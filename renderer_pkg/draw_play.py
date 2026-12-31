@@ -124,15 +124,14 @@ class PlayMixin:
         # 只有同屏双人才切分屏，否则主机端会因为 p2_controls 不存在而崩。
         if self.game.uses_split_screen() and _humans >= 2:
             self._draw_playing_split()
-            # v2.9.11：两个玩家各自的选卡面板都画。
-            # 旧版只画 selector(P1)，P2 即使 upgrade_paused=True 也永远
-            # 看不到卡片 —— 表现就是"一方卡住、只能干等、不渲染升级界面"。
+            # v2.9.11：每个玩家各自的选卡面板都画。
+            # v2.22.6：P3/P4 也有独立选择器；面板严格画在该槽位视口区域内，
+            # 小格按比例缩字号/几何，旋转槽位离屏旋转后贴回（与游戏画面同一变换）。
             try:
                 for _tag in self.game.active_upgrade_tags():
                     _sel = self.game.selector_for(_tag)
-                    if _sel.visible:
-                        _sel.draw(self.screen, self.game.font,
-                                  self.game.font_large, self.game.scale)
+                    if _sel is not None and getattr(_sel, "visible", False):
+                        self._draw_slot_upgrade_selector(_tag, _sel)
             except Exception:
                 pass
             return
@@ -156,6 +155,51 @@ class PlayMixin:
         # v2.8.0 打击反馈：命中标记 + 受伤红晕
         self._draw_hit_markers()
         self._draw_damage_feedback()
+
+    def _draw_slot_upgrade_selector(self, tag, sel):
+        """把某槽位的升级选卡器画进它自己的视口矩形（v2.22.6）。
+
+        * 区域/字号/几何都来自 game.slot_selector_metrics，与输入命中完全一致；
+        * 0° 直接裁剪绘制；90/180/270 先画到等大离屏面，再用与游戏视口
+          相同的 rotate + fit 变换贴回，保证卡片跟随窗口旋转。
+        """
+        import pygame
+        g = self.game
+        region = g.upgrade_region_for(tag)
+        geo, body, large = g.slot_selector_metrics(tag)
+        try:
+            idx = int(str(tag).lstrip("P"))
+        except Exception:
+            idx = 1
+        ang = 0
+        try:
+            ang = int(g.view_rotation_of(idx)) % 360
+        except Exception:
+            ang = 0
+        if ang == 0:
+            prev_clip = self.screen.get_clip()
+            self.screen.set_clip(pygame.Rect(region))
+            try:
+                sel.draw(self.screen, body, large, geo)
+            finally:
+                self.screen.set_clip(prev_clip)
+            return
+        rw, rh = max(2, int(region.width)), max(2, int(region.height))
+        off = pygame.Surface((rw, rh), pygame.SRCALPHA)
+        old_region = sel.region
+        sel.region = pygame.Rect(0, 0, rw, rh)
+        try:
+            sel.draw(off, body, large, geo)
+        finally:
+            sel.region = old_region
+        rot = pygame.transform.rotate(off, ang)
+        rw2, rh2 = rot.get_size()
+        k = min(rw / float(max(1, rw2)), rh / float(max(1, rh2)))
+        tw, th = max(1, int(round(rw2 * k))), max(1, int(round(rh2 * k)))
+        if (tw, th) != (rw2, rh2):
+            rot = pygame.transform.smoothscale(rot, (tw, th))
+        self.screen.blit(rot, (region.x + (rw - tw) // 2,
+                               region.y + (rh - th) // 2))
 
     def _draw_playing_split(self):
         """同屏双人：左右分屏，各玩家一个视口（v2.1.3 结构化：编排下沉到

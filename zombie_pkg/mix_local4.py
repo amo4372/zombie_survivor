@@ -272,7 +272,10 @@ class LocalFourMixin:
             return 0
 
     def player_view_rect(self, idx):
-        """该槽位视口矩形（未缩放逻辑坐标；基于 scaled_width/height）"""
+        """该槽位视口矩形，**scaled_width/scaled_height 物理像素坐标**（与触摸
+        event.pos、mouse.pos 同空间）。需要 1280x720 逻辑坐标请用
+        slot_view_rect_logical()。v2.22.6 修正：旧注释误写为"逻辑坐标"，
+        导致 touch_in_slot/view_point_unrotate 又乘了一次 self.scale。"""
         sw = int(getattr(self, "scaled_width", 1280) or 1280)
         sh = int(getattr(self, "scaled_height", 720) or 720)
         n = self.local_human_count()
@@ -315,16 +318,22 @@ class LocalFourMixin:
     # 这两步把屏幕点反算回该槽位未旋转的画面坐标，按钮侦测才会跟着转。
     # ------------------------------------------------------------------
     def view_point_unrotate(self, idx, pos):
-        """屏幕点（缩放像素）→ 该槽位未旋转画面坐标；无旋转时原样返回"""
+        """屏幕物理像素点 → 该槽位未旋转画面坐标（同为物理像素）；无旋转原样返回。
+
+        v2.22.6 修复：player_view_rect() 返回的已经是 scaled_width/scaled_height
+        物理像素矩形，触摸 pos 也是物理像素（event.x*scaled_width）。旧实现又乘
+        一次 self.scale，在安卓高分辨率（scale>1）上判定区被整体缩放偏移，
+        P2/P3/P4 手指按下后立刻"滑出"槽位，摇杆被防卡死逻辑复位，表现为
+        "摇杆很卡、突然划不动、手指停住就断触"。
+        """
         try:
             _ang = int(self.view_rotation_of(idx)) % 360
             if _ang == 0:
-                return pos
-            _s = max(0.01, float(self.scale or 1.0))
+                return (float(pos[0]), float(pos[1]))
             x0, y0, w, h = self.player_view_rect(idx)
-            rw = max(1.0, w * _s)
-            rh = max(1.0, h * _s)
-            cx, cy = x0 * _s + rw * 0.5, y0 * _s + rh * 0.5
+            rw = max(1.0, float(w))
+            rh = max(1.0, float(h))
+            cx, cy = x0 + rw * 0.5, y0 + rh * 0.5
             _k = 1.0
             if _ang in (90, 270):
                 # 渲染时是 fit 等比缩放 + 居中黑边，这里要除回去
@@ -338,11 +347,31 @@ class LocalFourMixin:
             else:  # 180
                 nx, ny = cx - dx, cy - dy
             # 落在黑边/边界外的点夹回本格，避免"点了没反应"
-            nx = min(max(nx, x0 * _s + 1.0), (x0 + w) * _s - 1.0)
-            ny = min(max(ny, y0 * _s + 1.0), (y0 + h) * _s - 1.0)
+            nx = min(max(nx, x0 + 1.0), x0 + w - 1.0)
+            ny = min(max(ny, y0 + 1.0), y0 + h - 1.0)
             return (nx, ny)
         except Exception:
             return pos
+
+    def transform_events_for(self, idx, events):
+        """把一批原始（屏幕物理像素）触摸事件变换为某槽位的未旋转事件副本。
+
+        旋转 0 时返回浅拷贝列表（不改原事件字典）；90/180/270 复制并改写 pos。
+        每帧更新与升级选卡输入过滤共用，保证两处坐标空间一致。
+        """
+        try:
+            if int(self.view_rotation_of(idx)) % 360 == 0:
+                return list(events)
+            _out = []
+            for _e in events:
+                _c = dict(_e)
+                _p = _c.get("pos", None)
+                if _p is not None:
+                    _c["pos"] = self.view_point_unrotate(idx, _p)
+                _out.append(_c)
+            return _out
+        except Exception:
+            return list(events)
 
     def view_events_for(self, idx):
         """把本帧触摸事件表换成该槽位视角的副本（一帧内缓存，不做重复运算）"""
@@ -355,26 +384,20 @@ class LocalFourMixin:
         if not isinstance(_cache, dict):
             _cache = {}
             self._touch_view_cache = _cache
-        _hit = _cache.get(int(idx))
+        _key = int(idx)
+        _hit = _cache.get(_key)
         if _hit is not None:
             return _hit
-        _out = []
-        for _e in _raw:
-            _c = dict(_e)
-            _p = _c.get("pos", None)
-            if _p is not None:
-                _c["pos"] = self.view_point_unrotate(idx, _p)
-            _out.append(_c)
-        _cache[int(idx)] = _out
+        _out = self.transform_events_for(idx, _raw)
+        _cache[_key] = _out
         return _out
 
     def touch_in_slot(self, idx, pos):
-        """屏幕点（已缩放像素）是否属于该槽位的操作区"""
+        """屏幕物理像素点是否属于该槽位操作区（pos 与 player_view_rect 同空间）"""
         try:
-            _s = max(0.01, float(self.scale or 1.0))
             x0, y0, w, h = self.player_view_rect(idx)
-            x, y = pos
-            return (x0 * _s) <= x < ((x0 + w) * _s) and (y0 * _s) <= y < ((y0 + h) * _s)
+            x, y = float(pos[0]), float(pos[1])
+            return (x0 <= x < (x0 + w)) and (y0 <= y < (y0 + h))
         except Exception:
             return False
 

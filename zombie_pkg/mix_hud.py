@@ -508,22 +508,41 @@ class HudMixin:
         """v2.2.6：同屏双人 per-player 升级暂停不切全局状态（state 保持 PLAYING），
         状态切换重置不会触发——这里在暂停瞬间重置对应玩家的触控控件，
         防止升级玩家（P1/P2）射击/摇杆残留按下态导致按钮卡死。"""
-        if tag == "P2":
-            if hasattr(self, 'p2_controls') and self.p2_controls:
-                for _obj in self.p2_controls.values():
-                    for _a in ('active', 'pressed', 'is_shooting', 'is_aiming', 'was_pressed',
-                               'just_released', 'just_pressed', 'wheel_active', 'is_long_press',
-                               'should_open_wheel', 'was_aiming_on_release'):
-                        if hasattr(_obj, _a):
-                            setattr(_obj, _a, False)
-                    if hasattr(_obj, 'touch_id'):
-                        _obj.touch_id = None
-                    if hasattr(_obj, 'knob_offset_x'):
-                        _obj.knob_offset_x = 0
-                    if hasattr(_obj, 'knob_offset_y'):
-                        _obj.knob_offset_y = 0
+        _tag_u = str(tag or "P1").upper()
+        if _tag_u in ("P2", "P3", "P4"):
+            # v2.22.6：P3/P4 复用 P2 那套控件/手指集合，通过 _slot_alias
+            # 临时换到对应槽位后重置；旧版 P3/P4 会穿透到 P1 重置，误清 P1
+            # 摇杆与全局手指表。
+            try:
+                _idx = int(_tag_u.lstrip("P") or "2")
+            except Exception:
+                _idx = 2
+
+            def _reset_p2_like():
+                if hasattr(self, 'p2_controls') and self.p2_controls:
+                    for _obj in self.p2_controls.values():
+                        for _a in ('active', 'pressed', 'is_shooting', 'is_aiming', 'was_pressed',
+                                   'just_released', 'just_pressed', 'wheel_active', 'is_long_press',
+                                   'should_open_wheel', 'was_aiming_on_release'):
+                            if hasattr(_obj, _a):
+                                setattr(_obj, _a, False)
+                        if hasattr(_obj, 'touch_id'):
+                            _obj.touch_id = None
+                        if hasattr(_obj, 'knob_offset_x'):
+                            _obj.knob_offset_x = 0
+                        if hasattr(_obj, 'knob_offset_y'):
+                            _obj.knob_offset_y = 0
                 if hasattr(self, '_p2_finger_ids'):
                     self._p2_finger_ids.clear()
+
+            if _idx == 2:
+                _reset_p2_like()
+            else:
+                try:
+                    with self._slot_alias(_idx):
+                        _reset_p2_like()
+                except Exception:
+                    _reset_p2_like()
             return
         # P1：重置 P1 全部触控控件
         if hasattr(self, 'joystick') and self.joystick:

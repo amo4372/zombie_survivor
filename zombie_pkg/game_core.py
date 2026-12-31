@@ -1112,6 +1112,22 @@ class GameCore:
             _s2 = getattr(self, 'skill_card_selector2', None)
             if _s2 is not None:
                 return _s2
+        # v2.22.6：P3/P4（以及更多本地槽位）各自独立的选卡器，
+        # 旧版全部回退到 P1 的 selector，导致四人模式选卡互相覆盖/不弹出。
+        if str(tag or "") in ("P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"):
+            _d = getattr(self, '_slot_selectors', None)
+            if _d is None:
+                _d = self._slot_selectors = {}
+            _sel = _d.get(tag)
+            if _sel is None:
+                try:
+                    from ui_pkg.skills_ui import SkillCardSelector
+                    _sel = SkillCardSelector()
+                except Exception:
+                    _sel = None
+                _d[tag] = _sel
+            if _sel is not None:
+                return _sel
         return self.skill_card_selector
 
     def player_for_tag(self, tag):
@@ -1158,12 +1174,73 @@ class GameCore:
         return _out
 
     def upgrade_region_for(self, tag):
-        """该玩家选卡面板的半屏区域（触控事件按此过滤，互不串台）"""
+        """该玩家选卡面板区域（物理像素），触控事件按此过滤，互不串台。
+
+        v2.22.6：同屏多人时直接取该槽位的实际视口矩形 player_view_rect()，
+        天然跟随并排 4 个 / 2x2 / 上 3 下 1 / 自定义积木布局与 90° 旋转；
+        非多人模式保持旧的左右半屏逻辑。
+        """
         import pygame
-        _half = max(320, getattr(self, 'scaled_width', 1280) // 2)
         _sw = getattr(self, 'scaled_width', 1280)
         _sh = getattr(self, 'scaled_height', 720)
-        return pygame.Rect(0 if tag == "P1" else _sw - _half, 0, _half, _sh)
+        try:
+            _idx = int(str(tag).lstrip("P"))
+        except Exception:
+            _idx = 1
+        _same = getattr(self, "multiplayer_mode", None) == "same_screen"
+        try:
+            _n = int(self.local_human_count() or 1)
+        except Exception:
+            _n = 1
+        if _same and 2 <= _n <= 4 and 1 <= _idx <= _n:
+            try:
+                _r = self.player_view_rect(_idx)
+                _pad = max(4, int(round(6.0 * float(getattr(self, "scale", 1.0) or 1.0))))
+                _x = int(_r[0]) + _pad
+                _y = int(_r[1]) + _pad
+                _w = max(1, int(_r[2]) - _pad * 2)
+                _h = max(1, int(_r[3]) - _pad * 2)
+                return pygame.Rect(_x, _y, _w, _h)
+            except Exception:
+                pass
+        _half = max(320, _sw // 2)
+        return pygame.Rect(0 if _idx == 1 else _sw - _half, 0, _half, _sh)
+
+    def slot_selector_metrics(self, tag):
+        """返回某槽位选卡器的 (几何缩放, 正文字体, 大标题字体)。
+
+        绘制与输入命中必须共用同一套度量，否则小格子里按钮位置对不上。
+        满高视口（单机/双人左右分屏）沿用全局 scale 与 18/24 字号，保持旧观感；
+        3/4 人网格或自定义小格按视口高度等比缩小，避免内容溢出。
+        """
+        try:
+            from ui_pkg.base import FontManager
+        except Exception:
+            FontManager = None
+        region = self.upgrade_region_for(tag)
+        rw = max(1, int(region.width))
+        rh = max(1, int(region.height))
+        base = float(getattr(self, "scale", 1.0) or 1.0)
+        if base <= 0:
+            base = 1.0
+        # 满高时 rh/720 与 base 一致；格子被对半切时高度比例才是约束
+        geo = min(base, rh / 720.0)
+        geo = max(0.45, min(1.6, geo))
+        if geo >= 0.999:
+            body = getattr(self, "font", None)
+            large = getattr(self, "font_large", None)
+            if body is None and FontManager is not None:
+                body = FontManager.get(18)
+            if large is None and FontManager is not None:
+                large = FontManager.get(24)
+            return geo, body, large
+        if FontManager is not None:
+            body = FontManager.get(max(10, int(round(18 * geo))))
+            large = FontManager.get(max(12, int(round(24 * geo))))
+        else:
+            body = getattr(self, "font", None)
+            large = getattr(self, "font_large", None)
+        return geo, body, large
 
     def _finish_upgrade_session(self, player, tag):
         """结束某一玩家的升级会话（只清它自己，绝不碰另一个玩家）"""

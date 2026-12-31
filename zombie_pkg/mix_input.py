@@ -288,27 +288,49 @@ class InputMixin:
                 if _up_pl is None or not _up_pl.skill_cards:
                     continue
                 _region = self.upgrade_region_for(_tag)
-                _evs = [_e for _e in (self.touch_events or [])
+                # v2.22.6：旋转槽位先把当前帧原始触摸事件逆变换到该槽位坐标，
+                # 再按它自己的视口区域过滤；P3/P4 与 P1/P2 完全隔离。
+                try:
+                    _idx = int(str(_tag).lstrip("P"))
+                except Exception:
+                    _idx = 1
+                try:
+                    _slot_evs = self.transform_events_for(
+                        _idx, list(self.touch_events or []))
+                except Exception:
+                    _slot_evs = list(self.touch_events or [])
+                _evs = [_e for _e in _slot_evs
                         if _e.get("type") == "wheel"
                         or _region.collidepoint(_e.get("pos", (0, 0)))]
                 _sel = self.selector_for(_tag)
-                # 键控：P1 用 1/2/3 + Enter/Space；P2 用 7/8/9 + 右Shift/小键盘Enter
-                _num = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2} if _tag == "P1" \
-                    else {pygame.K_7: 0, pygame.K_8: 1, pygame.K_9: 2}
-                _ok = (pygame.K_RETURN, pygame.K_SPACE) if _tag == "P1" \
-                    else (pygame.K_RSHIFT, pygame.K_KP_ENTER)
+                # 绘制/命中必须用同一套缩放度量（小格子字号与几何一起收缩）
+                try:
+                    _geo, _body_f, _large_f = self.slot_selector_metrics(_tag)
+                except Exception:
+                    _geo, _body_f, _large_f = self.scale, None, None
+                # 键控：P1 用 1/2/3 + Enter/Space；P2 用 7/8/9 + 右Shift/小键盘Enter。
+                # P3/P4 为纯触控（4 人共用一个键盘无法分配），不绑定键位，避免串台。
+                if _tag == "P1":
+                    _num = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2}
+                    _ok = (pygame.K_RETURN, pygame.K_SPACE)
+                elif _tag == "P2":
+                    _num = {pygame.K_7: 0, pygame.K_8: 1, pygame.K_9: 2}
+                    _ok = (pygame.K_RSHIFT, pygame.K_KP_ENTER)
+                else:
+                    _num = {}
+                    _ok = ()
                 _picked = None
                 for _ev in all_events:
                     if _ev.type != pygame.KEYDOWN:
                         continue
                     if _ev.key in _num and _num[_ev.key] < len(_up_pl.skill_cards):
                         _sel.select_tab(_num[_ev.key])
-                    elif _ev.key in _ok:
+                    elif _ok and _ev.key in _ok:
                         _picked = _sel.confirm()
                         break
                 if _picked is None:
                     _picked = _sel.handle_input(
-                        (0, 0), (0, 0, 0), _evs, self.scale)
+                        (0, 0), (0, 0, 0), _evs, _geo)
                 if _picked is not None:
                     self._apply_skill_card(_picked, player=_up_pl, tag=_tag)
             # 不 return：另一玩家 / 正常流程输入继续

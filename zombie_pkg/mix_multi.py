@@ -407,6 +407,17 @@ class MultiplayerMixin:
             for name in ("shoot", "sprint", "skill_selector", "skill_caster", "throwable_switch", "throwable_caster"):
                 if self.p2_controls.get(name) is not None:
                     self.p2_controls[name].handle_touch(self.touch_events, self.scale)
+            # v2.22.6：兜底——任何本槽位控件已经认领的 touch_id 都必须留在
+            # 持久手指集合里。否则一旦按下当帧的几何归属判定因缩放/旋转偏差
+            # 漏登记，手指停住不动时摇杆下一帧就会被"手指丢失"逻辑复位，
+            # 表现为 P2 摇杆卡顿、突然划不动。
+            try:
+                for _c in self.p2_controls.values():
+                    _tid = getattr(_c, "touch_id", None)
+                    if _tid is not None:
+                        self._p2_finger_ids.add(_tid)
+            except Exception:
+                pass
             # v2.22.0：乘坐 / 取消（每个槽位一套按钮）
             self._handle_slot_action_buttons(_slot, self.touch_events)
         if getattr(self, "_no_slot_keyboard", False):

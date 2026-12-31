@@ -57,7 +57,32 @@ except Exception:
     pass
 
 import pygame
-from game import Game, logger
+
+# v2.22.6：导入游戏包前先自愈 surf_cache 错位/同名循环导入
+try:
+    import boot_repair as _boot_repair
+    _boot_repair.ensure_surf_cache()
+except Exception:
+    pass
+
+try:
+    from game import Game, logger
+except Exception as _import_exc:
+    # v2.22.6：import 期致命错误（循环导入 / 漏打包模块）也必须走启动自愈。
+    # 旧版这行在下方 try 之外，boot_guard 根本拦不到，玩家只能停在启动器日志页。
+    try:
+        import boot_guard
+        if boot_guard.guard_exception(_import_exc):
+            try:
+                pygame.key.stop_text_input()
+            except Exception:
+                pass
+            sys.exit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    raise
 
 _text_input_started = False
 try:

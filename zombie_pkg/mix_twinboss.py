@@ -256,29 +256,30 @@ class TwinBossMixin:
                 _ov = _sc.overlay("tb_rewind", (screen.get_width(), screen.get_height()))
                 if _ov is not None:
                     _ov.fill((90, 60, 160, 85))     # 紫色：回溯
-                screen.blit(_ov, (0, 0))
+                    screen.blit(_ov, (0, 0))
             if getattr(_hui, 'fast_forward_active', 0.0) > 0:
                 _ov2 = _sc.overlay("tb_fast", (screen.get_width(), screen.get_height()))
                 if _ov2 is not None:
                     _ov2.fill((255, 190, 70, 70))   # 橙黄：快进
-                screen.blit(_ov2, (0, 0))
+                    screen.blit(_ov2, (0, 0))
             if getattr(_hui, 'freeze_active', 0.0) > 0:
                 _ov3 = _sc.overlay("tb_stop", (screen.get_width(), screen.get_height()))
                 if _ov3 is not None:
                     _ov3.fill((180, 200, 255, 75))  # 冷蓝：时停
-                screen.blit(_ov3, (0, 0))
+                    screen.blit(_ov3, (0, 0))
             # ---- 时停区域（惠某）----
             if _tb.hui.freeze_active > 0 and _tb.hui.freeze_center:
                 _fx = (_tb.hui.freeze_center[0] - cam_x) * scale + offset_x
                 _fy = (_tb.hui.freeze_center[1] - cam_y) * scale
                 _r = int(_tb.hui.freeze_radius * scale)
                 _s2 = _sc.overlay("tb_freeze", (screen.get_width(), screen.get_height()))
-                if _s2 is None:
-                    continue
-                pygame.draw.circle(_s2, (140, 120, 255, 60), (int(_fx), int(_fy)), _r)
-                pygame.draw.circle(_s2, (180, 160, 255, 200), (int(_fx), int(_fy)),
-                                   _r, max(1, int(2 * scale)))
-                screen.blit(_s2, (0, 0))
+                # v2.22.6 修复：这里原本在普通 if 里写 continue（语法错误，整个模块
+                # 无法导入），且 overlay 为 None 时仍会 draw/blit 触发异常。改为判空包裹。
+                if _s2 is not None:
+                    pygame.draw.circle(_s2, (140, 120, 255, 60), (int(_fx), int(_fy)), _r)
+                    pygame.draw.circle(_s2, (180, 160, 255, 200), (int(_fx), int(_fy)),
+                                       _r, max(1, int(2 * scale)))
+                    screen.blit(_s2, (0, 0))
             # ---- Boss 本体 ----
             for _b, _col, _dark in ((_tb.zheng, (120, 220, 255), (30, 80, 120)),
                                     (_tb.hui, (255, 150, 220), (110, 40, 90))):

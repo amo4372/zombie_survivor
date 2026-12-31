@@ -1475,7 +1475,23 @@ class PlayingMixin:
             # 触控模式
             # 防全卡死兜底：逐根手指按"无任何事件的时间"超时强制释放（事件彻底丢失时也能恢复）
             _now_t = time.time()
+            # v2.22.6：同屏多人时，P2/P3/P4 仍按住的手指属于其他玩家，绝不能被
+            # P1 这个全局看门狗误发 up（否则对方摇杆/按钮会在手指没抬起时被释放，
+            # 且不会再有新的 down，表现为"突然划不动"）。
+            _other_held = set()
+            try:
+                _n_hum = int(self.local_human_count() or 1)
+                for _si in range(2, _n_hum + 1):
+                    if _si == 2:
+                        _other_held |= set(getattr(self, "_p2_finger_ids", set()) or set())
+                    else:
+                        _bag = self._slot_state_bag(_si)
+                        _other_held |= set(_bag.get("_p2_finger_ids", set()) or set())
+            except Exception:
+                _other_held = set()
             for _fid in list(self._active_touch_ids):
+                if _fid in _other_held:
+                    continue
                 if _now_t - self._active_touch_last.get(_fid, 0) > self.touch_stuck_timeout:
                     self.touch_events.append({
                         "type": "up", "pos": self._active_touch_pos.get(_fid, (0, 0)), "id": _fid})
@@ -1488,10 +1504,27 @@ class PlayingMixin:
                 _r = trigger_hook(HOOK_TOUCH_EVENT, _e, self)
                 if not (True in _r):
                     _tev.append(_e)
-            # 双人同屏：P1 控件只接收左半屏的按下事件（防止右半屏触摸误触 P1；up 全收防卡死）
+            # 双人/多人同屏：P1 控件只接收自己视口内的按下事件（防止其他玩家区域
+            # 误触 P1；up 全收防卡死）。v2.22.6：按 P1 实际视口矩形判定，兼容
+            # 并排4个/2x2/自定义积木布局与旋转；旧版硬切左半屏会在非标准布局误杀。
             if self.is_multiplayer_active() and self.state == GameState.PLAYING:
-                _half_px = self.scaled_width // 2
-                _tev = [e for e in _tev if e["type"] != "down" or e.get("pos", (0, 0))[0] < _half_px]
+                # 旋转槽位时 self.touch_events 已被逆变换，归属判定要用原始物理坐标
+                _raw_down_pos = {}
+                try:
+                    for _re in (getattr(self, "_touch_raw_events", None) or []):
+                        if _re.get("type") == "down":
+                            _raw_down_pos[_re.get("id")] = _re.get("pos", (0, 0))
+                except Exception:
+                    _raw_down_pos = {}
+
+                def _p1_in_own_slot(_e):
+                    _p = _raw_down_pos.get(_e.get("id"), _e.get("pos", (0, 0)))
+                    try:
+                        return self.touch_in_slot(1, _p)
+                    except Exception:
+                        return _p[0] < self.scaled_width // 2
+
+                _tev = [e for e in _tev if e["type"] != "down" or _p1_in_own_slot(e)]
             # v2.5.5 打断绳索 QTE：被勾期间任意"按下"即登记为待判定单击点（世界坐标，P1 视口 x 偏移 0）
             try:
                 if self.player.grappled and self.player.qte_window > 0 and self.player.qte_break_tap is None:
@@ -2009,7 +2042,25 @@ class PlayingMixin:
             except Exception:
                 pass
         if self.state != GameState.SKILL_SELECT and getattr(self, "net_role", None) is None:
-            for _pl, _tag in ((self.player, "P1"), (self.player2, "P2")):
+            # v2.22.6：同屏多人按实际启用槽位 P1..Pn 逐个开卡（旧版写死 P1/P2，
+            # P3/P4 升级永远不弹卡）；单机仍只处理 P1 并走全局 SKILL_SELECT。
+            if _mp:
+                try:
+                    _n_slots = max(1, min(4, int(self.local_human_count() or 1)))
+                except Exception:
+                    _n_slots = 2
+                _pairs = []
+                for _i in range(1, _n_slots + 1):
+                    _p = None
+                    try:
+                        _p = self.player_of_slot(_i)
+                    except Exception:
+                        _p = getattr(self, "player" if _i == 1 else "player%d" % _i, None)
+                    if _p is not None:
+                        _pairs.append((_p, "P%d" % _i))
+            else:
+                _pairs = [(self.player, "P1")]
+            for _pl, _tag in _pairs:
                 if not _pl or not _pl.pending_level_up:
                     continue
                 if _mp and getattr(_pl, 'upgrade_paused', False):
