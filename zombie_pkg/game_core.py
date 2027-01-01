@@ -364,6 +364,13 @@ class GameCore:
             logger.log_exception(e)
             self.screen = pygame.display.set_mode((BASE_WIDTH, BASE_HEIGHT))
 
+        # v2.22.12 内部分辨率缩放：_display_surface 是物理分辨率的真实显示表面；
+        # 游戏实际绘制到 _render_target（按画质/设备降分辨率的离屏表面），
+        # flip 前由 render_scale 放大回 _display_surface。scale=1 时两者相同。
+        self._display_surface = self.screen
+        self._render_scale = 1.0
+        self._render_target = None
+
         pygame.display.set_caption("丧尸幸存者 - 黑暗尸潮")
         self.clock = pygame.time.Clock()
         self.running = True
@@ -416,6 +423,19 @@ class GameCore:
 
         self.config = Config()
         logger.info(f"控制模式: {self.config.control_mode.name}")
+
+        # v2.22.12：按画质档 + 设备启用内部分辨率缩放（手机填充率优化）。
+        # 必须在 LightingSystem / Renderer 创建前把 self.screen 切到离屏目标，
+        # 这样缩放尺寸、光照表面、HUD 与分屏 subsurface 全部基于目标分辨率。
+        try:
+            self._render_scale = self._quality_internal_scale()
+            self._rebuild_render_target()
+            logger.info(f"内部分辨率缩放: {self._render_scale:.2f} "
+                        f"({self.screen.get_width()}x{self.screen.get_height()})")
+        except Exception as _rs_e:
+            logger.warning(f"内部分辨率缩放初始化失败，使用原生分辨率: {_rs_e}")
+            self._render_scale = 1.0
+            self._render_target = None
         # 应用日志开关：默认只写游戏日志文件，不打印终端
         logger.set_enabled(self.config.enable_logging)
         logger.set_console(False)
@@ -431,8 +451,10 @@ class GameCore:
         try:
             from lighting import LightingSystem
             self.lighting = LightingSystem(self.scaled_width, self.scaled_height,
-                                           getattr(self.config, 'graphics_quality', "balanced"))
-            logger.info(f"动态光照已启用 (quality={getattr(self.config, 'graphics_quality', 'balanced')})")
+                                           getattr(self.config, 'graphics_quality', "balanced"),
+                                           is_android=getattr(self, "is_android", False))
+            logger.info(f"动态光照已启用 (quality={getattr(self.config, 'graphics_quality', 'balanced')}, "
+                        f"android={getattr(self, 'is_android', False)})")
         except Exception as e:
             self.lighting = None
             logger.warning(f"动态光照初始化失败: {e}")
@@ -1001,6 +1023,82 @@ class GameCore:
             pass
         return False
 
+    def _quality_internal_scale(self, quality=None):
+        """画质档对应的内部渲染分辨率比例（v2.22.12 手机填充率优化）。
+
+        PC 性能足够，统一 1.0 保持清晰；安卓按档降采样：
+          性能 0.70（约省 51% 像素）/ 均衡 0.85（约省 28%）/ 质量 1.0 原生清晰。
+        可用环境变量 ZOMBIE_RENDER_SCALE=0.75 强制覆盖（无头测试/真机调试）。
+        """
+        q = quality or getattr(getattr(self, "config", None), "graphics_quality", "balanced")
+        env = os.environ.get("ZOMBIE_RENDER_SCALE")
+        if env:
+            try:
+                return max(0.5, min(1.0, float(env)))
+            except Exception:
+                pass
+        if not getattr(self, "is_android", False):
+            return 1.0
+        return {"performance": 0.70, "balanced": 0.85, "quality": 1.0}.get(q, 0.85)
+
+    def _rebuild_render_target(self):
+        """按当前 _render_scale 重建离屏渲染目标，并把所有绘制/坐标引用切过去。
+
+        物理窗口尺寸不变（仅画质档变化或窗口 resize 后调用）。scale=1 时直接
+        使用真实显示表面，关闭缩放层（恒等透传）。
+        """
+        import render_scale as _rscale
+        real = getattr(self, "_display_surface", None)
+        if real is None:
+            real = pygame.display.get_surface()
+            self._display_surface = real
+        rw, rh = real.get_size()
+        scale = float(getattr(self, "_render_scale", 1.0) or 1.0)
+        scale = max(0.5, min(1.0, scale))
+        tw = max(2, int(round(rw * scale)))
+        th = max(2, int(round(rh * scale)))
+
+        if (tw, th) == (rw, rh):
+            target = real
+            self._render_target = None
+            self._render_scale = 1.0
+        else:
+            # 不透明 32 位表面（与真实 display 一致），convert 后 blit 更快
+            target = pygame.Surface((tw, th)).convert()
+            self._render_target = target
+            self._render_scale = scale
+
+        self.screen = target
+        try:
+            if getattr(self, "renderer", None) is not None:
+                self.renderer.screen = target
+        except Exception:
+            pass
+
+        _q = getattr(getattr(self, "config", None), "graphics_quality", "balanced")
+        _rscale.configure(real, self._render_target, smooth=(_q != "performance"))
+
+        # 缩放/视口/光照表面都基于新目标尺寸重算
+        try:
+            self._update_scale()
+        except Exception:
+            pass
+        try:
+            self._sync_camera_viewports()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "lighting", None) is not None:
+                self.lighting.resize(tw, th)
+        except Exception:
+            pass
+        try:
+            import surf_cache as _sc
+            _sc.trim("render_scale", drop_overlays=True)
+        except Exception:
+            pass
+        return target
+
     def _update_scale(self):
         sw = self.screen.get_width()
         sh = self.screen.get_height()
@@ -1043,21 +1141,27 @@ class GameCore:
         except Exception as e:
             logger.warning(f"窗口调整失败({w}x{h}): {e}")
             return False
-        # v2.9.40：set_mode 后必须把新表面重新交给渲染器。
-        # 旧版只换 self.screen，renderer 仍持有旧表面 —— 某些平台/全屏切换下
-        # set_mode 返回的是新对象，于是整局都画在失效表面上（表现为"改完窗口画面卡住/范围圈按旧尺寸算"）。
+        # v2.22.12：set_mode 重建了真实显示表面，必须同步更新 _display_surface，
+        # 并按当前内部分辨率重建离屏目标（内部会把新表面交给 renderer、重算
+        # scale/视口/光照尺寸）。旧版只换 self.screen，renderer 仍持有旧表面，
+        # 某些平台/全屏切换下会画在失效表面上（画面卡住/范围圈错位）。
+        self._display_surface = self.screen
         try:
-            if getattr(self, 'renderer', None) is not None:
-                self.renderer.screen = self.screen
-        except Exception:
-            pass
-        self._update_scale()
-        self._sync_camera_viewports()
+            self._rebuild_render_target()
+        except Exception as _re:
+            logger.warning(f"缩放目标重建失败，退回直接显示: {_re}")
+            try:
+                if getattr(self, 'renderer', None) is not None:
+                    self.renderer.screen = self.screen
+                self._update_scale()
+                self._sync_camera_viewports()
+            except Exception:
+                pass
         try:
             _sc.trim("window_resize", drop_overlays=True)
         except Exception:
             pass
-        logger.info(f"窗口调整: {w}x{h} (缩放 {self.scale:.3f})")
+        logger.info(f"窗口调整: {w}x{h} (缩放 {self.scale:.3f}, 内部分辨率 {self._render_scale:.2f})")
         return True
 
     def _sync_camera_viewports(self):

@@ -2829,7 +2829,15 @@ class UiMixin:
         for i, btn in enumerate(self.game.settings_buttons):
             if i == 0:
                 qn = {"performance": "性能", "balanced": "均衡", "quality": "质量"}
-                btn.text = f"画质: {qn.get(self.game.config.graphics_quality, '均衡')}"
+                _qlabel = qn.get(self.game.config.graphics_quality, '均衡')
+                # v2.22.12：手机降内部分辨率时在按钮上标出实际渲染比例，便于玩家判断
+                try:
+                    _rs = float(getattr(self.game, "_render_scale", 1.0) or 1.0)
+                    if _rs < 0.999:
+                        _qlabel += f" {int(round(_rs * 100))}%"
+                except Exception:
+                    pass
+                btn.text = f"画质: {_qlabel}"
             elif i == 1:
                 btn.text = f"伤害数字: {'开' if self.game.config.show_damage_numbers else '关'}"
             elif i == 2:
@@ -2846,16 +2854,39 @@ class UiMixin:
                     cur = self.game.config.graphics_quality
                     idx = qs.index(cur) if cur in qs else 1
                     self.game.config.graphics_quality = qs[(idx + 1) % len(qs)]
+                    _new_q = self.game.config.graphics_quality
                     if getattr(self.game, 'lighting', None) is not None:
                         try:
-                            self.game.lighting.set_quality(self.game.config.graphics_quality)
+                            self.game.lighting.set_quality(
+                                _new_q, is_android=getattr(self.game, 'is_android', False))
                         except Exception:
                             pass
                     # v2.21.0：画质档决定 Surface 缓存预算，切档立即重算并回收
                     try:
                         _sc.trim("quality_change", drop_overlays=False)
-                        _sc.configure(quality=self.game.config.graphics_quality,
+                        _sc.configure(quality=_new_q,
                                       is_android=getattr(self.game, 'is_android', False))
+                    except Exception:
+                        pass
+                    # v2.22.12：画质档同时决定内部分辨率缩放，立即重建离屏目标
+                    try:
+                        self.game._render_scale = self.game._quality_internal_scale(_new_q)
+                        self.game._rebuild_render_target()
+                    except Exception:
+                        pass
+                    # v2.22.12：立即同步游戏侧镜像并落盘。旧版只改 config 内存值，
+                    # 依赖退出时保存；手机上从设置页直接划掉/被杀进程后选择会丢失。
+                    try:
+                        self.game.graphics_quality = _new_q
+                    except Exception:
+                        pass
+                    if getattr(self.game, 'particles', None) is not None:
+                        try:
+                            self.game.particles.quality = _new_q
+                        except Exception:
+                            pass
+                    try:
+                        self.game.config.save()
                     except Exception:
                         pass
                     for attr in ['_trauma_cache_key', '_blood_template_cache', '_buff_edge_cache',

@@ -3,11 +3,21 @@
 """动态光照渲染系统 - 为游戏添加黑暗氛围与动态光源"""
 
 import math
+import os
+import sys
 import pygame
 from config import *
 
 # v2.21.0：Surface 预制贴图集 + 有界缓存（全屏遮罩走池，不再每帧 new）
 import surf_cache as _sc
+
+
+def _detect_android():
+    """是否运行在安卓（与 game_core.GameCore.is_android 同一套判定）。"""
+    try:
+        return "ANDROID_ROOT" in os.environ or hasattr(sys, "getandroidapilevel")
+    except Exception:
+        return False
 
 
 
@@ -56,30 +66,37 @@ class Light:
 class LightingSystem:
     """动态光照系统 - 全屏黑暗覆盖 + 光源挖洞"""
 
-    # 画质预设
+    # 画质预设（v2.22.12 重新梳理为三档可感知差异，且都能在无 moderngl 的
+    # 手机 CPU 回退路径上稳定显示，不再出现“选质量档整屏全黑”）：
+    #   performance：关闭动态光照（零全屏合成开销），粒子/血渍另由画质档收紧；
+    #   balanced   ：轻量光照——仅玩家柔光 + Boss 微光，关手电筒旋转/敌人与投射物
+    #                光源/暗角/闪烁，手机用 1/3 降采样 + 最近邻放大，保帧率；
+    #   quality    ：完整光照——手电筒、敌人/投射物/Boss 光源、闪烁、暗角全开，
+    #                1/2 降采样 + 双线性放大，GL 可用时走 GPU 合成/后处理。
     QUALITY_PRESETS = {
         "performance": {
-            "ambient_darkness": 50,
-            "player_light_radius": 280,
-            "player_light_intensity": 1.4,
+            "ambient_darkness": 48,
+            "player_light_radius": 260,
+            "player_light_intensity": 1.3,
+            "enemy_lights": False,
+            "projectile_lights": False,
+            "boss_lights": False,
+            "flicker": False,
+            "gradient_layers": 6,
+            "vignette": False,
+            "flashlight": False,
+        },
+        "balanced": {
+            "ambient_darkness": 72,
+            "player_light_radius": 430,
+            "player_light_intensity": 1.7,
             "enemy_lights": False,
             "projectile_lights": False,
             "boss_lights": True,
             "flicker": False,
-            "gradient_layers": 8,
+            "gradient_layers": 10,
             "vignette": False,
-        },
-        "balanced": {
-            "ambient_darkness": 75,
-            "player_light_radius": 440,
-            "player_light_intensity": 1.8,
-            "enemy_lights": True,
-            "projectile_lights": True,
-            "boss_lights": True,
-            "flicker": True,
-            "gradient_layers": 18,
-            "vignette": True,
-            "flashlight": True,
+            "flashlight": False,
         },
         "quality": {
             "ambient_darkness": 100,
@@ -95,14 +112,17 @@ class LightingSystem:
         },
     }
 
-    def __init__(self, screen_width, screen_height, quality="balanced"):
+    def __init__(self, screen_width, screen_height, quality="balanced", is_android=None):
         self.screen_width = screen_width
         self.screen_height = screen_height
         self.quality = quality
+        self.is_android = _detect_android() if is_android is None else bool(is_android)
         self.enabled = True
         self.lights = []  # 动态光源列表
         self._light_surface = None
         self._dark_surface = None
+        self._up_surface = None  # 全分辨率合成目标（SRCALPHA，复用，避免每帧 new 全屏 Surface）
+        self._upscale_smooth = True  # 放大算法：质量档双线性，均衡档最近邻（更快）
         self._gradient_cache = _sc.cdict("light_grad")  # 预渲染径向渐变缓存（受全局预算约束）
         self._render_scale = 1  # 降采样系数（性能优化：小表面渲染后放大）
         self._init_surfaces()
@@ -124,14 +144,19 @@ class LightingSystem:
         self._dark_surface = pygame.Surface((lw, lh), pygame.SRCALPHA)
         self._light_surface = pygame.Surface((lw, lh), pygame.SRCALPHA)
 
-    def set_quality(self, quality):
+    def set_quality(self, quality, is_android=None):
         """根据画质设置调整光照参数
 
-        v2.1.5：performance/balanced 画质档直接关闭动态光照（enabled=False），
-        彻底消除低档黑屏（降采样 smoothscale 整屏覆盖成黑暗层）与性能开销；
-        仅 quality 档保留完整光照效果。
+        v2.22.12：三档都能在 CPU 回退路径正常显示（修复质量档整屏全黑）。
+          - performance：关闭动态光照，零全屏合成开销（手机低端机/省电）；
+          - balanced   ：轻量光照（玩家柔光+Boss 微光），手机 1/3 降采样 + 最近邻放大；
+          - quality    ：完整光照 + 暗角 + 手电筒，1/2 降采样 + 双线性放大。
+        旧版仅 quality 启用，且 CPU 回退用 smoothscale(dest=screen) 把带 alpha 的
+        黑层直接写进无 alpha 显示表面，alpha 被丢弃、黑色 RGB 不透明覆盖 → 全黑。
         """
         self.quality = quality
+        if is_android is not None:
+            self.is_android = bool(is_android)
         preset = self.QUALITY_PRESETS.get(quality, self.QUALITY_PRESETS["balanced"])
         self.ambient_darkness = preset["ambient_darkness"]
         self.player_light_radius = preset["player_light_radius"]
@@ -143,14 +168,19 @@ class LightingSystem:
         self.gradient_layers = preset["gradient_layers"]
         self.vignette_enabled = preset.get("vignette", False)
         self.flashlight_enabled = preset.get("flashlight", False)
-        # v2.1.3 性能优化：移动端/中低配降采样渲染（性能=2，均衡=2，高=1 全分辨率）
-        # v2.9.14：quality 档原本用 1（全分辨率）做整屏暗层合成 +
-        # smoothscale 后处理，1920x1200 下纯 CPU 每帧几百万像素 → 卡顿主因。
-        # 现在三档统一降采样 2，画质损失极小（暗层是低频信号），开销降 4 倍。
-        self._render_scale = 2
-        # v2.1.5：仅高画质启用动态光照；低档完全关闭（黑屏+性能根因）
-        self.enabled = (quality == "quality")
+        # 降采样：暗层是低频信号，缩小渲染再放大，开销随像素数近似平方下降。
+        # 均衡档在手机上更激进（1/3），PC 保持 1/2 更清晰；质量档统一 1/2。
+        if quality == "balanced":
+            self._render_scale = 3 if getattr(self, "is_android", False) else 2
+        else:
+            self._render_scale = 2
+        # 质量档双线性放大更柔和；均衡档最近邻更快（暗层边缘对锯齿不敏感）。
+        self._upscale_smooth = (quality == "quality")
+        # 性能档完全关闭光照；均衡/质量启用（均衡为轻量参数，开销可控）。
+        self.enabled = quality in ("balanced", "quality")
         self._init_surfaces()
+        # 全屏放大目标尺寸可能变化，丢弃旧缓存，下一帧按需重建。
+        self._up_surface = None
         try:
             self._gradient_cache.clear()  # 清除缓存，用新层数重新渲染
         except Exception:
@@ -161,6 +191,7 @@ class LightingSystem:
         self.screen_width = w
         self.screen_height = h
         self._init_surfaces()
+        self._up_surface = None
         try:
             self._gradient_cache.clear()
         except Exception:
@@ -435,13 +466,30 @@ class LightingSystem:
                 _vc[(dlw, dlh)] = vignette_surf
             self._dark_surface.blit(vignette_surf, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
 
-        # 7. 应用到屏幕（降采样表面平滑放大）
+        # 7. 应用到屏幕（降采样表面放大后做 alpha 混合）
+        # 关键：不能把带 per-pixel alpha 的暗层直接 smoothscale 进「无 alpha 的
+        # 显示表面」(dest=screen)。那样 alpha 会被丢弃，暗层 RGB 又恒为 0，
+        # 结果整屏被不透明黑色覆盖（质量档黑屏，手机无 moderngl 走 CPU 必现）。
+        # 正确做法：缩放到一张 SRCALPHA 目标，再 screen.blit 由其 alpha 混合。
         if rs == 1:
             screen.blit(self._dark_surface, (0, 0))
         else:
             try:
-                pygame.transform.smoothscale(self._dark_surface, (vw, vh), screen)
+                up = getattr(self, "_up_surface", None)
+                if up is None or up.get_size() != (vw, vh):
+                    up = pygame.Surface((vw, vh), pygame.SRCALPHA)
+                    self._up_surface = up
+                if getattr(self, "_upscale_smooth", True):
+                    pygame.transform.smoothscale(self._dark_surface, (vw, vh), up)
+                else:
+                    pygame.transform.scale(self._dark_surface, (vw, vh), up)
+                screen.blit(up, (0, 0))
             except Exception:
-                screen.blit(self._dark_surface, (0, 0))
+                # 兜底：缩放到「新建」表面（不指定 dest）再 alpha blit，绝不直接写屏
+                try:
+                    scaled = pygame.transform.smoothscale(self._dark_surface, (vw, vh))
+                    screen.blit(scaled, (0, 0))
+                except Exception:
+                    screen.blit(self._dark_surface, (0, 0))
 
 

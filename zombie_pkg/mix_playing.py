@@ -2715,6 +2715,14 @@ class PlayingMixin:
                 if self.lighting.quality != self.config.graphics_quality:
                     self.lighting.set_quality(self.config.graphics_quality)
                 self.lighting.update(dt)
+            # v2.22.12：画质档变化（含设置页之外的修改路径）时同步内部分辨率目标
+            try:
+                _want_rs = self._quality_internal_scale()
+                if abs(float(getattr(self, '_render_scale', 1.0) or 1.0) - float(_want_rs)) > 0.001:
+                    self._render_scale = _want_rs
+                    self._rebuild_render_target()
+            except Exception:
+                pass
             if getattr(self, 'particles', None) is not None:
                 self.particles.quality = self.config.graphics_quality
                 # v2.22.11 性能：同屏 3/4 人时多份战斗特效叠加，收紧粒子硬上限保帧率
@@ -2722,6 +2730,19 @@ class PlayingMixin:
                 try:
                     _lhc = self.local_human_count() if getattr(self, 'multiplayer_mode', None) == 'same_screen' else 1
                     self.particles.MAX_PARTICLES = 1200 if _lhc <= 2 else (850 if _lhc == 3 else 600)
+                    # v2.22.12 手机性能优化：在“按同屏人数”基线之上，再按画质档/设备
+                    # 收紧粒子硬上限（只减少大规模特效的多余粒子，不影响伤害与玩法）。
+                    # 性能档统一 ×0.55；安卓均衡档再 ×0.85；质量档与 PC 保持基线。
+                    try:
+                        _pcap = int(self.particles.MAX_PARTICLES)
+                        _pq = getattr(self.config, "graphics_quality", "balanced")
+                        if _pq == "performance":
+                            _pcap = int(_pcap * 0.55)
+                        elif _pq == "balanced" and getattr(self, "is_android", False):
+                            _pcap = int(_pcap * 0.85)
+                        self.particles.MAX_PARTICLES = max(240, _pcap)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
         except Exception:
