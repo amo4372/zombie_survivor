@@ -715,6 +715,220 @@ class EffectsMixin:
                 if strike["timer"] <= 0:
                     self.airstrikes.remove(strike)
 
+    # ==================== v2.22.9 统一爆炸特效 + 伤害型冲击波 ====================
+    SHOCKWAVE_SPEED = 470.0        # 波前中等扩散速度（像素/秒）
+    SHOCKWAVE_BAND = 30.0          # 命中环带宽（像素），防止高速穿透
+    SHOCKWAVE_DMG_RATIO = 0.22     # 冲击波固定伤害 = 爆炸基础伤害 × 该比例
+    SHOCKWAVE_DMG_MIN = 16.0
+    SHOCKWAVE_DMG_MAX = 700.0
+    SHOCKWAVE_MAX_R_MUL = 1.15     # 波最大半径相对爆炸半径
+    SHOCKWAVE_MAX_R_CAP = 1150.0   # 超大当量（核弹）也不让波跑十几秒
+
+    def _shockwave_damage_for(self, base_damage):
+        try:
+            d = float(base_damage or 0.0) * self.SHOCKWAVE_DMG_RATIO
+        except (TypeError, ValueError):
+            d = 0.0
+        return max(self.SHOCKWAVE_DMG_MIN, min(self.SHOCKWAVE_DMG_MAX, d))
+
+    def _spawn_explosion_fx(self, x, y, radius, *, color=(255, 150, 60),
+                             scale=1.0, shake=10.0, sound="explosion",
+                             particles=26, big=False, fireball=True, ring=True):
+        """统一爆炸视觉：火球 + 扩散环（尺寸与实际爆炸半径匹配）+ 粒子 + 震屏 + 音效。
+        游隼蜂群 / 巡航弹 / 坦克炮弹 / 地雷等此前只有零散粒子，统一走这里补齐。"""
+        try:
+            r = max(30.0, float(radius or 120.0))
+            if not isinstance(getattr(self, "blast_fx", None), list):
+                self.blast_fx = []
+            if fireball:
+                self.blast_fx.append({
+                    "x": float(x), "y": float(y), "t": 0.0,
+                    "dur": 0.58 if big else 0.42,
+                    "r0": r * 0.18, "r1": r * 0.62, "kind": "fireball"})
+            if ring:
+                self.blast_fx.append({
+                    "x": float(x), "y": float(y), "t": 0.0,
+                    "dur": 0.8 if big else 0.55,
+                    "r0": r * 0.25, "r1": r * 1.02, "kind": "ring"})
+            if particles and getattr(self, "particles", None) is not None:
+                try:
+                    self.particles.spawn_explosion(float(x), float(y), color, int(particles))
+                except Exception:
+                    pass
+            if shake:
+                try:
+                    self.camera.shake(float(shake), 0.5 if big else 0.32)
+                except Exception:
+                    pass
+            if sound:
+                try:
+                    self.assets.play_sound(sound)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _shock_damage_number(self, x, y, amount, dtype="explosion"):
+        try:
+            if not getattr(self, "damage_numbers", None):
+                return
+            from ui_pkg.fx import DamageNumber
+            self.damage_numbers.append(
+                DamageNumber(float(x), float(y), int(amount), damage_type=dtype))
+        except Exception:
+            pass
+
+    def _spawn_damage_shockwave(self, x, y, radius, base_damage, owner=None,
+                                color=(170, 225, 255), include_owner=False):
+        """从爆炸中心放出一道向外扩散的伤害波：波前扫过的每个实体只受一次固定伤害。
+        阵营规则与 apply_area_damage 一致：只伤敌方（僵尸 / 敌对阵营玩家 / 敌方支援单位），
+        不重复伤害施法者与队友（include_owner=True 时才把施法者本人纳入，供自伤类爆炸使用）。"""
+        try:
+            # 联网客户端不本地生成/结算伤害波（主机权威；特效同步另行处理）
+            if getattr(self, "_net_is_client", lambda: False)():
+                return None
+            r = max(40.0, float(radius or 120.0))
+            max_r = min(r * self.SHOCKWAVE_MAX_R_MUL + 24.0, self.SHOCKWAVE_MAX_R_CAP)
+            dmg = self._shockwave_damage_for(base_damage)
+            now = float(getattr(self, "play_time", 0.0) or 0.0)
+            rec = getattr(self, "_shock_recent", None)
+            if not isinstance(rec, dict):
+                rec = {}
+                self._shock_recent = rec
+            key = (round(float(x) / 12.0), round(float(y) / 12.0), round(r / 14.0))
+            prev = rec.get(key)
+            # 同一爆炸对敌人/玩家分两段结算时会在同一帧重复触发：波前仍在中心则去重
+            if isinstance(prev, (tuple, list)) and len(prev) >= 2:
+                if (now - float(prev[0])) < 0.12 and float(prev[1]) < 90.0:
+                    return None
+            rec[key] = (now, 12.0)
+            if len(rec) > 200:
+                for _k in list(rec.keys())[:-200]:
+                    rec.pop(_k, None)
+            if not isinstance(getattr(self, "shockwaves", None), list):
+                self.shockwaves = []
+            w = {
+                "x": float(x), "y": float(y), "r": 12.0, "max_r": max_r,
+                "speed": self.SHOCKWAVE_SPEED, "damage": dmg,
+                "owner": owner, "team": int(getattr(owner, "team_id", 0) or 0),
+                "include_owner": bool(include_owner), "hit": set(),
+                "t": 0.0, "color": color,
+                "width": max(3.0, min(9.0, r * 0.028)),
+            }
+            self.shockwaves.append(w)
+            if len(self.shockwaves) > 20:
+                self.shockwaves[:-20] = []
+            return w
+        except Exception:
+            return None
+
+    def _shockwave_players(self, w, oteam):
+        out = []
+        try:
+            for p in (self._alive_players() if callable(getattr(self, "_alive_players", None))
+                      else [getattr(self, "player", None)]):
+                if p is None or getattr(p, "permanently_dead", False) or getattr(p, "downed", False):
+                    continue
+                # 同阵营（含队友与施法者）默认不受冲击波；自伤类爆炸显式 include_owner
+                if int(getattr(p, "team_id", 0) or 0) == oteam and not w.get("include_owner"):
+                    continue
+                out.append(p)
+        except Exception:
+            pass
+        return out
+
+    def _update_shockwaves(self, dt):
+        if getattr(self, "_net_is_client", lambda: False)():
+            return
+        waves = getattr(self, "shockwaves", None)
+        if not waves:
+            return
+        try:
+            dt = max(0.0, float(dt or 0.0))
+        except (TypeError, ValueError):
+            dt = 0.0
+        for w in list(waves):
+            try:
+                w["t"] = float(w.get("t", 0.0)) + dt
+                w["r"] = float(w.get("r", 0.0)) + float(w.get("speed", self.SHOCKWAVE_SPEED)) * dt
+                r = float(w["r"])
+                x, y = float(w["x"]), float(w["y"])
+                band = self.SHOCKWAVE_BAND
+                dmg = float(w.get("damage", 0.0))
+                owner = w.get("owner")
+                oteam = int(w.get("team", 0) or 0)
+                hit = w.setdefault("hit", set())
+
+                # 僵尸 / 公约士兵（都在 self.enemies）；沉睡使徒无敌，跳过
+                for e in list(getattr(self, "enemies", []) or []):
+                    try:
+                        if id(e) in hit or not getattr(e, "alive", False):
+                            continue
+                        if getattr(e, "apostle_sleeping", False):
+                            continue
+                        if math.hypot(float(e.x) - x, float(e.y) - y) > r + band:
+                            continue
+                        hit.add(id(e))
+                        try:
+                            e.take_damage(dmg, damage_type="explosion")
+                        except TypeError:
+                            e.take_damage(dmg)
+                        self._shock_damage_number(e.x, e.y, dmg)
+                        if not getattr(e, "alive", True):
+                            self._on_enemy_death(e)
+                    except Exception:
+                        continue
+
+                # 敌对阵营玩家（PvP）；PvE 同队玩家被阵营规则排除
+                for p in self._shockwave_players(w, oteam):
+                    try:
+                        if id(p) in hit:
+                            continue
+                        if math.hypot(float(p.x) - x, float(p.y) - y) > r + band:
+                            continue
+                        hit.add(id(p))
+                        hurt = dmg
+                        try:
+                            hurt = self._pvp_dmg_to_player(hurt, None, kind="skill")
+                        except Exception:
+                            hurt *= 0.75
+                        p.take_damage(hurt, damage_type="explosion", from_front=False,
+                                      attack_x=x, attack_y=y, bypass_dodge=True,
+                                      source="player", attacker=owner, resist_scale=0.45)
+                        self._shock_damage_number(p.x, p.y, hurt)
+                    except Exception:
+                        continue
+
+                # 敌方机动支援单位（dict），吃护甲减伤
+                for u in list(getattr(self, "support_units", []) or []):
+                    try:
+                        if not isinstance(u, dict) or not u.get("alive", True):
+                            continue
+                        if u.get("role") == "carrier" or id(u) in hit:
+                            continue
+                        if int(u.get("team", 0) or 0) == oteam and not w.get("include_owner"):
+                            continue
+                        if math.hypot(float(u.get("x", 0.0)) - x,
+                                      float(u.get("y", 0.0)) - y) > r + band:
+                            continue
+                        hit.add(id(u))
+                        armor = max(0.0, min(0.8, float(u.get("armor", 0.0) or 0.0)))
+                        uh = dmg * (1.0 - armor)
+                        u["hp"] = float(u.get("hp", 0.0)) - uh
+                        u["hurt_fx"] = 0.6
+                        self._shock_damage_number(u.get("x", x), u.get("y", y), uh)
+                        if float(u.get("hp", 0.0)) <= 0:
+                            self._kill_support_unit(u)
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+            if float(w.get("r", 0.0)) >= float(w.get("max_r", 0.0)):
+                try:
+                    waves.remove(w)
+                except Exception:
+                    pass
+
     def _update_blast_fx(self, dt):
         """v2.9.32 爆炸视觉（火球/冲击波/蘑菇云）推进，超时销毁。"""
         try:
@@ -2211,7 +2425,8 @@ class EffectsMixin:
     def _apply_kill_cd_slash(self):
         """v2.1.8：击杀冷却削减（P1/P2 都生效）
         - 死亡轮回（SCYTHE_DANCE）：每击杀一个敌人，当前死亡轮回冷却缩短 1%（满级 2%）
-        - 死亡咏唱（KILL_CD_SLASH）：每击杀一个敌人，所有冷却中技能冷却缩短 1%/2%/3%
+        - 死亡咏唱（KILL_CD_SLASH）：每击杀一个敌人，所有冷却中技能冷却缩短
+          2%/3%/4.5%（v2.22.9 平衡，原 3%/5%/7%），并回复少量生命
         """
         try:
             _alive = getattr(self, '_alive_players', None)
@@ -2234,12 +2449,13 @@ class EffectsMixin:
                     if _cd_scy > 0:
                         _cut = 0.01 if _scy.current_level < 5 else 0.02
                         _acs[SkillType.SCYTHE_DANCE] = max(0.0, _cd_scy * (1.0 - _cut))
-                # v2.9.46 死亡咏唱重做：冷却 -3%/5%/7%，回血 2%/3%/5%，
-                # 每层 +4%/5%/6% 攻速（最多 10 层，持续 6 秒）
+                # v2.22.9 平衡：击杀冷却缩减 -2%/3%/4.5%（原 3/5/7%，尸潮下近乎无 CD），
+                # 回血砍到 0.6%/1.0%/1.6% 最大生命（原 2/3/5%，高频击杀回血过量）；
+                # 每层 +4%/5%/6% 攻速保留（最多 10 层，持续 6 秒）。
                 _kcs = _st.get_skill(SkillType.KILL_CD_SLASH)
                 if _kcs is not None and _kcs.current_level > 0:
                     _klv = max(1, min(3, int(_kcs.current_level)))
-                    _cut = {1: 0.03, 2: 0.05, 3: 0.07}[_klv]
+                    _cut = {1: 0.02, 2: 0.03, 3: 0.045}[_klv]
                     for _k in list(_acs.keys()):
                         _acs[_k] = max(0.0, _acs[_k] * (1.0 - _cut))
                     if getattr(_p, 'alive', False):
@@ -2247,7 +2463,7 @@ class EffectsMixin:
                             _stacks = min(10, int(getattr(_p, 'kcs_stacks', 0)) + 1)
                             _p.kcs_stacks = _stacks
                             _p.kcs_stack_timer = 6.0
-                            _p.heal(int(getattr(_p, 'max_hp', 100) * {1: 0.02, 2: 0.03, 3: 0.05}[_klv]))
+                            _p.heal(int(getattr(_p, 'max_hp', 100) * {1: 0.006, 2: 0.010, 3: 0.016}[_klv]))
                             _per = {1: 0.04, 2: 0.05, 3: 0.06}[_klv]
                             _p.buff_manager.add_buff(BuffType.HASTE, duration=6.0)
                             _hb = _p.buff_manager.get_buff(BuffType.HASTE)

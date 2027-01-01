@@ -67,7 +67,7 @@ g = new_game()
 sk = g.player.skill_tree.get_skill(SkillType.MILITARY_SUPPORT)
 sk.current_level = 3
 g._skill_military_support()
-u = [x for x in g.support_units if x["kind"] == "elite"][0]
+u = [x for x in g.support_units if x["kind"] == "shield"][0]
 e = Enemy(u["x"] + 18, u["y"], "tank", 1, g.config.difficulty)
 e.ai_rl = g.ai_controller
 e.hp = e.max_hp = 9000

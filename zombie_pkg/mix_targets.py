@@ -58,7 +58,8 @@ class TargetMixin:
                           cover_scale=None, cover_from=None,
                           include_owner=False, owner_damage=None,
                           player_scale=1.0, skip_players=False,
-                          include_support=True, support_scale=1.0):
+                          include_support=True, support_scale=1.0,
+                          shockwave=None):
         """圆形/扇形范围内统一结算。返回命中目标数。"""
         try:
             radius = float(radius)
@@ -204,6 +205,14 @@ class TargetMixin:
                     include_owner=include_owner))
             except Exception:
                 pass
+        # v2.22.9：所有爆炸类 AoE 额外放出一道伤害型冲击波（波前扫过的实体只受一次固定伤害）。
+        # shockwave=None 时按 dtype 自动开启；纯控制/元素技能（ice/magic 等）不放波。
+        if shockwave is True or (shockwave is None and str(dtype) == "explosion"):
+            try:
+                self._spawn_damage_shockwave(
+                    x, y, radius, base, owner=owner, include_owner=bool(include_owner))
+            except Exception:
+                pass
         return hits
 
     def _support_area_hit(self, x, y, radius, base, owner=None, angle=None,
@@ -242,6 +251,10 @@ class TargetMixin:
                     _dmg *= (1.0 - min(0.9, _d / max(1.0, float(radius))))
                 if _same:
                     _dmg *= 0.85
+                # v2.22.9：重装持盾兵等带 armor 减伤（0~0.8）
+                _armor = max(0.0, min(0.8, float(u.get("armor", 0.0) or 0.0)))
+                if _armor > 0.0:
+                    _dmg *= (1.0 - _armor)
                 u["hp"] = float(u.get("hp", 0.0)) - _dmg
                 u["hurt_fx"] = 1.0
                 u["last_hit_t"] = _now

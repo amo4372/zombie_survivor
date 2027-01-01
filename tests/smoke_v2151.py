@@ -82,7 +82,9 @@ g.support_units = []
 _sk.current_level = 3
 _ok3 = g._skill_military_support()
 check(_ok3 and any(u["kind"] == "tank" for u in g.support_units), "3 级包含 AI 坦克")
-check(len(g.support_units) == 5, "3 级 4 精英 + 1 坦克")
+_kinds3 = sorted(u["kind"] for u in g.support_units)
+check(len(g.support_units) == 4 and _kinds3 == ["assault", "hmg", "shield", "tank"],
+      "3 级编制=重机枪手+突击手+重装持盾兵+坦克（%s）" % _kinds3)
 g._update_support_units(0.05)
 check(all(u["alive"] for u in g.support_units), "援军可正常更新")
 

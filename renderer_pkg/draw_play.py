@@ -1134,6 +1134,11 @@ class PlayMixin:
             draw_blast_fx(self.screen, self.game, cam_x, cam_y, scale)
         except Exception:
             pass
+        # v2.22.9：伤害型冲击波（扩散波前）
+        try:
+            draw_shockwaves(self.screen, self.game, cam_x, cam_y, scale)
+        except Exception:
+            pass
 
         # 绘制可拾取文本资料
         for text_item in self.game.text_items:
@@ -3835,11 +3840,12 @@ class PlayMixin:
                     _r = max(9, int(_usize * scale * 0.95))
                     pygame.draw.ellipse(self.screen, (20, 22, 24),
                                         (_ux - _r, _uy + _r // 2, _r * 2, max(2, _r // 2)))
+                    _is_hmg = (str(_u.get("kind", "")) == "hmg")
                     try:
                         from zombie_pkg.unit_art import draw_infantry
                         draw_infantry(self.screen, _ux, _uy, _r, _col, _aa, scale=scale,
                                       officer=bool(_u.get("officer", False)),
-                                      heavy=bool(_u.get("heavy", False)),
+                                      heavy=bool(_u.get("heavy", False)) or _is_hmg,
                                       special=(str(_u.get("kind", "")) == "elite"),
                                       flash=float(_u.get("muzzle", 0.0) or 0.0))
                     except Exception:
@@ -3847,6 +3853,34 @@ class PlayMixin:
                         pygame.draw.line(self.screen, (35, 40, 38), (_ux, _uy),
                                          (int(_ux + math.cos(_aa) * _r * 2.2),
                                           int(_uy + math.sin(_aa) * _r * 2.2)), max(1, int(2 * scale)))
+                    # v2.22.9：重装持盾兵——身前一面钢盾（图元绘制，不依赖特殊字形）
+                    if str(_u.get("kind", "")) == "shield":
+                        try:
+                            _fx, _fy = math.cos(_aa), math.sin(_aa)
+                            _px, _py = -_fy, _fx
+                            _cx = _ux + int(_fx * _r * 0.72)
+                            _cy = _uy + int(_fy * _r * 0.72)
+                            _hw = _r * 0.78
+                            _hh = _r * 1.08
+                            _pts = [
+                                (_cx + _px * _hw, _cy + _py * _hw),
+                                (_cx + _fx * _hh * 0.5 + _px * _hw * 0.92,
+                                 _cy + _fy * _hh * 0.5 + _py * _hw * 0.92),
+                                (_cx + _fx * _hh, _cy + _fy * _hh),
+                                (_cx + _fx * _hh * 0.5 - _px * _hw * 0.92,
+                                 _cy + _fy * _hh * 0.5 - _py * _hw * 0.92),
+                                (_cx - _px * _hw, _cy - _py * _hw),
+                            ]
+                            _pts = [(int(a), int(b)) for a, b in _pts]
+                            pygame.draw.polygon(self.screen, (88, 104, 134), _pts)
+                            pygame.draw.polygon(self.screen, (208, 222, 242), _pts,
+                                                max(1, int(2 * scale)))
+                            pygame.draw.circle(
+                                self.screen, (226, 234, 248),
+                                (int(_cx + _fx * _hh * 0.22), int(_cy + _fy * _hh * 0.22)),
+                                max(2, int(_r * 0.22)))
+                        except Exception:
+                            pass
                 _hp = float(_u.get("hp", 1)); _mhp = max(1.0, float(_u.get("max_hp", 1)))
                 if _hp < _mhp:
                     _bw = int((82 if _kind == "tank" else (58 if _kind == "apc" else 34)) * scale)
@@ -4915,6 +4949,46 @@ def draw_blast_fx(screen, game, cam_x, cam_y, scale):
                 if _glow > 0:
                     pygame.draw.circle(screen, (255, int(150 * a + 60), 70),
                                        (_ix, _cap_y), max(3, int(_cap_r * 0.5)))
+        except Exception:
+            continue
+
+
+def draw_shockwaves(screen, game, cam_x, cam_y, scale):
+    """v2.22.9 伤害型冲击波：两道同心扩散环，颜色随扩散衰减。
+    直接画实心圆环，不分配 SRCALPHA 表面（移动端友好）。"""
+    import math as _m
+    waves = getattr(game, "shockwaves", None)
+    if not waves:
+        return
+    sw, sh = screen.get_size()
+    for w in waves:
+        try:
+            r = float(w.get("r", 0.0)) * scale
+            if r < 2.0:
+                continue
+            cx = (float(w["x"]) - cam_x) * scale
+            cy = (float(w["y"]) - cam_y) * scale
+            if cx < -r - 60 or cy < -r - 60 or cx > sw + r + 60 or cy > sh + r + 60:
+                continue
+            maxr = max(1.0, float(w.get("max_r", 1.0)) * scale)
+            k = min(1.0, r / maxr)
+            a = (1.0 - k) ** 1.35
+            if a <= 0.03:
+                continue
+            col = w.get("color", (170, 225, 255))
+            wpx = max(2, int(float(w.get("width", 5.0)) * scale * (1.0 - 0.45 * k)))
+            # 主波前：亮环
+            c1 = (int(col[0] * (0.4 + 0.6 * a)),
+                  int(col[1] * (0.4 + 0.6 * a)),
+                  int(col[2] * (0.4 + 0.6 * a)))
+            pygame.draw.circle(screen, c1, (int(cx), int(cy)), int(r), wpx)
+            # 内侧拖尾淡环
+            if r > 16:
+                c2 = (int(40 + col[0] * 0.35 * a),
+                      int(46 + col[1] * 0.35 * a),
+                      int(56 + col[2] * 0.35 * a))
+                pygame.draw.circle(screen, c2, (int(cx), int(cy)),
+                                  max(1, int(r * 0.84)), max(1, wpx // 3))
         except Exception:
             continue
 

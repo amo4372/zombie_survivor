@@ -584,22 +584,22 @@ SKILL_COOLDOWNS = {
     SkillType.DASH: 5.0,
     SkillType.GRENADE: 8.0,
     SkillType.TURRET: 24.0,   # v2.10.2：15s → 24s（旧值配合 14~22s 待机近乎永久在线）
-    SkillType.AIRSTRIKE: 35.0,   # v2.9.33 前摇/CD 拉长（导弹改为拖拽选点）
+    SkillType.AIRSTRIKE: 38.0,   # v2.22.9：35→38（新增伤害冲击波，爆发与清场更强）
     SkillType.GRAPPLE_PULL: 2.0,
-    SkillType.TIME_SLOW: 25.0,
+    SkillType.TIME_SLOW: 28.0,   # v2.22.9：25→28（强控减速，避免近乎常驻）
     SkillType.OVERLOAD: 30.0,
     SkillType.RIOT_GEAR: 30.0,
     SkillType.STEEL_WILL: 30.0,
     SkillType.BLINK: 8.0,
-    SkillType.BLACK_HOLE: 25.0,
+    SkillType.BLACK_HOLE: 28.0,  # v2.22.9：25→28（聚怪强控）
     SkillType.ICE_NOVA: 20.0,
     # v2.22.7-internal6：连锁闪电改为被动，不再有主动冷却
     SkillType.BERSERK: 20.0,
     SkillType.PHANTOM_STRIKE: 18.0,
-    SkillType.MEDIC_POD: 30.0,
+    SkillType.MEDIC_POD: 33.0,    # v2.22.9：30→33（持续治疗/减伤覆盖过长）
     SkillType.FEARLESS_CHARGE: 18.0,   # v2.7.0 无畏冲锋（实际按等级递减，见 _fearless_cd_for）
     # Buff 系
-    SkillType.WAR_CRY: 25.0,
+    SkillType.WAR_CRY: 27.0,      # v2.22.9：25→27
     SkillType.PURIFY: 35.0,
     # 传说级武器专属
     SkillType.SCYTHE_DANCE: 30.0,
@@ -611,10 +611,10 @@ SKILL_COOLDOWNS = {
     SkillType.OPTICAL_CLOAK: 26.0,    # v2.18.0 折光迷彩（只改视觉，不改声音/受击）
     SkillType.ENERGY_MIRROR: 26.0,    # v2.10.6 能量镜面护盾
     SkillType.BULWARK: 28.0,          # v2.14.0 磐石壁垒
-    SkillType.ARTILLERY: 42.0,        # v2.14.0 火炮支援
-    SkillType.SUICIDE_DRONE: 34.0,    # v2.15.0 游隼蜂群
-    SkillType.GUIDED_ROCKET: 40.0,    # v2.15.0 猎隼巡航弹
-    SkillType.MILITARY_SUPPORT: 55.0, # v2.15.1 机动支援
+    SkillType.ARTILLERY: 45.0,        # v2.22.9：42→45（大范围轰炸+冲击波）
+    SkillType.SUICIDE_DRONE: 36.0,    # v2.22.9：34→36（蜂群爆炸+冲击波）
+    SkillType.GUIDED_ROCKET: 42.0,    # v2.22.9：40→42（巡航弹爆炸+冲击波）
+    SkillType.MILITARY_SUPPORT: 55.0, # v2.22.9：CD 不变，改用 12 兵/3 坦克上限控制常驻强度
 }
 DEFAULT_SKILL_COOLDOWN = 10.0
 

@@ -1363,7 +1363,8 @@ class GameCore:
         #   * 字幕队列 / 涅槃残响光圈 / 符文临时词条：文本与特效残留。
         for _attr in ("gravity_orbs", "black_holes", "special_items", "text_items",
                       "story_fragment_items", "subtitle_queue", "nirvana_rings",
-                      "trail_fx", "impact_fx", "charge_fx", "explosion_fx"):
+                      "trail_fx", "impact_fx", "charge_fx", "explosion_fx",
+                      "shockwaves"):
             try:
                 setattr(self, _attr, [])
             except Exception:
@@ -3038,6 +3039,7 @@ class GameCore:
         self._update_barks(dt)
         self._update_scan(dt)
         self._update_blast_fx(dt)
+        self._update_shockwaves(dt)
         self._update_melee_attack(dt)
         self._update_grenades(dt)
         # v2.17.0：地雷起爆/排雷/被子弹击毁 + 噪音衰减与草丛判定

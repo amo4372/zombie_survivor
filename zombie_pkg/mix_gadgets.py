@@ -188,10 +188,12 @@ class GadgetsMixin:
         _dmg = float(self.MINE_DAMAGE)
         _r = float(self.MINE_RADIUS)
         try:
-            self.particles.spawn_explosion(_x, _y, ORANGE, 60)
-            self.particles.spawn_explosion(_x, _y, RED, 30)
-            self.camera.shake(14, 0.45)
-            self.assets.play_sound("explosion")
+            # v2.22.9：地雷补齐火球/扩散环，并放出伤害型冲击波
+            self._spawn_explosion_fx(_x, _y, _r, color=ORANGE, scale=0.95,
+                                     shake=14.0, sound="explosion", particles=56, big=True)
+            self.particles.spawn_explosion(_x, _y, RED, 26)
+            self._spawn_damage_shockwave(_x, _y, _r, _dmg,
+                                         owner=m.get("owner"), color=(255, 214, 150))
         except Exception:
             pass
         # 对敌人（僵尸/公约士兵）结算：越近越痛，附击退
