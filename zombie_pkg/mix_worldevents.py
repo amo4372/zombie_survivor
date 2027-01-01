@@ -262,10 +262,20 @@ class WorldEventMixin:
         py = float(getattr(self.player, "y", 0.0)) + math.sin(ang) * dist
         dmg = 12 + 4 * diff_level(getattr(self, "config", None))   # v2.16.2：敌炮击削弱
         try:
+            # v2.22.10：旧字典缺 tx/ty/dur/arc，而 _update_artillery 已改为
+            # 二次贝塞尔飞行，每帧读 sh["dur"] 抛 KeyError 被外层吞掉，弹体
+            # 永远停在落点、不爆炸不消失（表现为"炮弹悬浮在空中"）。
+            if not getattr(self, "artillery_shells", None):
+                self.artillery_shells = []
+            _sx, _sy = px - 420.0, py - 260.0
             self.artillery_shells.append({
-                "x": px, "y": py, "sx": px - 420, "sy": py - 260,
-                "t": 0.0, "delay": 1.15, "heavy": False,
+                "x": _sx, "y": _sy, "sx": _sx, "sy": _sy,
+                "tx": px, "ty": py,
+                "t": 0.0, "dur": 1.15, "arc": 240.0,
+                "heavy": False, "done": False,
                 "radius": 104.0, "damage": dmg,
+                "owner": None, "team": -1,
+                "enemy_fired": True,
             })
         except Exception:
             pass

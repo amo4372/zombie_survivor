@@ -241,7 +241,11 @@ def build_split_viewports(game):
 
 
 def draw_separators(renderer, game, viewports):
-    """分隔线 + 左上角玩家标签（2 人竖线 / 3-4 人十字线，空象限画「空位」）"""
+    """分隔线 + 左上角玩家标签（2 人竖线 / 3-4 人十字线，空象限画「空位」）
+
+    v2.22.10：每个视口额外描一圈边、标签加半透明底，P3/P4 边界与归属更清楚；
+    HUD 布局编辑时也能据此把控件拖进正确象限。
+    """
     screen = renderer.screen
     scale = game.scale
     sw = game.scaled_width
@@ -249,28 +253,47 @@ def draw_separators(renderer, game, viewports):
     n = len(viewports)
     if n <= 1:
         return
+    try:
+        _font = game.font_small
+    except Exception:
+        _font = None
+
+    def _tag(vp):
+        if _font is None:
+            return
+        try:
+            _t = _font.render(vp.label, True, (255, 224, 120))
+            _pad = max(3, int(4 * scale))
+            _bx, _by = vp.rect.x + 6, vp.rect.y + 6
+            _bw, _bh = _t.get_width() + _pad * 2, _t.get_height() + _pad
+            _chip = pygame.Surface((_bw, _bh), pygame.SRCALPHA)
+            _chip.fill((10, 12, 20, 178))
+            screen.blit(_chip, (_bx, _by))
+            screen.blit(_t, (_bx + _pad, _by + _pad // 2))
+        except Exception:
+            pass
+
     _layout = "auto"
     try:
         _layout = game.view_layout_key()
     except Exception:
         _layout = "auto"
+    # 任何布局都给每块视口描边，边界一目了然（自由布局/自定义布局尤其需要）
+    for vp in viewports:
+        pygame.draw.rect(screen, (150, 120, 190), vp.rect, max(2, int(2 * scale)))
     if _layout != "auto":
-        # v2.22.4：自由布局时画每块视口自己的边框（十字线在新布局下毫无意义）
+        # v2.22.4：自由布局时十字线在新布局下毫无意义，只保留每块边框
         for vp in viewports:
-            pygame.draw.rect(screen, (120, 90, 140), vp.rect, max(2, int(2 * scale)))
-        for vp in viewports:
-            tag = game.font_small.render(vp.label, True, (255, 215, 0))
-            screen.blit(tag, (vp.rect.x + 8, vp.rect.y + 6))
+            _tag(vp)
         return
     _grid = (n >= 3)
     if _grid:
-        pygame.draw.line(screen, (120, 90, 140), (sw // 2, 0), (sw // 2, sh), max(2, int(2 * scale)))
-        pygame.draw.line(screen, (120, 90, 140), (0, sh // 2), (sw, sh // 2), max(2, int(2 * scale)))
+        pygame.draw.line(screen, (150, 120, 190), (sw // 2, 0), (sw // 2, sh), max(2, int(2 * scale)))
+        pygame.draw.line(screen, (150, 120, 190), (0, sh // 2), (sw, sh // 2), max(2, int(2 * scale)))
     else:
-        pygame.draw.line(screen, (120, 90, 140), (sw // 2, 0), (sw // 2, sh), max(2, int(2 * scale)))
+        pygame.draw.line(screen, (150, 120, 190), (sw // 2, 0), (sw // 2, sh), max(2, int(2 * scale)))
     for vp in viewports:
-        tag = game.font_small.render(vp.label, True, (255, 215, 0))
-        screen.blit(tag, (vp.rect.x + 8, vp.rect.y + 6))
+        _tag(vp)
     # 3 人时右下角是空位：明确标出来，避免玩家以为是黑屏 bug
     if n == 3:
         try:

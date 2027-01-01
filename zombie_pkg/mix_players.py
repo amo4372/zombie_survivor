@@ -610,8 +610,23 @@ class PlayerRegistryMixin:
 
     # ============ v2.9.33 统一视口变换（世界 ↔ 屏幕） ============
     def viewport_rect_for(self, player=None):
-        """该玩家视口在全屏中的 (x, y, w, h)。单人 = 全屏，分屏 = 左右半屏。"""
+        """该玩家视口在全屏中的 (x, y, w, h)。单人=全屏，分屏=各自象限/半屏。
+
+        v2.22.10：统一委托 player_view_rect（3/4 人 2×2、2 人左右、支持自定义/旋转），
+        与渲染和触控同口径；旧等宽竖条仅在取不到规范矩形时兜底。
+        """
         pl = player if player is not None else getattr(self, "player", None)
+        # v2.22.10：优先统一到规范视口（3/4 人=2×2 象限，2 人=左右半屏，支持自定义/旋转），
+        # 与实际渲染、触控坐标完全同口径；旧的等宽竖条仅作兜底。
+        try:
+            # _slot_i 返回 0-based，player_view_rect 要 1-based 槽号
+            _si = self._slot_i(pl) if pl is not None else 0
+            _idx = int(_si) + 1 if _si is not None and int(_si) >= 0 else 1
+            _r = self.player_view_rect(_idx)
+            if _r and len(_r) == 4 and int(_r[2]) > 1 and int(_r[3]) > 1:
+                return (int(_r[0]), int(_r[1]), int(_r[2]), int(_r[3]))
+        except Exception:
+            pass
         try:
             _humans = [p for p in self.registered_players()
                        if p is not None and not getattr(p, "is_bot", False)]

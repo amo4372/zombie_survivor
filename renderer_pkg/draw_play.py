@@ -999,24 +999,71 @@ class PlayMixin:
                 continue
 
     def _draw_artillery_shells(self, cam_x, cam_y, scale):
-        """v2.14.0 远火支援：只画飞行中的炮弹与尾迹，不画落点预警圈。"""
+        """v2.14.0 远火支援：玩家炮弹只画弹体与尾迹；v2.22.10 敌方炮击额外画红色落点预警圈。"""
         for sh in list(getattr(self.game, 'artillery_shells', []) or []):
             try:
                 if float(sh.get('t', 0)) < 0:
                     continue
+                _enemy = bool(sh.get('enemy_fired'))
+                # 敌方炮击：飞行期间在落点画脉动红圈，给玩家躲避时间
+                if _enemy:
+                    try:
+                        _mx = (float(sh['tx']) - cam_x) * scale
+                        _my = (float(sh['ty']) - cam_y) * scale
+                        _mr = max(10, float(sh.get('radius', 104)) * scale)
+                        _w, _h = self.screen.get_size()
+                        if -_mr < _mx < _w + _mr and -_mr < _my < _h + _mr:
+                            _pulse = 0.5 + 0.5 * math.sin(
+                                float(getattr(self.game, 'play_time', 0.0) or 0.0) * 10.0)
+                            _col = (255, int(70 + 60 * _pulse), 60)
+                            pygame.draw.circle(self.screen, _col,
+                                               (int(_mx), int(_my)), int(_mr),
+                                               max(2, int(3 * scale)))
+                            pygame.draw.circle(self.screen, (255, 120, 90),
+                                               (int(_mx), int(_my)),
+                                               max(4, int(_mr * 0.35)),
+                                               max(1, int(2 * scale)))
+                    except Exception:
+                        pass
                 sx = (float(sh['x']) - cam_x) * scale
                 sy = (float(sh['y']) - cam_y) * scale
                 _r = max(2, int((5 if sh.get('heavy') else 3) * scale))
-                pygame.draw.circle(self.screen, (255, 236, 190), (int(sx), int(sy)), _r)
-                pygame.draw.circle(self.screen, (255, 150, 70), (int(sx), int(sy)), _r + 2, 1)
+                if _enemy:
+                    _core, _edge, _trail = (255, 205, 190), (255, 70, 50), (255, 110, 80)
+                else:
+                    _core, _edge, _trail = (255, 236, 190), (255, 150, 70), (255, 170, 90)
+                pygame.draw.circle(self.screen, _core, (int(sx), int(sy)), _r)
+                pygame.draw.circle(self.screen, _edge, (int(sx), int(sy)), _r + 2, 1)
                 # 尾迹：朝起点方向拉一条渐隐短线
                 _dx = float(sh['sx']) - float(sh['x'])
                 _dy = float(sh['sy']) - float(sh['y'])
                 _dl = math.hypot(_dx, _dy) or 1.0
                 _tx = sx + _dx / _dl * 26 * scale
                 _ty = sy + _dy / _dl * 26 * scale
-                pygame.draw.line(self.screen, (255, 170, 90), (int(sx), int(sy)),
+                pygame.draw.line(self.screen, _trail, (int(sx), int(sy)),
                                  (int(_tx), int(_ty)), max(1, int(2 * scale)))
+            except Exception:
+                continue
+
+    def _draw_parked_vehicles(self, cam_x, cam_y, scale):
+        """v2.22.10：司机下车后停在原地的中立载具（Vehicle.draw 已含血条），
+        头顶加「乘坐」提示，方便玩家找到并重新驾驶。"""
+        for veh in list(getattr(self.game, "parked_vehicles", None) or []):
+            try:
+                if veh is None or not getattr(veh, "alive", False):
+                    continue
+                veh.draw(self.screen, cam_x, cam_y, scale)
+                _sx = int((veh.x - cam_x) * scale)
+                _sy = int((veh.y - cam_y) * scale)
+                _w, _h = self.screen.get_size()
+                if not (-140 < _sx < _w + 140 and -140 < _sy < _h + 140):
+                    continue
+                _f = getattr(self.game, "font_small", None)
+                if _f is not None:
+                    _t = _f.render("乘坐", True, (185, 232, 255))
+                    self.screen.blit(
+                        _t, (_sx - _t.get_width() // 2,
+                             _sy - int(58 * scale)))
             except Exception:
                 continue
 
@@ -1580,6 +1627,7 @@ class PlayMixin:
         try:
             self._draw_arc_barriers(cam_x, cam_y, scale)
             self._draw_artillery_shells(cam_x, cam_y, scale)
+            self._draw_parked_vehicles(cam_x, cam_y, scale)
             self._draw_medic_pods(cam_x, cam_y, scale)
         except Exception:
             pass
@@ -3598,36 +3646,46 @@ class PlayMixin:
             self.screen.blit(surf, (sx - rb, sy - rb))
 
     def _draw_radiation_zones(self, cam_x, cam_y, scale):
-        """v2.9.34：核辐射区域——荧光绿地面 + 辐射三叶标记 + 边缘脉冲。
+        """v2.9.34：核辐射区域。
 
-        v2.20.0：贴图缓存。核爆半径 = 爆炸半径 × 0.75，满级核弹单个区就上千米像素，
-        旧版每帧新建 Surface 是核爆掉帧的主因。
+        v2.22.10 性能：旧版用 _zone_surface 缓存一张 (2r)² 的 SRCALPHA 大 Surface，
+        核弹辐射半径可达数千像素，单张近 9000px 见方（数百 MB 级），每帧 blit 巨型
+        表面是核爆卡顿主因。按反馈改为直接在屏幕上画几道空心圆环（无填充、无大表面），
+        中心保留一个小辐射标记。
         """
         _zs = getattr(self.game, 'radiation_zones', None) or []
         if not _zs:
             return
+        _now = float(getattr(self.game, 'play_time', 0.0) or 0.0)
+        _sw, _sh = self.screen.get_size()
         for z in _zs:
             _sx = int((z["x"] - cam_x) * scale)
             _sy = int((z["y"] - cam_y) * scale)
             _r = max(4, int(z["radius"] * scale))
-            if _sx < -_r or _sy < -_r or _sx > self.screen.get_width() + _r or _sy > self.screen.get_height() + _r:
+            if _sx < -_r or _sy < -_r or _sx > _sw + _r or _sy > _sh + _r:
                 continue
-
-            def _build(_rb, _ab, _sc=scale):
-                _s = pygame.Surface((_rb * 2, _rb * 2), pygame.SRCALPHA)
-                pygame.draw.circle(_s, (120, 220, 60, 42), (_rb, _rb), _rb)
-                pygame.draw.circle(_s, (170, 255, 90, 110), (_rb, _rb), _rb, max(2, int(2 * _sc)))
-                _cr = max(6, int(_rb * 0.13))
-                pygame.draw.circle(_s, (200, 255, 120, 200), (_rb, _rb), _cr)
-                for _k in range(3):
-                    _a = -math.pi / 2 + _k * (2 * math.pi / 3)
-                    pygame.draw.circle(_s, (90, 200, 50, 210),
-                                       (int(_rb + math.cos(_a) * _cr * 1.7),
-                                        int(_rb + math.sin(_a) * _cr * 1.7)), max(3, _cr // 2))
-                return _s
-
-            _surf, _rb = self._zone_surface('radiation', _r, 110, scale, _build)
-            self.screen.blit(_surf, (_sx - _rb, _sy - _rb))
+            _pulse = 0.5 + 0.5 * math.sin(_now * 3.2 + float(z.get("x", 0.0)) * 0.01)
+            # 两道空心环：外圈亮、内圈暗，宽度随缩放但封顶，避免超大半径时粗成一片
+            _w_outer = max(2, min(10, int(5 * scale)))
+            _w_inner = max(1, min(6, int(2.5 * scale)))
+            _outer = (
+                int(96 + 70 * _pulse),
+                int(190 + 45 * _pulse),
+                int(70 + 30 * _pulse),
+            )
+            pygame.draw.circle(self.screen, _outer, (_sx, _sy), _r, _w_outer)
+            pygame.draw.circle(self.screen, (70, 140, 55),
+                               (_sx, _sy), max(2, int(_r * 0.72)), _w_inner)
+            # 中心小辐射三叶标记（尺寸封顶，避免大区域里图标也变得巨大）
+            _cr = max(5, min(40, int(_r * 0.10)))
+            pygame.draw.circle(self.screen, (200, 255, 120), (_sx, _sy), _cr)
+            for _k in range(3):
+                _a = -math.pi / 2 + _k * (2 * math.pi / 3)
+                pygame.draw.circle(
+                    self.screen, (90, 200, 50),
+                    (int(_sx + math.cos(_a) * _cr * 1.7),
+                     int(_sy + math.sin(_a) * _cr * 1.7)),
+                    max(3, _cr // 2))
 
     def _draw_airstrike_planes(self, cam_x, cam_y, scale):
         """绘制空袭飞机

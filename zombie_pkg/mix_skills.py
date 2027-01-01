@@ -3214,7 +3214,31 @@ class SkillsMixin:
                         _idx = 0
                     _tot = max(1, len(_info.get("members") or [u]))
                     _sx, _sy, _sbear = self._support_slot(u, _owner, _info["sur"], _idx, _tot)
-                    _ddx, _ddy = _sx - u["x"], _sy - u["y"]
+                    # v2.22.10 阵型惰性：理想阵位随主人朝向/位置连续旋转，旧版每帧
+                    # 直追理想点，士兵会频繁转向、左右横跳。对目标点做指数平滑 + 6px
+                    # 死区（时间常数约 0.38s），站位变化更沉稳；朝向也做角度插值。
+                    _fx = u.get("_form_x")
+                    _fy = u.get("_form_y")
+                    if _fx is None or _fy is None:
+                        _fx, _fy = float(_sx), float(_sy)
+                    else:
+                        _jx = float(_sx) - float(_fx)
+                        _jy = float(_sy) - float(_fy)
+                        if _jx * _jx + _jy * _jy > 36.0:
+                            _k = 1.0 - math.exp(-float(dt) * 2.6)
+                            _fx += _jx * _k
+                            _fy += _jy * _k
+                    u["_form_x"] = _fx
+                    u["_form_y"] = _fy
+                    _fb = u.get("_form_bear")
+                    if _fb is None:
+                        _fb = float(_sbear)
+                    else:
+                        _da = math.atan2(math.sin(float(_sbear) - _fb),
+                                          math.cos(float(_sbear) - _fb))
+                        _fb += _da * min(1.0, float(dt) * 5.0)
+                    u["_form_bear"] = _fb
+                    _ddx, _ddy = _fx - u["x"], _fy - u["y"]
                     _dd = math.hypot(_ddx, _ddy)
                     _owner_dist = math.hypot(u["x"] - _owner.x, u["y"] - _owner.y)
                     # 追击中且离玩家不远 → 先打完再归位；被合围时无论如何先回位
@@ -3229,8 +3253,8 @@ class SkillsMixin:
                         u["y"] += math.sin(_want2) * _sp
                         _moved = True
                     elif tgt is None:
-                        # 站定后朝阵位外侧（环形朝外 / 前压朝前）
-                        u["angle"] = _sbear
+                        # 站定后朝阵位外侧（环形朝外 / 前压朝前）；用平滑后的朝向
+                        u["angle"] = _fb
                 # ===== v2.18.0：主人倒地 → 不顾一切扑回来救 =====
                 if _owner is not None and getattr(_owner, "downed", False):
                     try:
@@ -3656,6 +3680,18 @@ class SkillsMixin:
             self.assets.play_sound("explosion")
         except Exception:
             pass
+        # v2.22.10：敌方世界事件炮击（enemy_fired）只炸玩家，不伤害僵尸；
+        # 旧版弹体因 schema 缺失根本飞不到这里（见 _world_event_barrage_shell）。
+        if sh.get("enemy_fired"):
+            try:
+                self._damage_players_near(
+                    x, y, radius, damage, dtype="explosion",
+                    from_front=False, attacker=None)
+            except Exception:
+                pass
+            # 注意：不挂伤害冲击波——冲击波只伤施法者的敌人（僵尸），
+            # 敌方炮击若挂波会反过来炸死僵尸，与"敌弹只打玩家"矛盾。
+            return
         for e in self.enemies[:]:
             if not getattr(e, 'alive', True):
                 continue
@@ -3671,6 +3707,12 @@ class SkillsMixin:
                         self._on_enemy_death(e)
                 except Exception:
                     pass
+        # v2.22.10：玩家炮击与其它爆炸统一，附带一道伤害冲击波（仅伤敌方）
+        try:
+            self._spawn_damage_shockwave(
+                x, y, radius, damage, owner=owner, include_owner=False)
+        except Exception:
+            pass
         # PvP：只打敌方玩家；绝不伤自己与同队
         if getattr(self.config, 'pvp_enabled', False):
             for p in self._all_players():

@@ -481,6 +481,41 @@ def summon_falsegod(game, x=None, y=None):
     return spawn_falsegod_encounter(game, god)
 
 
+def _despawn_apostles(game, st):
+    """v2.22.10：伪神被击败 / 清场时，把所有使徒（含沉睡中、hp=0 但仍在
+    game.enemies 里的残留）彻底移除。
+
+    旧版只把 a.alive=False：沉睡使徒带 _death_processed=True 且仍留在
+    game.enemies，而 game.falsegod 已被清空，复苏/清理逻辑不再运行，于是
+    使徒成为永远站在场上的"幽灵"。这里直接从敌人列表摘除，不触发死亡掉落、
+    击杀成就或复苏。
+    """
+    if not isinstance(st, dict):
+        return
+    aps = list(st.get("apostles") or [])
+    enemies = getattr(game, "enemies", None)
+    for a in aps:
+        if a is None:
+            continue
+        try:
+            a.apostle_sleeping = False
+            a._death_processed = True
+            a.alive = False
+            a._atk = None
+            try:
+                a.skill_windup = 0.0
+            except Exception:
+                pass
+            if enemies is not None:
+                try:
+                    enemies.remove(a)
+                except ValueError:
+                    pass
+        except Exception:
+            pass
+    st["apostles"] = []
+
+
 def clear_falsegod(game):
     game.falsegod = None
 
@@ -503,13 +538,7 @@ def clear_falsegod_scene(game, resume_horde=True):
         st['fx'] = []
         st['executions'] = []
         st['outer'] = {}
-        for _a in (st.get('apostles') or []):
-            try:
-                _a.alive = False
-                _a._atk = None
-            except Exception:
-                pass
-        st['apostles'] = []
+        _despawn_apostles(game, st)
         try:
             _g = st.get('god')
             if _g is not None:
@@ -607,11 +636,9 @@ def update_falsegod(game, dt):
                 c['dead'] = True
             for z in st.get("zones", []):
                 z['dead'] = True
-            for a in st.get("apostles", []):
-                try:
-                    a.alive = False
-                except Exception:
-                    pass
+            # v2.22.10：伪神死亡后使徒（含沉睡残留）必须一并消失，
+            # 否则 falsegod 清空后再无复苏/清理逻辑，使徒永久残留。
+            _despawn_apostles(game, st)
         except Exception:
             pass
         clear_falsegod(game)

@@ -1364,7 +1364,7 @@ class GameCore:
         for _attr in ("gravity_orbs", "black_holes", "special_items", "text_items",
                       "story_fragment_items", "subtitle_queue", "nirvana_rings",
                       "trail_fx", "impact_fx", "charge_fx", "explosion_fx",
-                      "shockwaves"):
+                      "shockwaves", "parked_vehicles"):
             try:
                 setattr(self, _attr, [])
             except Exception:
@@ -2140,6 +2140,13 @@ class GameCore:
                 self.floating_texts.append(FloatingText(
                     self.player.x, self.player.y - 40, "载具仍在作战中!", color=GRAY, lifetime=1.5))
                 return False
+            # v2.22.10：召唤新车时移除该玩家此前停放的中立车，避免世界上堆积
+            for _pv in list(getattr(self, "parked_vehicles", None) or []):
+                if getattr(_pv, "parked_by", None) is self.player:
+                    try:
+                        self.parked_vehicles.remove(_pv)
+                    except ValueError:
+                        pass
             # v2.2.7 载具三级全为大运重卡：仅数值与皮肤色调（红→黄→银）区分
             vid = "truck"
             tint = {1: (225, 55, 40), 2: (240, 200, 70), 3: (205, 210, 220)}.get(skill.current_level, None)
@@ -2211,21 +2218,103 @@ class GameCore:
             veh = getattr(player, 'vehicle', None)
             if veh is None:
                 return False
-            # v2.5.1 司机退出：乘客一并下车
+            # v2.22.10：司机下车不再让车直接消失，而是停在原地成为中立空载具，
+            # 玩家靠近点「乘坐」可重新驾驶（也可在多人模式被其他玩家驾驶）。
+            return self._park_vehicle(player, veh)
+        except Exception:
+            return False
+
+    def _park_vehicle(self, player, veh):
+        """司机下车：载具变为中立、空载、留在世界（parked_vehicles），可再次乘坐。"""
+        try:
+            if veh is None or not getattr(veh, "alive", False):
+                player.vehicle = None
+                return False
+            # 乘客一并下车
             try:
                 veh.dismount_all()
             except Exception:
                 pass
+            try:
+                veh.parked = True
+                veh.owner = None
+                veh.driver = None
+                veh.owner_team = -1          # 中立：绕过 PvP 同队判定
+                veh.parked_by = player
+            except Exception:
+                pass
             player.vehicle = None
+            player.riding_vehicle = None
+            if not isinstance(getattr(self, "parked_vehicles", None), list):
+                self.parked_vehicles = []
+            if veh not in self.parked_vehicles:
+                self.parked_vehicles.append(veh)
+            # 保留召唤技能 60s 冷却（防止立刻再召一辆）；重新驾驶停放车不看该 CD
             cd = 60.0 * getattr(player, 'cooldown_mult', 1.0)
             player.active_skills[SkillType.VEHICLE_SUMMON] = cd
             self.particles.spawn_explosion(player.x, player.y, (120, 200, 255), 24)
             self.camera.shake(5, 0.25)
             self.floating_texts.append(FloatingText(
-                player.x, player.y - 50, "已退出载具", color=(120, 200, 255), lifetime=1.5))
+                player.x, player.y - 50, "载具已停放 · 靠近点「乘坐」",
+                color=(120, 200, 255), lifetime=1.8))
             return True
         except Exception:
             return False
+
+    def _drive_parked_vehicle(self, player, veh):
+        """重新驾驶一辆停放中的中立载具（成为司机，而非乘客）。"""
+        try:
+            if player is None or veh is None:
+                return False
+            if not getattr(veh, "alive", False) or not getattr(veh, "parked", False):
+                return False
+            if getattr(player, "vehicle", None) is not None or \
+                    getattr(player, "riding_vehicle", None) is not None:
+                return False
+            try:
+                veh.parked = False
+                veh.owner = player
+                veh.driver = player
+                veh.owner_team = int(getattr(player, "team_id", 0) or 0)
+                veh.parked_by = None
+            except Exception:
+                pass
+            if isinstance(getattr(self, "parked_vehicles", None), list):
+                try:
+                    self.parked_vehicles.remove(veh)
+                except ValueError:
+                    pass
+            player.vehicle = veh
+            player.riding_vehicle = None
+            # 玩家坐标对齐到车位，避免重新上车瞬间的位移/拖拽
+            try:
+                player.x = float(veh.x)
+                player.y = float(veh.y)
+            except Exception:
+                pass
+            self.particles.spawn_explosion(player.x, player.y, (0, 190, 255), 18)
+            self.floating_texts.append(FloatingText(
+                player.x, player.y - 50, "已驾驶载具", color=(0, 190, 255), lifetime=1.2))
+            return True
+        except Exception:
+            return False
+
+    def _update_parked_vehicles(self, dt):
+        """v2.22.10：停放中的中立载具只推进计时器；若损毁则从世界列表移除。"""
+        lst = getattr(self, "parked_vehicles", None)
+        if not isinstance(lst, list) or not lst:
+            return
+        for veh in list(lst):
+            try:
+                if veh is None or not getattr(veh, "alive", False):
+                    try:
+                        lst.remove(veh)
+                    except ValueError:
+                        pass
+                    continue
+                veh.update(dt)
+            except Exception:
+                pass
 
     # ==================== v2.5.2 玩家速度缓存（僵尸投掷物预测轨迹用） ====================
     def _update_player_vel_cache(self, dt):

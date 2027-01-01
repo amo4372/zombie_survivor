@@ -79,7 +79,16 @@ class ReplayRecorder:
         self.sample_hz = float(sample_hz)
         self._interval = 1.0 / self.sample_hz
         self.max_frames = max(30, int(buffer_seconds * self.sample_hz))
-        self.frames = []            # 环形缓冲（超出后丢弃最旧的）
+        self.frames = []            # 热窗口（最近 max_frames 帧，对象形式，便于死亡瞬间强采）
+        # v2.22.10：旧版环形缓冲超出 120s 直接丢弃最旧帧，长对局保存的回放"差前半段"。
+        # 现在被挤出热窗口的帧先攒到 _old_*，满一批（300 帧≈15s）zlib 压成一个分块留存，
+        # 保存时按时间顺序拼回 → 整局回放，游戏内内存只保留最近窗口 + 少量压缩分块。
+        self._frame_chunks = []     # 每元素 = 一批旧帧的 zlib 压缩二进制
+        self._extra_chunks = []     # 与 _frame_chunks 对齐：每批 frame_extras 的 zlib+json
+        self._old_frames = []       # 待压缩的旧帧（攒批）
+        self._old_extras = []
+        self._CHUNK_BATCH = 300
+        self._total_frames = 0
         self.events = []            # 事件流水（不裁剪，量小）
         self.type_table = []        # 敌人类型名 → 索引
         self._type_index = {}
@@ -94,6 +103,11 @@ class ReplayRecorder:
     # ------------------------------------------------------------------
     def start(self, meta=None):
         self.frames = []
+        self._frame_chunks = []
+        self._extra_chunks = []
+        self._old_frames = []
+        self._old_extras = []
+        self._total_frames = 0
         self.events = []
         self.type_table = []
         self._type_index = {}
@@ -192,8 +206,45 @@ class ReplayRecorder:
         self.frames.append(ReplayFrame(self.elapsed, _ps, _es))
         self.frame_extras.append(dict(self._pending_extra or {}))
         self._pending_extra = {}
+        self._total_frames += 1
         if len(self.frames) > self.max_frames:
-            del self.frames[:len(self.frames) - self.max_frames]
+            # 挤出热窗口的最旧帧不丢弃：先攒批，满 _CHUNK_BATCH 帧压缩成块，
+            # 保证整局回放不缺前半段，同时避免每帧一个压缩块。
+            _ev = len(self.frames) - self.max_frames
+            self._old_frames.extend(self.frames[:_ev])
+            self._old_extras.extend(self.frame_extras[:_ev])
+            del self.frames[:_ev]
+            del self.frame_extras[:_ev]
+            if len(self._old_frames) >= self._CHUNK_BATCH:
+                self._flush_old_chunks()
+
+    def _flush_old_chunks(self):
+        """把攒批的旧帧/extra 各压成一个分块（保存前也会调用一次 flush 残余）。"""
+        if not self._old_frames:
+            return
+        _of, _oe = self._old_frames, self._old_extras
+        try:
+            self._frame_chunks.append(zlib.compress(self._pack_frames(_of), 6))
+        except Exception:
+            pass
+        try:
+            self._extra_chunks.append(zlib.compress(
+                json.dumps(_oe, ensure_ascii=False).encode("utf-8"), 6))
+        except Exception:
+            pass
+        self._old_frames = []
+        self._old_extras = []
+
+    def _pack_frames(self, frames):
+        """把一批 ReplayFrame 打包成定长二进制（与 to_bytes 的帧段格式一致）。"""
+        _buf = bytearray()
+        for _f in frames:
+            _buf += _FRAME_HEAD.pack(_f.t, len(_f.players), len(_f.enemies))
+            for _p in _f.players:
+                _buf += _PLAYER_BIN.pack(*_p)
+            for _e in _f.enemies:
+                _buf += _ENEMY_BIN.pack(*_e)
+        return bytes(_buf)
 
     # ------------------------------------------------------------------
     # 事件
@@ -221,25 +272,36 @@ class ReplayRecorder:
     # ------------------------------------------------------------------
     def to_bytes(self):
         """序列化为 .zsr 字节流（只有本游戏能解析）"""
+        self._flush_old_chunks()   # 保存前把不足一批的残余旧帧也压入分块
         _meta = dict(self.meta)
         _meta["types"] = self.type_table
-        _meta["frames"] = len(self.frames)
+        _meta["frames"] = self._total_frames or len(self.frames)
         _meta["duration"] = round(self.elapsed, 3)
         _meta["sample_hz"] = self.sample_hz
         _meta["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         # v2.9.17：画面增强数据（每帧子弹/技能特效），随 meta 一起压缩。
         # 不改二进制帧布局 → v1/v2 回放文件仍可正常读取。
-        _meta["frame_extras"] = self.frame_extras[:len(self.frames)]
+        # v2.22.10：拼回被分块压缩的历史 extras，保证与全量帧一一对应。
+        _all_extras = []
+        for _ec in self._extra_chunks:
+            try:
+                _all_extras.extend(
+                    json.loads(zlib.decompress(_ec).decode("utf-8")))
+            except Exception:
+                pass
+        _all_extras.extend(self.frame_extras[:len(self.frames)])
+        _meta["frame_extras"] = _all_extras
         _meta["fmt"] = 3
         _meta_bytes = json.dumps(_meta, ensure_ascii=False).encode("utf-8")
 
+        # v2.22.10：历史分块（解压）+ 当前热窗口，按时间顺序拼成完整帧段。
         _buf = bytearray()
-        for _f in self.frames:
-            _buf += _FRAME_HEAD.pack(_f.t, len(_f.players), len(_f.enemies))
-            for _p in _f.players:
-                _buf += _PLAYER_BIN.pack(*_p)
-            for _e in _f.enemies:
-                _buf += _ENEMY_BIN.pack(*_e)
+        for _fc in self._frame_chunks:
+            try:
+                _buf += zlib.decompress(_fc)
+            except Exception:
+                pass
+        _buf += self._pack_frames(self.frames)
         _frames_z = zlib.compress(bytes(_buf), 6)
         _events_bytes = json.dumps(self.events, ensure_ascii=False).encode("utf-8")
 

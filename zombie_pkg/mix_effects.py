@@ -722,7 +722,18 @@ class EffectsMixin:
     SHOCKWAVE_DMG_MIN = 16.0
     SHOCKWAVE_DMG_MAX = 700.0
     SHOCKWAVE_MAX_R_MUL = 1.15     # 波最大半径相对爆炸半径
-    SHOCKWAVE_MAX_R_CAP = 1150.0   # 超大当量（核弹）也不让波跑十几秒
+    SHOCKWAVE_MAX_R_CAP = 1150.0   # 旧版固定上限（保留作常量兼容；v2.22.10 起改用全图比例）
+    # v2.22.10：所有爆炸（含核弹）的覆盖直径不超过全图的 75%。
+    # 项目惯例用「直径 ≈ 地图边长」表示覆盖比例（旧核弹半径 6000≈半张图），
+    # 因此半径上限 = map * 0.5 * 0.75 = map * 0.375（14000 图 → 5250）。
+    EXPLOSION_MAP_COVERAGE = 0.75
+
+    def _map_blast_radius_cap(self):
+        try:
+            ms = float(getattr(getattr(self, "world", None), "LIMITED_SIZE", 14000) or 14000)
+        except Exception:
+            ms = 14000.0
+        return max(200.0, ms * 0.5 * self.EXPLOSION_MAP_COVERAGE)
 
     def _shockwave_damage_for(self, base_damage):
         try:
@@ -788,7 +799,17 @@ class EffectsMixin:
             if getattr(self, "_net_is_client", lambda: False)():
                 return None
             r = max(40.0, float(radius or 120.0))
-            max_r = min(r * self.SHOCKWAVE_MAX_R_MUL + 24.0, self.SHOCKWAVE_MAX_R_CAP)
+            # v2.22.10：普通爆炸沿用旧的 1.15 倍外扩 + 1150 上限、470px/s 波速；
+            # 只有核弹这种超大当量（r 超过旧上限）才把波前放到「全图 75% 直径」，
+            # 并按约 1.15s 到边提速（封顶 3400px/s），避免波在大地图上跑十几秒。
+            if r > self.SHOCKWAVE_MAX_R_CAP:
+                max_r = min(r * self.SHOCKWAVE_MAX_R_MUL + 24.0,
+                            self._map_blast_radius_cap())
+                _wave_speed = min(3400.0, max_r / 1.15)
+            else:
+                max_r = min(r * self.SHOCKWAVE_MAX_R_MUL + 24.0,
+                            self.SHOCKWAVE_MAX_R_CAP)
+                _wave_speed = self.SHOCKWAVE_SPEED
             dmg = self._shockwave_damage_for(base_damage)
             now = float(getattr(self, "play_time", 0.0) or 0.0)
             rec = getattr(self, "_shock_recent", None)
@@ -809,7 +830,7 @@ class EffectsMixin:
                 self.shockwaves = []
             w = {
                 "x": float(x), "y": float(y), "r": 12.0, "max_r": max_r,
-                "speed": self.SHOCKWAVE_SPEED, "damage": dmg,
+                "speed": _wave_speed, "damage": dmg,
                 "owner": owner, "team": int(getattr(owner, "team_id", 0) or 0),
                 "include_owner": bool(include_owner), "hit": set(),
                 "t": 0.0, "color": color,
@@ -1119,8 +1140,12 @@ class EffectsMixin:
             # v2.9.34：伤害半径必须和玩家看到的落点圈/弹头参数完全一致
             explosion_radius = int(float(impact_r))
         elif has_nuke:
-            explosion_radius = int(max(as_radius * 2.2, min(6000.0, _map_size * 0.44)))
+            # v2.22.10：只有核弹限制为「全图直径的 75%」（14000 图 → 半径 5250）。
+            # 旧值半径 6000、外层视觉环到 1.8×≈10800，明显超出地图且极端卡顿。
+            _nuke_r = int(max(as_radius * 2.2, min(6000.0, _map_size * 0.44)))
+            explosion_radius = int(min(_nuke_r, self._map_blast_radius_cap()))
         else:
+            # 其他爆炸物（空袭/制导导弹/手雷等）保持原有调参，不做全图封顶
             explosion_radius = int(max(as_radius * 2.2, 620.0 + 55.0 * float(as_radius) / 150.0))
         base_damage = int(as_damage * (1.6 if has_nuke else 1.0))
         shake_intensity = 90 if has_nuke else 30
@@ -1131,15 +1156,16 @@ class EffectsMixin:
             if not hasattr(self, "blast_fx"):
                 self.blast_fx = []
             if has_nuke:
+                _blast_cap = self._map_blast_radius_cap()
                 # v2.9.33：更慢更持久的大火球 + 5 层慢速冲击波 + 缓慢升起的蘑菇云
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 6.5,
-                                      "r0": 60, "r1": explosion_radius * 0.5, "kind": "fireball"})
+                                      "r0": 60, "r1": min(explosion_radius * 0.5, _blast_cap), "kind": "fireball"})
                 for _i, _k in enumerate((0.45, 0.7, 1.0, 1.35, 1.8)):
                     self.blast_fx.append({"x": x, "y": y, "t": -_i * 0.55,
                                           "dur": 3.4 + 0.7 * _i,
-                                          "r0": 40, "r1": explosion_radius * _k, "kind": "ring"})
+                                          "r0": 40, "r1": min(explosion_radius * _k, _blast_cap), "kind": "ring"})
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 8.0,
-                                      "r0": 90, "r1": explosion_radius * 0.22, "kind": "mushroom"})
+                                      "r0": 90, "r1": min(explosion_radius * 0.22, _blast_cap), "kind": "mushroom"})
                 self.floating_texts.append(FloatingText(x, y - 60, "核爆！", color=(255, 140, 60), lifetime=4.0))
             else:
                 self.blast_fx.append({"x": x, "y": y, "t": 0.0, "dur": 2.4,

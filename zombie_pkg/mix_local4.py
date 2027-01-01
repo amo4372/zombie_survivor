@@ -444,39 +444,52 @@ class LocalFourMixin:
                 return None
             if getattr(player, "riding_vehicle", None) is not None:
                 return None
-            if not self.is_multiplayer_active():
-                return None
             _pvp = self._pvp_on()
             _pteam = int(getattr(player, "team_id", 0) or 0)
             _best = None
             _bd = 1e9
-            for _other in self._alive_players():
-                if _other is None or _other is player:
+            # v2.22.10：司机下车后停放的中立空载具，单机/联机都能靠近重新驾驶。
+            for _pv in list(getattr(self, "parked_vehicles", None) or []):
+                if _pv is None or not getattr(_pv, "alive", False):
                     continue
-                _v = getattr(_other, "vehicle", None)
-                if _v is None or not getattr(_v, "alive", False):
+                if not getattr(_pv, "parked", False):
                     continue
-                if getattr(_v, "owner", None) is player:
-                    continue
-                _vteam = getattr(_v, "owner_team", None)
-                if _vteam is None:
-                    _vteam = int(getattr(_other, "team_id", 0) or 0)
-                if _pvp and int(_vteam or 0) != _pteam:
-                    continue
-                _cap = int(getattr(_v, "max_passengers", 3) or 3)
-                if len(getattr(_v, "passengers", []) or []) >= _cap:
-                    continue
-                _d = math.hypot(_v.x - player.x, _v.y - player.y)
+                _d = math.hypot(_pv.x - player.x, _pv.y - player.y)
                 if _d < 150.0 and _d < _bd:
-                    _bd, _best = _d, _v
+                    _bd, _best = _d, _pv
+            # 其他玩家正在驾驶的载具 → 当乘客（仅多人模式；单机没有其他玩家）
+            if self.is_multiplayer_active():
+                for _other in self._alive_players():
+                    if _other is None or _other is player:
+                        continue
+                    _v = getattr(_other, "vehicle", None)
+                    if _v is None or not getattr(_v, "alive", False):
+                        continue
+                    if getattr(_v, "owner", None) is player:
+                        continue
+                    _vteam = getattr(_v, "owner_team", None)
+                    if _vteam is None:
+                        _vteam = int(getattr(_other, "team_id", 0) or 0)
+                    if _pvp and int(_vteam or 0) != _pteam:
+                        continue
+                    _cap = int(getattr(_v, "max_passengers", 3) or 3)
+                    if len(getattr(_v, "passengers", []) or []) >= _cap:
+                        continue
+                    _d = math.hypot(_v.x - player.x, _v.y - player.y)
+                    if _d < 150.0 and _d < _bd:
+                        _bd, _best = _d, _v
             return _best
         except Exception:
             return None
 
     def _try_board(self, player):
-        """点「乘坐」：上车；附近没车就给一句提示"""
+        """点「乘坐」：司机→下车停放；乘客→下车；附近停放车/他人载具→上车。"""
         if player is None:
             return False
+        # 司机：下车并把车停为中立空载具
+        if getattr(player, "vehicle", None) is not None:
+            return bool(self._exit_vehicle(player))
+        # 乘客：下车
         if getattr(player, "riding_vehicle", None) is not None:
             self._exit_vehicle(player)
             return True
@@ -489,6 +502,9 @@ class LocalFourMixin:
             except Exception:
                 pass
             return False
+        # 停放的中立车：重新驾驶（司机）；他人正在驾驶的车：当乘客
+        if getattr(_veh, "parked", False):
+            return bool(self._drive_parked_vehicle(player, _veh))
         return bool(self._board_vehicle(player, _veh))
 
     def _cancel_aim_for(self, player):
@@ -541,7 +557,8 @@ class LocalFourMixin:
                 _b.handle_touch(tev, self.scale)
                 if getattr(_b, "just_released", False):
                     if self._board_candidate_for(_pl) is not None or \
-                            getattr(_pl, "riding_vehicle", None) is not None:
+                            getattr(_pl, "riding_vehicle", None) is not None or \
+                            getattr(_pl, "vehicle", None) is not None:
                         self._try_board(_pl)
                         _hit = True
             _c = self.control_of_slot(idx, "cancel")
@@ -559,6 +576,9 @@ class LocalFourMixin:
         _pl = self.player_of_slot(idx)
         if _pl is None or not getattr(_pl, "alive", True):
             return False
+        # 司机 / 乘客：按钮变成「下车」
+        if getattr(_pl, "vehicle", None) is not None:
+            return True
         if getattr(_pl, "riding_vehicle", None) is not None:
             return True
         return self._board_candidate_for(_pl) is not None
@@ -580,7 +600,10 @@ class LocalFourMixin:
         try:
             _b = self.control_of_slot(idx, "board")
             if _b is not None and self.slot_has_board_target(idx):
-                _lab = "下车" if getattr(self.player_of_slot(idx), "riding_vehicle", None) is not None else "乘坐"
+                _pl0 = self.player_of_slot(idx)
+                _is_in = getattr(_pl0, "riding_vehicle", None) is not None or \
+                    getattr(_pl0, "vehicle", None) is not None
+                _lab = "下车" if _is_in else "乘坐"
                 _prev = _b.label
                 _b.label = _lab
                 _b.draw(screen, font, scale)

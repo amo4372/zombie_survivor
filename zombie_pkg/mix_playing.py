@@ -1776,19 +1776,29 @@ class PlayingMixin:
                 #   其它技能在载具中照常释放（原来任何技能长按都会被吞掉并强制下车）
                 _veh_t = getattr(self.player, 'vehicle', None)
                 _is_veh_skill = (self.selected_skill == SkillType.VEHICLE_SUMMON)
+                # v2.22.10：旧版只认 was_aiming_on_release；载具召唤是即时技能，
+                # 长按不一定进入 aiming，导致"长按下车"偶发失效。补一个按住时长兜底。
+                try:
+                    import time as _time
+                    _held = _time.time() - float(
+                        getattr(self.skill_caster, "press_start_time", 0) or 0)
+                except Exception:
+                    _held = 0.0
+                _long_press = bool(
+                    getattr(self.skill_caster, "was_aiming_on_release", False)) or _held >= 0.4
                 if _veh_t is not None and _veh_t.alive and _is_veh_skill:
-                    if self.skill_caster.was_aiming_on_release:
+                    if _long_press:
                         self._exit_vehicle(self.player)
                     else:
                         self.floating_texts.append(FloatingText(
-                            self.player.x, self.player.y - 50, "长按技能按钮退出载具", (160, 160, 160), 1.2))
+                            self.player.x, self.player.y - 50, "长按技能按钮退出载具（或点「下车」）", (160, 160, 160), 1.2))
                 elif getattr(self.player, 'riding_vehicle', None) is not None and _is_veh_skill:
                     # v2.5.1 乘客：长按技能按钮下车
-                    if self.skill_caster.was_aiming_on_release:
+                    if _long_press:
                         self._exit_vehicle(self.player)
                     else:
                         self.floating_texts.append(FloatingText(
-                            self.player.x, self.player.y - 50, "长按技能按钮下车", (160, 160, 160), 1.2))
+                            self.player.x, self.player.y - 50, "长按技能按钮下车（或点「下车」）", (160, 160, 160), 1.2))
                 elif self._find_board_candidate(self.player) is not None and self.is_multiplayer_active():
                     # v2.5.1 附近有同阵营载具：按下技能按钮即上车
                     _bc = self._find_board_candidate(self.player)
@@ -2082,6 +2092,8 @@ class PlayingMixin:
             # v2.18.0：人权（人形单位）体积分离
             self._humanoid_body_push(dt)
             self._update_artillery(dt)
+            # v2.22.10：停放的中立载具推进计时器/清理
+            self._update_parked_vehicles(dt)
         except Exception:
             pass
 
@@ -2685,6 +2697,18 @@ class PlayingMixin:
                     self.enemies.append(Enemy(_sx, _sy, _extra, 1, self.config.difficulty))
 
         # 更新敌人
+        # v2.22.10 性能：光照更新与粒子画质同步是「帧级」系统，旧代码写在下面的
+        # 敌人循环内，N 只僵尸每帧就 lighting.update(dt) N 次——尸潮时既掉帧，
+        # 又让光照衰减/计时器按 N 倍速度推进。移到循环外，每帧只跑一次。
+        try:
+            if getattr(self, 'lighting', None) is not None:
+                if self.lighting.quality != self.config.graphics_quality:
+                    self.lighting.set_quality(self.config.graphics_quality)
+                self.lighting.update(dt)
+            if getattr(self, 'particles', None) is not None:
+                self.particles.quality = self.config.graphics_quality
+        except Exception:
+            pass
         for enemy in self.enemies[:]:
             # v2.2.11 多人目标选择：所有存活玩家（P1~P4）取最近，倒地/升级暂停中不成为目标
             target_x = target_y = None
@@ -2800,15 +2824,7 @@ class PlayingMixin:
                     ))
             enemy.buff_damage_events = []
 
-            # 光照系统更新（同步画质设置；lighting 可能因初始化失败为 None，防御跳过）
-            if getattr(self, 'lighting', None) is not None:
-                if self.lighting.quality != self.config.graphics_quality:
-                    self.lighting.set_quality(self.config.graphics_quality)
-                self.lighting.update(dt)
-
-            # 粒子系统同步画质（性能档削减粒子密度，质量档增强）
-            if getattr(self.particles, 'quality', None) != self.config.graphics_quality:
-                self.particles.quality = self.config.graphics_quality
+            # v2.22.10：光照更新 / 粒子画质同步已移到敌人循环外，每帧一次。
 
             # 爆炸僵尸自爆
             if isinstance(result, str) and result.startswith("a150_"):
