@@ -294,22 +294,29 @@ class MultiplayerMixin:
             pass
 
         # ---------- 布局还原 ----------
-        # 2 人：P1 用 mp_p1_layout、P2 用 p2_hud_layout（与旧版一致）
-        # 3/4 人：P1..P4 各自用 p1..p4_* 槽位布局；没有保存过的用规范布局
+        # v2.22.11：HUD 最高权威 = 每槽位的归一化全屏布局 slot_hud_layouts[str(i)]，
+        # 由游戏按当前视口映射（2 人半屏 / 3-4 人象限 / 自定义窗口），与拓扑解耦。
+        # 没有归一化存档时：3/4 人沿用刚建好的象限规范默认（先 fit），
+        # 2 人沿用旧的 mp_p1_layout / p2_hud_layout 绝对坐标兜底。
         if _compress:
-            # v2.22.0：规范布局按 640x360 象限设计，实际象限可能是 512x360（1024 宽窗口）
-            # 或更小（安卓分屏）→ 建完先按真实象限缩放并夹紧，否则按钮会跑到邻座屏幕上
             for _i in (1, 2, 3, 4):
                 if self.player_of_slot(_i) is None:
                     continue
                 self.fit_slot_controls(_i, self.slot_view_rect_logical(_i))
-                self.apply_slot_layout(_i, getattr(self.config, "slot_hud_layouts", {}).get(str(_i)))
+                if not self.apply_slot_canonical_layout(_i):
+                    # 旧版拓扑专属存档已在 v4 迁移时丢弃；这里仅作运行期兜底
+                    self.apply_slot_layout(_i, getattr(self.config, "slot_hud_layouts", {}).get(str(_i)))
         else:
+            # 2 人：先放旧绝对坐标（若有），再让归一化存档完全覆盖
             if getattr(self.config, 'mp_p1_layout', None):
                 self._apply_layout_to(self.config.mp_p1_layout)
             _lay2 = getattr(self.config, 'p2_hud_layout', None) or {}
             if _lay2:
                 self.apply_slot_layout(2, _lay2)
+            for _i in (1, 2):
+                if self.player_of_slot(_i) is None and _i == 2:
+                    continue
+                self.apply_slot_canonical_layout(_i)
         logger.info("同屏多人控件初始化完成（%d 人）" % _n)
 
     def _build_slot_controls(self, rect, compress):
@@ -330,16 +337,17 @@ class MultiplayerMixin:
             }
         else:
             # 象限布局：中间（玩家本体所在）留空，控件贴四条边
+            # v2.22.11：触控按钮整体略放大（原半径偏小，四屏同屏时不好按）
             _c = {
-                "joystick": VirtualJoystick(ox + 105, oy + 265, 54),
-                "aim": AimButton(ox + 520, oy + 185, 50),
-                "shoot": TouchButton(ox + 590, oy + 300, 42, "射击", RED),
-                "pause": TouchButton(ox + 40, oy + 30, 28, "II", GRAY),
-                "sprint": TouchButton(ox + 205, oy + 255, 32, "疾跑", AMBER),
-                "skill_selector": SkillSelector(ox + 120, oy + 100, 32),
-                "skill_caster": SkillCaster(ox + 450, oy + 305, 40),
-                "throwable_switch": TouchButton(ox + 250, oy + 50, 30, "投掷", ORANGE),
-                "throwable_caster": SkillCaster(ox + 300, oy + 320, 36),
+                "joystick": VirtualJoystick(ox + 105, oy + 262, 61),
+                "aim": AimButton(ox + 520, oy + 183, 57),
+                "shoot": TouchButton(ox + 588, oy + 298, 47, "射击", RED),
+                "pause": TouchButton(ox + 40, oy + 30, 32, "II", GRAY),
+                "sprint": TouchButton(ox + 205, oy + 253, 36, "疾跑", AMBER),
+                "skill_selector": SkillSelector(ox + 120, oy + 100, 36),
+                "skill_caster": SkillCaster(ox + 448, oy + 303, 45),
+                "throwable_switch": TouchButton(ox + 250, oy + 50, 34, "投掷", ORANGE),
+                "throwable_caster": SkillCaster(ox + 300, oy + 318, 40),
             }
         _c.update(self.make_extra_buttons(0, ox, oy, compress=compress))
         return _c
@@ -673,6 +681,11 @@ class MultiplayerMixin:
             p2._charge_spread = None
             p2._charge_ratio = 0.0
         _p2_shoot_now = bool(shoot) and not _p2_charge_blocked
+        # v2.22.11：本槽位自己的巡航弹在飞时，射击键改为「主动引爆」，
+        # 不再同时开主武器（P1 早在 mix_playing 做了同样抑制；P3/P4 复用本段）。
+        if _p2_shoot_now and self.missile_of(p2) is not None:
+            _p2_shoot_now = False
+            _p2_fire_angle = None
         # v2.9.13：P2 装备防爆套装后，射击键改为盾牌肘击，且**不能射击**。
         # 旧版 P2 完全没走这条分支，举着盾还能突突突。
         _p2_riot = getattr(p2, "riot_gear", None)

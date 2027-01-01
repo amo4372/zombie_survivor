@@ -2063,14 +2063,17 @@ class PlayingMixin:
         self._update_buff_visuals(dt)
 
         # 更新尸潮管理器
-        if getattr(self, 'horde_manager', None) is not None:
+        # v2.22.11 实操教程：不跑尸潮导演（教程用脚本刷怪，避免尸潮/Boss 干扰新手）
+        if getattr(self, 'horde_manager', None) is not None and not getattr(self, 'tutorial_active', False):
             self.horde_manager.update(dt)
 
         # 尸潮音乐切换
-        if self.horde_manager.is_horde_active():
+        if self.horde_manager is not None and self.horde_manager.is_horde_active() \
+                and not getattr(self, 'tutorial_active', False):
             self.assets.play_music("horde")
             self._music_context = 'horde'
-        elif hasattr(self, '_was_horde') and self._was_horde and not self.horde_manager.is_horde_active():
+        elif (hasattr(self, '_was_horde') and self._was_horde
+              and self.horde_manager is not None and not self.horde_manager.is_horde_active()):
             # 尸潮结束，记录存活
             if self.session:
                 self.session.add_horde_survived()
@@ -2080,7 +2083,7 @@ class PlayingMixin:
             self._music_context = 'explore'
             # 尸潮奖励：根据规模刷新对应奖励
             self._spawn_horde_rewards()
-        self._was_horde = self.horde_manager.is_horde_active()
+        self._was_horde = bool(self.horde_manager is not None and self.horde_manager.is_horde_active())
 
         # v2.10.6：镜面护盾计时/反伤、涅槃残响 30 秒与崩解（所有玩家）
         try:
@@ -2543,6 +2546,13 @@ class PlayingMixin:
             pass
         # 生成敌人 - 尸潮期间大量刷新，非尸潮期间少量刷新
         # 同屏多人：怪物按玩家人数调整难度（上限×1.8 + 额外刷新频率）
+        # v2.22.11 实操教程：关闭常规刷怪/尸潮，改由 TutorialMixin 脚本刷少量弱丧尸
+        if getattr(self, "tutorial_active", False):
+            try:
+                self._update_tutorial(dt)
+            except Exception as _tut_e:
+                logger.warning(f"教程更新异常: {_tut_e}")
+            _spawn_disabled = True
         spawn_type = self.horde_manager.should_spawn() if not _spawn_disabled else None
         # v2.9.43：伪神在场 = 终局，场上不再刷新任何怪物（旧怪照常残留在场）
         if getattr(self, "falsegod", None) is not None:
@@ -2707,6 +2717,13 @@ class PlayingMixin:
                 self.lighting.update(dt)
             if getattr(self, 'particles', None) is not None:
                 self.particles.quality = self.config.graphics_quality
+                # v2.22.11 性能：同屏 3/4 人时多份战斗特效叠加，收紧粒子硬上限保帧率
+                # （只在大规模 AOE/尸潮时减少多余粒子，不影响伤害与玩法）。
+                try:
+                    _lhc = self.local_human_count() if getattr(self, 'multiplayer_mode', None) == 'same_screen' else 1
+                    self.particles.MAX_PARTICLES = 1200 if _lhc <= 2 else (850 if _lhc == 3 else 600)
+                except Exception:
+                    pass
         except Exception:
             pass
         for enemy in self.enemies[:]:

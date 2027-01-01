@@ -420,18 +420,49 @@ class ParticleSystem:
         self.death_auras.append(DeathAura(x, y, color))
 
     def update(self, dt):
-        for p in self.particles[:]:
+        # v2.22.11 性能：原实现遍历副本并逐个 list.remove，粒子大量死亡时是 O(n²)；
+        # 改为一次遍历重建存活列表（n≤1200，每帧都可能触发）。
+        _alive = []
+        for p in self.particles:
             p.update(dt)
-            if not p.is_alive():
-                self.particles.remove(p)
-        for aura in self.death_auras[:]:
-            if not aura.update(dt):
-                self.death_auras.remove(aura)
+            if p.is_alive():
+                _alive.append(p)
+        self.particles = _alive
+        _auras = []
+        for aura in self.death_auras:
+            if aura.update(dt):
+                _auras.append(aura)
+        self.death_auras = _auras
 
     def draw(self, screen, camera_x=0, camera_y=0, scale=1.0):
+        # v2.22.11 性能：同屏多人时本方法会在每个视口各画一遍，视口外的粒子/光环
+        # 完全不可见却仍走 draw（含圆形填充）。按当前视口裁剪，四人同屏可少画大量离屏粒子。
+        try:
+            _vw = float(screen.get_width())
+            _vh = float(screen.get_height())
+        except Exception:
+            _vw = _vh = 0.0
         for aura in self.death_auras:
+            try:
+                if _vw > 0:
+                    _ax = (float(getattr(aura, "x", 0.0)) - camera_x) * scale
+                    _ay = (float(getattr(aura, "y", 0.0)) - camera_y) * scale
+                    _m = float(getattr(aura, "max_radius", 80) or 80) * scale + 40.0
+                    if _ax < -_m or _ax > _vw + _m or _ay < -_m or _ay > _vh + _m:
+                        continue
+            except Exception:
+                pass
             aura.draw(screen, camera_x, camera_y, scale)
         for p in self.particles:
+            try:
+                if _vw > 0:
+                    _px = (float(getattr(p, "x", 0.0)) - camera_x) * scale
+                    _py = (float(getattr(p, "y", 0.0)) - camera_y) * scale
+                    _m = float(getattr(p, "size", 4) or 4) * scale + 6.0
+                    if _px < -_m or _px > _vw + _m or _py < -_m or _py > _vh + _m:
+                        continue
+            except Exception:
+                pass
             p.draw(screen, camera_x, camera_y, scale)
 
 

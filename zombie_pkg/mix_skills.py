@@ -2367,7 +2367,9 @@ class SkillsMixin:
             # 导弹视角期间松手的手指事件不可靠，退出视角时把该玩家触控状态归零
             try:
                 _own = gr.get("owner")
-                _tag = "P2" if (_own is not None and _own is getattr(self, "player2", None)) else "P1"
+                _tag = self.tag_of(_own) if _own is not None else None
+                if not _tag:
+                    _tag = "P2" if (_own is not None and _own is getattr(self, "player2", None)) else "P1"
                 self._reset_touch_state_for(_tag)
             except Exception:
                 pass
@@ -2396,10 +2398,18 @@ class SkillsMixin:
         except Exception:
             pass
         try:
+            # v2.22.11：按发射者槽位取摇杆，P1-P4 通用。旧版只认 P2 摇杆、
+            # 其余一律回退 P1，导致 P3/P4 巡航弹错误响应 P1 摇杆（"弹不听指挥"）。
+            _idx = 1
+            _idx = self.slot_of_player(_owner) if _owner is not None else 1
+            if not isinstance(_idx, int) or _idx < 1:
+                _idx = 1
             _js = None
-            if _owner is not None and _owner is getattr(self, "player2", None) and getattr(self, "p2_controls", None):
-                _js = self.p2_controls.get("joystick")
-            if _js is None:
+            try:
+                _js = self.control_of_slot(_idx, "joystick")
+            except Exception:
+                _js = None
+            if _js is None and _idx == 1:
                 _js = getattr(self, "joystick", None)
             if _js is not None:
                 _d = _js.get_direction()
@@ -2407,7 +2417,8 @@ class SkillsMixin:
                     _mx, _my = float(_d[0]), float(_d[1])
         except Exception:
             pass
-        if abs(_mx) < 0.01 and abs(_my) < 0.01:
+        # 键盘 WASD 只服务 P1（P3/P4 同屏走触控，共用键盘会串键）
+        if _idx == 1 and abs(_mx) < 0.01 and abs(_my) < 0.01:
             try:
                 _k = pygame.key.get_pressed()
                 if _k[pygame.K_a] or _k[pygame.K_LEFT]:
@@ -2454,20 +2465,25 @@ class SkillsMixin:
         _owner = gr.get("owner")
         _fire = False
         try:
-            if _owner is not None and _owner is getattr(self, "player2", None):
-                _b2 = (getattr(self, "p2_controls", None) or {}).get("shoot")
-                if _b2 is not None and getattr(_b2, "just_pressed", False):
-                    _fire = True
-            elif _owner is not None and _owner is getattr(self, "player", None):
-                _btn = (getattr(self, "touch_buttons", {}) or {}).get("shoot")
-                if _btn is not None and getattr(_btn, "just_pressed", False):
-                    _fire = True
-                if not _fire:
-                    try:
-                        if bool(pygame.key.get_pressed()[pygame.K_SPACE]) and not bool(getattr(self, "_prev_space", False)):
-                            _fire = True
-                    except Exception:
-                        pass
+            # v2.22.11：按发射者槽位读射击键，P1-P4 都能主动引爆。
+            # 旧版只检查 P2 的 p2_controls 与 P1 的 touch_buttons/空格，P3/P4 无法引爆。
+            _idx = self.slot_of_player(_owner) if _owner is not None else 1
+            if not isinstance(_idx, int) or _idx < 1:
+                _idx = 1
+            _btn = None
+            try:
+                _btn = self.control_of_slot(_idx, "shoot")
+            except Exception:
+                _btn = None
+            if _btn is not None and getattr(_btn, "just_pressed", False):
+                _fire = True
+            # P1 键盘空格引爆（触控 P1 走上面的按钮）
+            if not _fire and _idx == 1:
+                try:
+                    if bool(pygame.key.get_pressed()[pygame.K_SPACE]) and not bool(getattr(self, "_prev_space", False)):
+                        _fire = True
+                except Exception:
+                    pass
         except Exception:
             _fire = False
         if not _fire:

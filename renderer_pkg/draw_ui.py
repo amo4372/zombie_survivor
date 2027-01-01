@@ -3006,8 +3006,10 @@ class UiMixin:
             self.game.hud_edit_topology = _topo
         self.game.hud_edit_active = True   # 让 local_human_count() 走档位覆盖
         target = getattr(self.game, "hud_edit_target", "单机") or "单机"
+        # v2.22.11：每人一套「全屏 1280x720 归一化」布局，P1-P4 页签始终可见，
+        # 不再要求先把档位切成 3/4 人才能编辑 P3/P4（档位只决定运行时视口，与编辑解耦）。
         tabs = [("单机", "单机布局")]
-        for _i in range(1, _topo + 1):
+        for _i in range(1, 5):
             tabs.append(("P%d" % _i, "P%d" % _i))
         _tab_ids = [t[0] for t in tabs]
         if target not in _tab_ids:
@@ -3046,38 +3048,8 @@ class UiMixin:
             lbl = self.game.font_small.render(tlabel, True, WHITE)
             self.screen.blit(lbl, lbl.get_rect(center=tr.center))
 
-        # ---- 档位行：单机 / 2人 / 3人 / 4人 ----
-        _topo_opts = [(1, "单机"), (2, "仅P1P2"), (3, "P1P2P3"), (4, "P1P2P3P4")]
-        _tw = int(120 * scale)
-        _th2 = int(32 * scale)
-        _tot2 = len(_topo_opts) * _tw + (len(_topo_opts) - 1) * int(8 * scale)
-        _tx0 = sw // 2 - _tot2 // 2
-        _ty2 = int(46 * scale)
-        for _i2, (_nv, _lab2) in enumerate(_topo_opts):
-            _tr2 = pygame.Rect(_tx0 + _i2 * (_tw + int(8 * scale)), _ty2, _tw, _th2)
-            _on2 = (_nv == _topo)
-            pygame.draw.rect(self.screen, (80, 170, 130) if _on2 else (40, 44, 58),
-                             _tr2, border_radius=8)
-            pygame.draw.rect(self.screen, (210, 255, 230) if _on2 else (90, 98, 120),
-                             _tr2, 2, border_radius=8)
-            _l2 = self.game.font_small.render(_lab2, True, WHITE)
-            self.screen.blit(_l2, _l2.get_rect(center=_tr2.center))
-            if self._clicked(_tr2, pygame.mouse.get_pos(), pygame.mouse.get_pressed(),
-                             self.game.touch_events or [], "hud_topo_%d" % _nv):
-                self.game.hud_edit_topology = _nv
-                self.game._hud_edit_min_slots = _nv
-                _tg = target
-                if _nv == 1:
-                    _tg = "单机"
-                elif _tg.startswith("P") and _tg[1:].isdigit() and int(_tg[1:]) > _nv:
-                    _tg = "P%d" % _nv
-                self.game.hud_edit_target = _tg
-                self.game.hud_edit_drag = None
-                try:
-                    self._hud_edit_load_target(_tg)
-                except Exception:
-                    pass
-                return
+        # v2.22.11：原「单机/2人/3人/4人」档位选择行已移除——编辑与运行时拓扑解耦，
+        # P1-P4 页签常驻；运行时由游戏按真实人数把全屏布局映射进对应视口。
 
         # 可编辑控件元数据：(键名, 中文名, 控件, 半径, 标签方位) —— shoot 排在 aim 前，重叠时优先选中可操作按钮
         _slot_i = 0
@@ -3201,8 +3173,14 @@ class UiMixin:
                     if ctrl is not None:
                         _nx = int(e["pos"][0] / scale)
                         _ny = int(e["pos"][1] / scale)
+                        # v2.22.11：HUD 编辑器对 P1-P4 一律是完整 1280x720 全屏画布，
+                        # 拖拽只夹到全屏；分屏小窗换算由游戏运行时负责。
+                        if getattr(self.game, "hud_edit_fullscreen", False):
+                            _pad = 24
+                            _nx = max(_pad, min(BASE_WIDTH - _pad, _nx))
+                            _ny = max(_pad, min(BASE_HEIGHT - _pad, _ny))
                         # v2.22.1：多人分屏时控件不许拖出自己那一格（否则会压到别人屏幕上）
-                        if _slot_i >= 2 or (str(target).startswith("P") and _topo >= 2):
+                        elif _slot_i >= 2 or (str(target).startswith("P") and _topo >= 2):
                             try:
                                 _vr = self.game.slot_view_rect_logical(_slot_i if _slot_i else 1)
                                 _pad = 26
@@ -3313,8 +3291,11 @@ class UiMixin:
             self.game.hud_edit_dirty = False
             self.game.hud_layout_feedback = {"text": f"{target} 布局已重置为默认", "expire": pygame.time.get_ticks() + 1800}
         if self._clicked(back_r, mouse_pos, mouse_pressed, touches, "hud_back"):
-            if getattr(self.game, "hud_edit_dirty", False):
-                # 未保存返回：恢复为已保存布局（或默认）
+            # v2.22.11：无论是否改动都退出编辑器并按「真实对局人数」重建控件，
+            # 同时清掉全屏编辑画布/拓扑档位，避免临时控件与坐标残留到游戏里。
+            try:
+                self.game._hud_edit_exit_restore()
+            except Exception:
                 if self.game.is_multiplayer_active():
                     self.game._setup_multiplayer_controls()
                 else:
@@ -3331,25 +3312,22 @@ class UiMixin:
             self.screen.blit(fb_txt, fb_txt.get_rect(center=(sw // 2, int(sh - 70 * scale))))
 
     def _hud_edit_load_target(self, target):
-        """切换HUD编辑目标时，把对应布局载入控件（无自定义则回默认）"""
+        """切换 HUD 编辑目标时，把对应布局载入控件。
+
+        v2.22.11：单机与 P1-P4 一律在完整 1280x720 全屏画布上编辑；
+        P1-P4 的归一化布局由游戏在运行时映射到各自分屏小窗，与 2/3/4 人拓扑无关。
+        """
         g = self.game
-        if target in ("P2", "P3", "P4"):
-            # _setup_multiplayer_controls 会按「人数」重建全部槽位控件并套用已保存布局
+        # ---- 单机：全屏默认控件 + 单机绝对布局 ----
+        if target == "单机":
+            g.hud_edit_fullscreen = True
+            g.hud_edit_slot = 0
             try:
-                g._hud_edit_min_slots = int(target[1:])
+                g._build_editor_single_controls()
             except Exception:
-                g._hud_edit_min_slots = 0
-            g._setup_multiplayer_controls()
-        elif target == "P1":
-            g._setup_multiplayer_controls()
-        else:  # 单机
-            if not g.is_multiplayer_active():
-                g._setup_touch_controls()
-                g._apply_hud_layout()
-            else:
-                # 双人时编辑单机布局：临时把控件恢复全屏默认
-                from ui import (VirtualJoystick, BlockStick, AimButton,
-                                TouchButton, SkillSelector, SkillCaster)
+                # 兜底：旧的内联构造
+                from ui import (VirtualJoystick, AimButton, TouchButton,
+                                SkillSelector, SkillCaster)
                 g.joystick = VirtualJoystick(120, BASE_HEIGHT - 120, 70)
                 g.aim_button = AimButton(BASE_WIDTH - 620, BASE_HEIGHT - 250, 68)
                 g.touch_buttons["shoot"] = TouchButton(BASE_WIDTH - 500, BASE_HEIGHT - 145, 52, "射击", RED)
@@ -3359,9 +3337,29 @@ class UiMixin:
                 g.skill_caster = SkillCaster(1150, BASE_HEIGHT - 145, 52)
                 g.throwable_switch_btn = TouchButton(910, BASE_HEIGHT - 320, 42, "投掷", ORANGE)
                 g.throwable_caster = SkillCaster(970, BASE_HEIGHT - 145, 48)
-                from zombie_pkg.mix_block import BLOCK_STICK_X, BLOCK_STICK_Y, BLOCK_STICK_R
-                g.block_stick = BlockStick(BLOCK_STICK_X, BLOCK_STICK_Y, BLOCK_STICK_R)
-                g._apply_layout_to(g.config.hud_layout or {})
+            g._apply_layout_to(g.config.hud_layout or {})
+            return
+
+        # ---- P1-P4：先按当前编辑器档位建齐控件，再把目标槽位切到全屏画布 ----
+        try:
+            idx = int(target[1:])
+        except Exception:
+            idx = 1
+        try:
+            _topo = int(getattr(g, "hud_edit_topology", 1) or 1)
+        except Exception:
+            _topo = 1
+        g._hud_edit_min_slots = max(_topo, idx)
+        if _topo < idx:
+            g.hud_edit_topology = idx
+        try:
+            g._setup_multiplayer_controls()
+        except Exception:
+            pass
+        try:
+            g._hud_edit_enter_fullscreen(idx)
+        except Exception:
+            g.hud_edit_fullscreen = True
 
     def _draw_play_select(self):
         """开始游戏 → 单人/多人 选择"""
@@ -4338,10 +4336,21 @@ class UiMixin:
             y += control_line_height
 
         # 使用预创建的按钮，不每帧创建新对象
-        back_btn = self.game.tutorial_back_btn
-        back_btn.visible = True
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
+        # v2.22.11：实操教程入口（真实可玩的引导关卡）
+        play_btn = self.game.tutorial_play_btn
+        play_btn.visible = True
+        if play_btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
+            self.game.logger.info("进入实操教程")
+            try:
+                self.game.start_tutorial()
+            except Exception as _e:
+                self.game.logger.log_exception(_e)
+        play_btn.draw(self.screen, self.game.font_large, scale)
+
+        back_btn = self.game.tutorial_back_btn
+        back_btn.visible = True
         if back_btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
             self.game.logger.info("教程返回按钮被点击")
             self.game.state = GameState.MENU

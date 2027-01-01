@@ -314,37 +314,72 @@ def render_split_viewports(renderer, game, viewports):
         game: 游戏实例
         viewports: build_split_viewports 返回的视口列表
     """
-    orig_screen = renderer.screen
-    for i, vp in enumerate(viewports):
-        # 场景渲染在 subsurface（视口偏移由 viewport_x 补偿）
-        # v2.2.7：aim_owner 区分视口——P1 视口画 P1 预瞄、P2 视口画 P2 预瞄，
-        # 修复"P2技能/投掷物预瞄线全部画在P1上"（原来 _draw_playing_core 无条件画 P1）
-        # v2.22.0：预瞄归属按视口真实槽位（P1..P4），不再只有 P1/P2 两种
-        aim_owner = vp.label
-        renderer.screen = orig_screen.subsurface(vp.rect)
-        renderer._draw_playing_core(vp.player, vp.camera, viewport_x=vp.rect.x, aim_owner=aim_owner)
-        # v2.8.0 打击反馈：命中标记按本视口摄像机绘制（双人各自看到自己的命中）
+    # v2.22.11：先回到真正的显示根表面。若上一帧在 subsurface 绘制中途抛异常，
+    # renderer.screen 可能残留在某个视口子表面上；此时再用全屏坐标去
+    # subsurface 一个半屏表面，就会报 "subsurface rectangle outside surface area"
+    # 并每帧连锁弹出错误框。沿 get_parent() 回到根表面即可切断连锁。
+    root = renderer.screen
+    for _ in range(8):
         try:
-            renderer._draw_hit_markers(camera=vp.camera, viewport=vp.rect)
+            _parent = root.get_parent()
         except Exception:
-            pass
-        # v2.1.3：队友方位指示（对方不在本视口内时边缘箭头，倒地仍显示）
-        draw_teammate_indicators(renderer, game, viewports, vp)
-        # v2.2.9：PvP 敌方玩家位置揭示（开局 8s + 每 45s 闪 3s）
-        draw_enemy_player_indicators(renderer, game, viewports, vp)
-        # HUD 必须回全屏绘制（_draw_hud_split 内部用全屏绝对坐标 rect.x+…，
-        # 且双人触控控件 base_x 本身含半屏偏移）
-        renderer.screen = orig_screen
-        renderer._draw_hud_split(vp.player, vp.label, vp.rect)
-        # v2.22.4：视口整体旋转（面对面同机）。世界层与 HUD 一起转，
-        # 这样对面那位玩家看到的一切都是正立的。
-        _rot = 0
-        try:
-            _rot = int(game.view_rotation_of(vp.label[1:]) or 0) % 360
-        except Exception:
-            _rot = 0
-        if _rot:
-            _rotate_screen_region(orig_screen, vp.rect, _rot)
-        # v2.22.0：格挡系统已删除，这里不再补画 P1/P2 的格挡摇杆与 CD 环
-    renderer.screen = orig_screen
-    draw_separators(renderer, game, viewports)
+            _parent = None
+        if _parent is None:
+            break
+        root = _parent
+    root_rect = root.get_rect()
+    renderer.screen = root
+    try:
+        for i, vp in enumerate(viewports):
+            # v2.22.11：视口矩形一律钳制进真实表面，任何分辨率/旋转/自定义布局
+            # 产生的越界坐标都不会再让 subsurface 抛 ValueError。
+            r = pygame.Rect(vp.rect)
+            if r.x < 0:
+                r.w += r.x
+                r.x = 0
+            if r.y < 0:
+                r.h += r.y
+                r.y = 0
+            r.w = min(r.w, root_rect.width - r.x)
+            r.h = min(r.h, root_rect.height - r.y)
+            if r.w < 2 or r.h < 2:
+                continue
+            vp.rect = r
+            # 场景渲染在 subsurface（视口偏移由 viewport_x 补偿）
+            # v2.2.7：aim_owner 区分视口——P1 视口画 P1 预瞄、P2 视口画 P2 预瞄，
+            # 修复"P2技能/投掷物预瞄线全部画在P1上"（原来 _draw_playing_core 无条件画 P1）
+            # v2.22.0：预瞄归属按视口真实槽位（P1..P4），不再只有 P1/P2 两种
+            aim_owner = vp.label
+            renderer.screen = root.subsurface(r)
+            try:
+                renderer._draw_playing_core(vp.player, vp.camera, viewport_x=r.x, aim_owner=aim_owner)
+                # v2.8.0 打击反馈：命中标记按本视口摄像机绘制（双人各自看到自己的命中）
+                try:
+                    renderer._draw_hit_markers(camera=vp.camera, viewport=r)
+                except Exception:
+                    pass
+                # v2.1.3：队友方位指示（对方不在本视口内时边缘箭头，倒地仍显示）
+                draw_teammate_indicators(renderer, game, viewports, vp)
+                # v2.2.9：PvP 敌方玩家位置揭示（开局 8s + 每 45s 闪 3s）
+                draw_enemy_player_indicators(renderer, game, viewports, vp)
+                # HUD 必须回全屏绘制（_draw_hud_split 内部用全屏绝对坐标 rect.x+…，
+                # 且双人触控控件 base_x 本身含半屏偏移）
+                renderer.screen = root
+                renderer._draw_hud_split(vp.player, vp.label, r)
+                # v2.22.4：视口整体旋转（面对面同机）。世界层与 HUD 一起转，
+                # 这样对面那位玩家看到的一切都是正立的。
+                _rot = 0
+                try:
+                    _rot = int(game.view_rotation_of(vp.label[1:]) or 0) % 360
+                except Exception:
+                    _rot = 0
+                if _rot:
+                    _rotate_screen_region(root, r, _rot)
+                # v2.22.0：格挡系统已删除，这里不再补画 P1/P2 的格挡摇杆与 CD 环
+            finally:
+                # 无论本视口绘制是否抛异常，都把渲染目标还原到根表面，
+                # 避免异常把 renderer.screen 永久留在子表面导致下一帧连锁崩溃。
+                renderer.screen = root
+        draw_separators(renderer, game, viewports)
+    finally:
+        renderer.screen = root

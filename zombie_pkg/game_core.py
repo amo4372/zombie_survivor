@@ -152,7 +152,8 @@ class Config:
         self.view_layout = "auto"
         self.view_slots = {}
         self.view_rot = {}
-        self.hud_layout_version = 0  # v2.0.6 起=2；v2.22.3 起=3（P2 布局被四宫格坐标污染过，必须重置）
+        # 初始保持 0：缺失/损坏配置也会进入下方迁移块并落盘为 4；load 会用文件值覆盖。
+        self.hud_layout_version = 0  # v2.22.11 迁移目标=4：每槽位全屏归一化布局，与拓扑解耦
         # v2.5.7 同屏多人房间配置持久化（名字/武器/角色/阵营）：
         #   此前每次进房间配置页都要重选一遍，这里保存到 config.json
         self.mp_room_cfgs = {}  # {"1": {"name": str, "weapon": str, "char": str, "team": int}, ...}
@@ -171,26 +172,22 @@ class Config:
         migrate_legacy(_base_root, "config.json")
         self.config_file = os.path.join(get_data_dir(_base_root), "config.json")
         self.load()
-        # v2.0.6 布局版本升级：旧版双人布局（v2.0.2 前全屏坐标）会堆叠/缺摇杆，重置为默认并持久化
-        if self.hud_layout_version < 3:
-            # v2.22.3：v2.22.x 允许 4 人时编辑 P2，写回的却是「右上象限」坐标，
-            # 回到 2 人局就整体错位（连 HUD 编辑器都拖不回来）——统一作废重来。
-            if self.mp_p1_layout or self.p2_hud_layout or getattr(self, 'slot_hud_layouts', None):
-                logger.info("作废 v2.22.x 的多人 HUD 布局（2/4 人拓扑混用导致错位），已恢复默认")
-            self.mp_p1_layout = {}
-            self.p2_hud_layout = {}
+        # v2.22.11 布局版本升级到 4：
+        # 旧 slot_hud_layouts 存的是「当前拓扑下的象限/半屏绝对坐标」，2 人与 3/4 人
+        # 坐标体系不同，切拓扑即错位，且编辑器按拓扑分键保存会静默丢 P3/P4。
+        # 新模型统一为「每人全屏 1280x720 归一化坐标」，运行时由游戏映射进当前视口。
+        if self.hud_layout_version < 4:
+            _old_ver = int(self.hud_layout_version or 0)
+            if _old_ver < 3:
+                # 更老的双人全屏坐标同样作废
+                self.mp_p1_layout = {}
+                self.p2_hud_layout = {}
+            # 旧槽位绝对坐标无法可靠换算成归一化（不知道当时拓扑），一次性重置；
+            # 2 人 mp_p1/p2 旧键坐标体系与左/右半屏一致，保留作为未重新保存前的兜底。
+            if getattr(self, 'slot_hud_layouts', None):
+                logger.info("v4 迁移：清空拓扑混用的旧分屏 HUD 槽位布局（改用全屏归一化）")
             self.slot_hud_layouts = {}
-            self.hud_layout_version = 3
-            try:
-                self.save()
-            except Exception:
-                pass
-        if self.hud_layout_version < 2:
-            if self.mp_p1_layout or self.p2_hud_layout:
-                logger.info("检测到旧版双人 HUD 布局，已重置为 v2.0.6 默认（避免按钮堆叠/缺摇杆）")
-            self.mp_p1_layout = {}
-            self.p2_hud_layout = {}
-            self.hud_layout_version = 2
+            self.hud_layout_version = 4
             try:
                 self.save()
             except Exception:
@@ -657,6 +654,9 @@ class GameCore:
         # 额外的UI按钮（避免每帧创建导致状态丢失）
         from ui import Button
         self.tutorial_back_btn = Button(640 - 100, 720 - 80, 200, 50, "返回", color=DARK_RED)
+        # v2.22.11：图文教程页 → 可玩实操教程
+        self.tutorial_play_btn = Button(640 - 190, 720 - 142, 380, 52,
+                                        "▶ 开始实操教程（新手推荐）", color=(38, 122, 74))
         self.gameover_back_btn = Button(640 - 100, 720 - 150, 200, 50, "返回菜单", color=DARK_RED)
         # v2.8.0 结算页：死亡详情（查看最近伤害来源）+ 观看回放
         self.gameover_death_btn = Button(640 - 235, 720 - 218, 215, 48, "死亡详情",
@@ -2051,6 +2051,12 @@ class GameCore:
                 return False
         except Exception:
             pass
+        # v2.22.11 实操教程：统计主动技能释放（用于"释放技能"步骤）
+        if getattr(self, "tutorial_active", False):
+            try:
+                self.tutorial_skill_uses = int(getattr(self, "tutorial_skill_uses", 0)) + 1
+            except Exception:
+                pass
         if skill_type == SkillType.DASH:
             return self._skill_dash()
         elif skill_type == SkillType.GRENADE:

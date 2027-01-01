@@ -313,6 +313,144 @@ class LocalFourMixin:
             return (0, 0, BASE_WIDTH, BASE_HEIGHT)
 
     # ------------------------------------------------------------------
+    # v2.22.11：HUD 归一化全屏布局（每人一套，与分屏拓扑解耦）
+    #
+    # 编辑器里每个玩家都按「完整 1280x720 全屏」摆放控件，存档只存归一化
+    # 坐标 nx,ny（0..1）+ 用户缩放/透明度；运行时再由游戏映射进该玩家当前
+    # 实际视口（2 人半屏 / 3-4 人象限 / 自定义窗口）。这样切 2/4 人拓扑、
+    # 改窗口尺寸都不会让布局错位或"保存后重置"。已保存布局始终覆盖默认
+    # （HUD 最高权威）。
+    # ------------------------------------------------------------------
+    CANON_HUD_W = 1280.0
+    CANON_HUD_H = 720.0
+    CANON_HUD_KEYS = ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
+                     "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel")
+    # v2.22.11：分屏时触控半径在等比 fit 基础上再整体放大一点（用户反馈按钮略小）。
+    # 仅运行时分屏生效；HUD 编辑器全屏画布与单人全屏不乘，避免保存时把放大倍率写进存档。
+    HUD_SPLIT_RADIUS_BOOST = 1.22
+    # 每个键在 1280x720 全屏设计画布上的权威半径（与 _fullscreen_control_dict 保持一致）。
+    # 归一化布局应用时先把 base_radius 重置为该值，避免 P3/P4 象限小半径再被 fit 二次缩小。
+    CANON_HUD_RADII = {
+        "joystick": 70, "aim": 68, "shoot": 52, "pause": 38, "sprint": 40,
+        "skill_selector": 42, "skill_caster": 52, "throwable_switch": 42,
+        "throwable_caster": 48, "board": 44, "cancel": 40,
+    }
+
+    def slot_canonical_rect_fit(self, idx, force_fullscreen=False):
+        """返回 (逻辑视口矩形 R=(x,y,w,h), 等比适配系数 fit)。
+
+        force_fullscreen=True 时按完整 1280x720 编辑画布计算（HUD 编辑器用）。
+        """
+        if force_fullscreen:
+            return (0.0, 0.0, self.CANON_HUD_W, self.CANON_HUD_H), 1.0
+        R = self.slot_view_rect_logical(idx)
+        rw = max(1.0, float(R[2]))
+        rh = max(1.0, float(R[3]))
+        fit = min(rw / self.CANON_HUD_W, rh / self.CANON_HUD_H)
+        return R, max(0.2, min(1.0, fit))
+
+    def canonical_hud_to_runtime(self, idx, nx, ny, force_fullscreen=False):
+        R, fit = self.slot_canonical_rect_fit(idx, force_fullscreen=force_fullscreen)
+        bx = float(R[0]) + max(0.0, min(1.0, float(nx))) * float(R[2])
+        by = float(R[1]) + max(0.0, min(1.0, float(ny))) * float(R[3])
+        return bx, by, fit
+
+    def apply_slot_canonical_layout(self, idx, force_fullscreen=False):
+        """把该槽位的归一化全屏布局映射到当前视口并覆盖控件。无存档返回 False。"""
+        try:
+            lay = (getattr(self.config, "slot_hud_layouts", {}) or {}).get(str(idx))
+        except Exception:
+            lay = None
+        if not isinstance(lay, dict) or not lay:
+            return False
+        R, fit = self.slot_canonical_rect_fit(idx, force_fullscreen=force_fullscreen)
+        pad = 16
+        for key, v in lay.items():
+            ctrl = self.control_of_slot(idx, key)
+            if ctrl is None or not isinstance(v, (list, tuple)) or len(v) < 2:
+                continue
+            try:
+                nx = max(0.0, min(1.0, float(v[0])))
+                ny = max(0.0, min(1.0, float(v[1])))
+                bx, by, _ = self.canonical_hud_to_runtime(idx, nx, ny, force_fullscreen)
+                ctrl.base_x = int(round(bx))
+                ctrl.base_y = int(round(by))
+                user_scale = float(v[2]) if len(v) >= 3 else 1.0
+                user_scale = max(0.5, min(2.0, user_scale))
+                # 运行时 size_scale = 用户缩放 × 视口适配系数；编辑器全屏 fit=1。
+                # v2.22.11：① 先把半径基准统一回全屏设计值，杜绝 P3/P4 象限小半径
+                #   被 fit 二次缩小；② 仅真实分屏（fit<1）额外放大一点便于触控。
+                _is_split_runtime = (not force_fullscreen) and fit < 0.999
+                _design_r = self.CANON_HUD_RADII.get(key)
+                if _design_r:
+                    try:
+                        ctrl.base_radius = float(_design_r)
+                    except Exception:
+                        pass
+                _radius_boost = self.HUD_SPLIT_RADIUS_BOOST if _is_split_runtime else 1.0
+                ctrl.size_scale = max(0.25, min(2.5, user_scale * fit * _radius_boost))
+                if len(v) >= 4:
+                    ctrl.alpha = max(40, min(255, int(v[3])))
+                try:
+                    _rad = float(getattr(ctrl, "base_radius", 40) or 40) * float(
+                        getattr(ctrl, "size_scale", 1.0) or 1.0)
+                except Exception:
+                    _rad = 40.0
+                # 边缘钳制预留约 40% 半径，避免放大后圆钮贴边/出界
+                _pad = pad + int(_rad * 0.4)
+                _minx, _maxx = R[0] + _pad, R[0] + R[2] - _pad
+                _miny, _maxy = R[1] + _pad, R[1] + R[3] - _pad
+                if _maxx > _minx:
+                    ctrl.base_x = int(max(_minx, min(_maxx, ctrl.base_x)))
+                if _maxy > _miny:
+                    ctrl.base_y = int(max(_miny, min(_maxy, ctrl.base_y)))
+            except Exception:
+                continue
+        return True
+
+    def slot_canonical_layout_from_controls(self, idx, fit=1.0):
+        """把当前控件坐标（全屏编辑画布）归一化为可持久化字典。"""
+        out = {}
+        fit = max(0.05, float(fit or 1.0))
+        for key in self.CANON_HUD_KEYS:
+            ctrl = self.control_of_slot(idx, key)
+            if ctrl is None or not hasattr(ctrl, "base_x"):
+                continue
+            try:
+                nx = max(0.0, min(1.0, float(ctrl.base_x) / self.CANON_HUD_W))
+                ny = max(0.0, min(1.0, float(ctrl.base_y) / self.CANON_HUD_H))
+                ss = float(getattr(ctrl, "size_scale", 1.0) or 1.0)
+                user_scale = max(0.5, min(2.0, ss / fit))
+                alpha = int(getattr(ctrl, "alpha", 255) or 255)
+                out[key] = [round(nx, 4), round(ny, 4), round(user_scale, 2), alpha]
+            except Exception:
+                continue
+        return out
+
+    def _hud_edit_enter_fullscreen(self, idx):
+        """HUD 编辑器：把指定槽位的控件放到完整 1280x720 全屏画布（与分屏拓扑无关）。"""
+        idx = int(idx)
+        try:
+            if idx >= 2:
+                ctl = self.controls_of_slot(idx)
+                if ctl is None:
+                    ctl = {}
+                    setattr(self, "p%d_controls" % idx, ctl)
+                # 统一用完整 1280x720 全屏默认坐标（与 P1 同一套设计画布）
+                full = self._fullscreen_control_dict()
+                for _k, _c in full.items():
+                    ctl[_k] = _c
+            else:
+                # P1：复用单机全屏默认控件构造，再由存档覆盖
+                self._build_editor_single_controls()
+            # 已保存的归一化布局在全屏画布上还原（fit=1）
+            self.apply_slot_canonical_layout(idx, force_fullscreen=True)
+            self.hud_edit_fullscreen = True
+            self.hud_edit_slot = idx
+        except Exception:
+            self.hud_edit_fullscreen = False
+
+    # ------------------------------------------------------------------
     # v2.22.5：视口旋转后的触控逆变换
     # 画面被整体转了 90/270/180，但触摸事件仍是"屏幕原始坐标"。
     # 这两步把屏幕点反算回该槽位未旋转的画面坐标，按钮侦测才会跟着转。

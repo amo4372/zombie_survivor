@@ -291,8 +291,15 @@ class HudMixin:
 
         编辑器里为了改 P3/P4 会临时按 3/4 人档位重建整套控件，
         不还原的话回到游戏会出现"一人局却是四宫格按钮"的错位。
+        v2.22.11：同时清除全屏编辑画布标记与拓扑档位，避免退出后仍按
+        编辑器拓扑/全屏坐标布局（这是"保存返回后像被重置"的原因之一）。
         """
         try:
+            self.hud_edit_fullscreen = False
+            self.hud_edit_slot = 0
+            self.hud_edit_active = False
+            self.hud_edit_topology = 0
+            self._hud_edit_min_slots = 0
             if self.is_multiplayer_active():
                 self._setup_multiplayer_controls()
             else:
@@ -303,83 +310,167 @@ class HudMixin:
         except Exception:
             pass
 
+    def _fullscreen_control_dict(self):
+        """一套完整 1280x720 全屏默认控件（HUD 编辑器 P1-P4 共用的设计画布）。"""
+        from ui import (VirtualJoystick, BlockStick, AimButton,
+                        TouchButton, SkillSelector, SkillCaster)
+        from config import BASE_WIDTH, BASE_HEIGHT, RED, GRAY, AMBER, ORANGE
+        _c = {
+            "joystick": VirtualJoystick(120, BASE_HEIGHT - 120, 70),
+            "aim": AimButton(BASE_WIDTH - 620, BASE_HEIGHT - 250, 68),
+            "shoot": TouchButton(BASE_WIDTH - 500, BASE_HEIGHT - 145, 52, "射击", RED),
+            "pause": TouchButton(60, 55, 38, "II", GRAY),
+            "sprint": TouchButton(210, BASE_HEIGHT - 130, 40, "疾跑", AMBER),
+            "skill_selector": SkillSelector(1060, BASE_HEIGHT - 320, 42),
+            "skill_caster": SkillCaster(1150, BASE_HEIGHT - 145, 52),
+            "throwable_switch": TouchButton(910, BASE_HEIGHT - 320, 42, "投掷", ORANGE),
+            "throwable_caster": SkillCaster(970, BASE_HEIGHT - 145, 48),
+        }
+        try:
+            _ex = self.make_extra_buttons(0, 0, 0, compress=False)
+            _c["board"] = _ex.get("board")
+            _c["cancel"] = _ex.get("cancel")
+        except Exception:
+            _c["board"] = None
+            _c["cancel"] = None
+        return _c
+
+    def _build_editor_single_controls(self):
+        """HUD 编辑器「单机 / P1 全屏画布」使用的一套 1280x720 默认控件。
+
+        与 _setup_touch_controls 的默认坐标保持一致；编辑器可在此基础上拖动，
+        保存时归一化。返回后由调用方决定是否套用已保存布局。
+        """
+        _c = self._fullscreen_control_dict()
+        self.joystick = _c.get("joystick")
+        self.aim_button = _c.get("aim")
+        if self.touch_buttons is None:
+            self.touch_buttons = {}
+        self.touch_buttons["shoot"] = _c.get("shoot")
+        self.touch_buttons["pause"] = _c.get("pause")
+        self.touch_buttons["sprint"] = _c.get("sprint")
+        self.skill_selector = _c.get("skill_selector")
+        self.skill_caster = _c.get("skill_caster")
+        self.throwable_switch_btn = _c.get("throwable_switch")
+        self.throwable_caster = _c.get("throwable_caster")
+        self.board_btn = _c.get("board")
+        self.cancel_btn = _c.get("cancel")
+        try:
+            from zombie_pkg.mix_block import BLOCK_STICK_X, BLOCK_STICK_Y, BLOCK_STICK_R
+            if getattr(self, "block_stick", None) is None:
+                from ui import BlockStick
+                self.block_stick = BlockStick(BLOCK_STICK_X, BLOCK_STICK_Y, BLOCK_STICK_R)
+        except Exception:
+            pass
+
     def _save_hud_layout(self, target="单机"):
-        """保存触控布局（单机→hud_layout / P1→mp_p1_layout / P2→p2_hud_layout）"""
+        """保存触控布局。
+
+        v2.22.11：P1-P4 统一保存为「全屏 1280x720 归一化布局」到
+        config.slot_hud_layouts[str(slot)]，与当前是 2 人还是 3/4 人分屏彻底解耦。
+        旧实现按 local_human_count() 分键，在 2 人拓扑里编辑 P3/P4 时字典构建后
+        没有任何分支写入（静默丢弃），切回后又只读 mp_p1/p2 旧键，表现为
+        "刚保存、回来就重置"。单机页签仍存绝对逻辑坐标 hud_layout。
+        """
+        from config import BASE_WIDTH, BASE_HEIGHT
+        _slot_i = 0
+        if isinstance(target, str) and target.startswith("P") and target[1:].isdigit():
+            _slot_i = int(target[1:])
+
+        if _slot_i >= 1:
+            # ---- P1-P4：归一化全屏布局（编辑器画布固定 1280x720，fit=1）----
+            try:
+                layout = self.slot_canonical_layout_from_controls(_slot_i, fit=1.0)
+            except Exception:
+                layout = {}
+            if not layout:
+                logger.warning(f"HUD布局保存失败：P{_slot_i} 无可保存控件")
+                return
+            _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
+            _all[str(_slot_i)] = layout
+            self.config.slot_hud_layouts = _all
+            # 兼容旧读取路径：P1/P2 同步一份全屏绝对坐标到旧键（仅兜底）
+            try:
+                _legacy = {k: [int(round(v[0] * BASE_WIDTH)), int(round(v[1] * BASE_HEIGHT)),
+                               v[2], v[3]] for k, v in layout.items()}
+                if _slot_i == 1:
+                    self.config.mp_p1_layout = _legacy
+                elif _slot_i == 2:
+                    self.config.p2_hud_layout = _legacy
+            except Exception:
+                pass
+            self.config.save()
+            logger.info(f"HUD布局已保存(P{_slot_i},归一化全屏): {len(layout)} 个控件")
+            return
+
+        # ---- 单机：绝对逻辑坐标，同时镜像为 P1 归一化存档 ----
         layout = {}
         def _put(ctrl, key):
             if ctrl is not None:
                 layout[key] = [int(ctrl.base_x), int(ctrl.base_y),
                                round(float(getattr(ctrl, "size_scale", 1.0) or 1.0), 2),
                                int(getattr(ctrl, "alpha", 255) or 255)]
+        _put(self.joystick, "joystick")
+        _put(self.aim_button, "aim")
+        _put(self.touch_buttons.get("shoot"), "shoot")
+        _put(self.touch_buttons.get("pause"), "pause")
+        _put(self.touch_buttons.get("sprint"), "sprint")
+        _put(self.skill_selector, "skill_selector")
+        _put(self.skill_caster, "skill_caster")
+        _put(self.throwable_switch_btn, "throwable_switch")
+        _put(self.throwable_caster, "throwable_caster")
+        _put(getattr(self, "board_btn", None), "board")
+        _put(getattr(self, "cancel_btn", None), "cancel")
+        self.config.hud_layout = layout
+        try:
+            _canon = {}
+            for _k, _v in layout.items():
+                _canon[_k] = [round(_v[0] / BASE_WIDTH, 4), round(_v[1] / BASE_HEIGHT, 4),
+                              _v[2], _v[3]]
+            _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
+            _all["1"] = _canon
+            self.config.slot_hud_layouts = _all
+        except Exception:
+            pass
+        self.config.save()
+        logger.info(f"HUD布局已保存(单机): {len(layout)} 个控件")
+
+    def _reset_hud_layout(self, target="单机"):
+        """重置 HUD 布局为默认。
+
+        v2.22.11：P1-P4 清归一化槽位键（并清旧拓扑键），随后按当前编辑器
+        全屏画布重建；单机清 hud_layout 与 P1 镜像。
+        """
         _slot_i = 0
         if isinstance(target, str) and target.startswith("P") and target[1:].isdigit():
             _slot_i = int(target[1:])
-        if _slot_i >= 2 and self.controls_of_slot(_slot_i):
-            for _k in ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
-                       "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel"):
-                _put(self.control_of_slot(_slot_i, _k), _k)
-            # v2.22.3：**按拓扑分槽**。2 人拓扑（左右半屏）和 3/4 人拓扑（四宫格）
-            # 的坐标体系完全不同，混着写会让 P2 在 2 人局整体错位。
-            _n = 0
-            try:
-                _n = int(self.local_human_count())
-            except Exception:
-                _n = 2
+        if _slot_i >= 1:
             _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
-            if _n <= 2:
-                if _slot_i == 2:
-                    self.config.p2_hud_layout = layout
-            else:
-                _all[str(_slot_i)] = layout
-                self.config.slot_hud_layouts = _all
-        elif target == "P1":
-            for _k in ("joystick", "aim", "shoot", "pause", "sprint", "skill_selector",
-                       "skill_caster", "throwable_switch", "throwable_caster", "board", "cancel"):
-                _put(self.control_of_slot(1, _k), _k)
-            # v2.22.3：同 P2，按拓扑分开存
+            _all.pop(str(_slot_i), None)
+            self.config.slot_hud_layouts = _all
+            if _slot_i == 1:
+                self.config.mp_p1_layout = {}
+            elif _slot_i == 2:
+                self.config.p2_hud_layout = {}
+            self.config.save()
             try:
-                _n1 = int(self.local_human_count())
+                if getattr(self, "hud_edit_active", False):
+                    self._hud_edit_enter_fullscreen(_slot_i)
+                else:
+                    self._setup_multiplayer_controls()
             except Exception:
-                _n1 = 2
-            if _n1 <= 2:
-                self.config.mp_p1_layout = layout
-            else:
-                _all1 = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
-                _all1["1"] = layout
-                self.config.slot_hud_layouts = _all1
-        else:
-            _put(self.joystick, "joystick")
-            _put(self.aim_button, "aim")
-            _put(self.touch_buttons.get("shoot"), "shoot")
-            _put(self.touch_buttons.get("pause"), "pause")
-            _put(self.touch_buttons.get("sprint"), "sprint")
-            _put(self.skill_selector, "skill_selector")
-            _put(self.skill_caster, "skill_caster")
-            _put(self.throwable_switch_btn, "throwable_switch")
-            _put(self.throwable_caster, "throwable_caster")
-            _put(getattr(self, "board_btn", None), "board")
-            _put(getattr(self, "cancel_btn", None), "cancel")
-            self.config.hud_layout = layout
-        self.config.save()
-        logger.info(f"HUD布局已保存({target}): {len(layout)} 个控件")
-
-    def _reset_hud_layout(self, target="单机"):
-        """重置HUD布局为默认（单机→hud_layout / P1→mp_p1_layout / P2→p2_hud_layout）"""
-        if target == "P2" and self.p2_controls:
-            self.config.p2_hud_layout = {}
-            self.config.save()
-            self._setup_multiplayer_controls()
-            logger.info("P2 HUD布局已重置为默认")
-            return
-        if target == "P1":
-            self.config.mp_p1_layout = {}
-            self.config.save()
-            self._setup_multiplayer_controls()
-            logger.info("P1 HUD布局已重置为默认")
+                self._setup_multiplayer_controls()
+            logger.info(f"P{_slot_i} HUD布局已重置为默认")
             return
         self.config.hud_layout = {}
+        _all = dict(getattr(self.config, "slot_hud_layouts", {}) or {})
+        _all.pop("1", None)
+        self.config.slot_hud_layouts = _all
         self.config.save()
-        self._setup_touch_controls()
+        if getattr(self, "hud_edit_active", False):
+            self._build_editor_single_controls()
+        else:
+            self._setup_touch_controls()
         logger.info("HUD布局已重置为默认")
 
     # ===== 多人模式：P2 控件与玩家 =====

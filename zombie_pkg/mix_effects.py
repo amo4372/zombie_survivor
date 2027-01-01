@@ -718,9 +718,9 @@ class EffectsMixin:
     # ==================== v2.22.9 统一爆炸特效 + 伤害型冲击波 ====================
     SHOCKWAVE_SPEED = 470.0        # 波前中等扩散速度（像素/秒）
     SHOCKWAVE_BAND = 30.0          # 命中环带宽（像素），防止高速穿透
-    SHOCKWAVE_DMG_RATIO = 0.22     # 冲击波固定伤害 = 爆炸基础伤害 × 该比例
-    SHOCKWAVE_DMG_MIN = 16.0
-    SHOCKWAVE_DMG_MAX = 700.0
+    SHOCKWAVE_DMG_RATIO = 1.0     # v2.22.11：冲击波伤害与爆炸基础伤害一致（旧版 0.22 且封 700）
+    SHOCKWAVE_DMG_MIN = 0.0       # 不再用 16 保底抬高小伤害爆炸
+    SHOCKWAVE_DMG_MAX = 10 ** 9   # 不封 700 上限（核弹 66666 等大伤害完整结算）
     SHOCKWAVE_MAX_R_MUL = 1.15     # 波最大半径相对爆炸半径
     SHOCKWAVE_MAX_R_CAP = 1150.0   # 旧版固定上限（保留作常量兼容；v2.22.10 起改用全图比例）
     # v2.22.10：所有爆炸（含核弹）的覆盖直径不超过全图的 75%。
@@ -735,12 +735,17 @@ class EffectsMixin:
             ms = 14000.0
         return max(200.0, ms * 0.5 * self.EXPLOSION_MAP_COVERAGE)
 
-    def _shockwave_damage_for(self, base_damage):
+    def _shockwave_damage_for(self, base_damage, ratio=None, dmg_min=None, dmg_max=None):
         try:
-            d = float(base_damage or 0.0) * self.SHOCKWAVE_DMG_RATIO
+            _ratio = self.SHOCKWAVE_DMG_RATIO if ratio is None else float(ratio)
+            d = float(base_damage or 0.0) * _ratio
         except (TypeError, ValueError):
             d = 0.0
-        return max(self.SHOCKWAVE_DMG_MIN, min(self.SHOCKWAVE_DMG_MAX, d))
+        _lo = self.SHOCKWAVE_DMG_MIN if dmg_min is None else float(dmg_min)
+        _hi = self.SHOCKWAVE_DMG_MAX if dmg_max is None else float(dmg_max)
+        if _hi is None or _hi >= 1e8:
+            return max(_lo, d)
+        return max(_lo, min(_hi, d))
 
     def _spawn_explosion_fx(self, x, y, radius, *, color=(255, 150, 60),
                              scale=1.0, shake=10.0, sound="explosion",
@@ -790,7 +795,8 @@ class EffectsMixin:
             pass
 
     def _spawn_damage_shockwave(self, x, y, radius, base_damage, owner=None,
-                                color=(170, 225, 255), include_owner=False):
+                                color=(170, 225, 255), include_owner=False,
+                                damage_ratio=None, damage_min=None, damage_max=None):
         """从爆炸中心放出一道向外扩散的伤害波：波前扫过的每个实体只受一次固定伤害。
         阵营规则与 apply_area_damage 一致：只伤敌方（僵尸 / 敌对阵营玩家 / 敌方支援单位），
         不重复伤害施法者与队友（include_owner=True 时才把施法者本人纳入，供自伤类爆炸使用）。"""
@@ -810,7 +816,8 @@ class EffectsMixin:
                 max_r = min(r * self.SHOCKWAVE_MAX_R_MUL + 24.0,
                             self.SHOCKWAVE_MAX_R_CAP)
                 _wave_speed = self.SHOCKWAVE_SPEED
-            dmg = self._shockwave_damage_for(base_damage)
+            dmg = self._shockwave_damage_for(
+                base_damage, ratio=damage_ratio, dmg_min=damage_min, dmg_max=damage_max)
             now = float(getattr(self, "play_time", 0.0) or 0.0)
             rec = getattr(self, "_shock_recent", None)
             if not isinstance(rec, dict):
@@ -1147,7 +1154,12 @@ class EffectsMixin:
         else:
             # 其他爆炸物（空袭/制导导弹/手雷等）保持原有调参，不做全图封顶
             explosion_radius = int(max(as_radius * 2.2, 620.0 + 55.0 * float(as_radius) / 150.0))
-        base_damage = int(as_damage * (1.6 if has_nuke else 1.0))
+        # v2.22.11：核弹伤害固定为 66666（用户指定的测试/终局级毁伤），
+        # 不再随空袭技能等级缩放；普通空袭仍走技能伤害 ×1.0。
+        if has_nuke:
+            base_damage = 66666
+        else:
+            base_damage = int(as_damage * 1.0)
         shake_intensity = 90 if has_nuke else 30
         shake_duration = 2.4 if has_nuke else 1.0
 
@@ -1324,6 +1336,17 @@ class EffectsMixin:
                     continue      # v2.10.8：自己的核爆不再伤到自己
                 if pdist < explosion_radius * 0.5:
                     _p.take_damage(20)  # 对他人仍保留轻微波及
+
+        # v2.22.11：冲击波伤害与爆炸一致（默认 ratio=1.0、不封顶）。
+        # 这里再显式挂一道，保证核弹即使在 apply_area_damage 玩家结算提前异常时也有波；
+        # 同一爆炸同帧的重复波由 _spawn_damage_shockwave 的去重键合并，不会打两次。
+        if has_nuke:
+            try:
+                self._spawn_damage_shockwave(
+                    x, y, explosion_radius, base_damage, owner=owner,
+                    include_owner=False)
+            except Exception:
+                pass
 
     def _spawn_nuke_mushroom(self, x, y):
         """核爆冲天蘑菇云单独渲染：底部火球 + 冲天烟柱 + 顶部蘑菇帽"""
@@ -2504,6 +2527,12 @@ class EffectsMixin:
         if getattr(enemy, '_death_processed', False):
             return
         enemy._death_processed = True
+        # v2.22.11 实操教程：统计有效击杀（使徒沉睡不算）
+        if getattr(self, "tutorial_active", False) and not getattr(enemy, "is_apostle", False):
+            try:
+                self.tutorial_kills = int(getattr(self, "tutorial_kills", 0)) + 1
+            except Exception:
+                pass
         # v2.22.7-internal5：伪神使徒不可击杀，血量归 0 仅暂时沉睡，
         # 不发经验/掉落、不移除，由 mix_falsegod 定时复苏。
         if getattr(enemy, "is_apostle", False):

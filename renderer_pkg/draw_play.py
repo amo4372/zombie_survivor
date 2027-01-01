@@ -1304,11 +1304,20 @@ class PlayMixin:
             pass
 
         # 绘制敌人特殊攻击前摇预警（在敌人下方）
+        try:
+            _wu_vw = float(self.screen.get_width())
+            _wu_vh = float(self.screen.get_height())
+        except Exception:
+            _wu_vw = _wu_vh = 0.0
         for enemy in self.game.enemies:
             if getattr(enemy, "special_windup_timer", 0) > 0 and getattr(enemy, "special_windup_radius", 0) > 0:
                 ex = int((enemy.x - cam_x) * scale)
                 ey = int((enemy.y - cam_y) * scale)
                 r = int(enemy.special_windup_radius * scale)
+                # v2.22.11 性能：离屏预警不建 Surface、不绘制（分屏每视口各扫一遍）
+                if _wu_vw > 0 and (ex + r < -40 or ex - r > _wu_vw + 40
+                                   or ey + r < -40 or ey - r > _wu_vh + 40):
+                    continue
                 # 前摇进度（0到1，越接近1越危险）
                 windup_config = getattr(enemy, "_get_windup_config", lambda x: None)(enemy.special_windup_type)
                 total_duration = windup_config["duration"] if windup_config else 1.0
@@ -1892,6 +1901,12 @@ class PlayMixin:
         if any(_d is None for _d in _dn_list):
             self.game.damage_numbers = [_d for _d in _dn_list if _d is not None]
             _dn_list = self.game.damage_numbers
+        # v2.22.11 性能：飘字按视口裁剪，离屏的不做 font.render/blit（四人同屏 ×4 份）
+        try:
+            _dn_vw = float(self.screen.get_width())
+            _dn_vh = float(self.screen.get_height())
+        except Exception:
+            _dn_vw = _dn_vh = 0.0
         for dn in _dn_list:
             if dn is None or not hasattr(dn, "draw"):
                 continue
@@ -1899,6 +1914,11 @@ class PlayMixin:
                 _bad = True
                 continue
             try:
+                if _dn_vw > 0:
+                    _dx = (float(getattr(dn, "x", 0.0)) - cam_x) * scale
+                    _dy = (float(getattr(dn, "y", 0.0)) - cam_y) * scale
+                    if _dx < -100 or _dx > _dn_vw + 100 or _dy < -100 or _dy > _dn_vh + 100:
+                        continue
                 dn.draw(self.screen, self.game.font, cam_x, cam_y, scale)
             except Exception:
                 _bad = True
@@ -1917,6 +1937,11 @@ class PlayMixin:
                 _bad2 = True
                 continue
             try:
+                if _dn_vw > 0:
+                    _fx = (float(getattr(ft, "x", 0.0)) - cam_x) * scale
+                    _fy = (float(getattr(ft, "y", 0.0)) - cam_y) * scale
+                    if _fx < -120 or _fx > _dn_vw + 120 or _fy < -120 or _fy > _dn_vh + 120:
+                        continue
                 ft.draw(self.screen, self.game.font, cam_x, cam_y, scale)
             except Exception:
                 _bad2 = True

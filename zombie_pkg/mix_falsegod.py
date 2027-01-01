@@ -373,6 +373,15 @@ def _push_out_of_circles(x, y, r, circles, clearance=CIRCLE_CLEARANCE, passes=3)
 def spawn_falsegod_encounter(game, god):
     """伪神刷出后立刻在其周围铺 4 个使徒，并初始化管理器。"""
     from entities_pkg.enemy import Enemy
+    # v2.22.11：按玩家要求，伪神血量取五位全 6 = 66666；使徒低一档取四位全 6 = 6666。
+    # 难度系数可能在 Enemy 构造时放大表值，这里在生成后强制覆盖；复活比例也以各自 max_hp 为上限。
+    _FG_GOD_HP = 66666
+    _FG_AP_HP = 6666
+    try:
+        god.max_hp = _FG_GOD_HP
+        god.hp = _FG_GOD_HP
+    except Exception:
+        pass
     apostles = []
     for i in range(APOSTLE_COUNT):
         ang = math.pi * 2 * i / APOSTLE_COUNT + random.uniform(-0.2, 0.2)
@@ -383,6 +392,11 @@ def spawn_falsegod_encounter(game, god):
         except Exception:
             pass
         a = Enemy(ax, ay, EnemyType.APOSTLE_FALSEGOD, 1, game.config.difficulty)
+        try:
+            a.max_hp = _FG_AP_HP
+            a.hp = _FG_AP_HP
+        except Exception:
+            pass
         a.drops_vaccine = False
         # v2.9.43：使徒不投掷、不进通用 Boss AI
         a.can_throw = False

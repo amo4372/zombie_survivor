@@ -32,6 +32,7 @@ from .mix_gadgets import GadgetsMixin
 from .mix_stealth import StealthMixin
 from .mix_spawn import SpawnMixin
 from .mix_pets import PetsMixin
+from .mix_tutorial import TutorialMixin
 
 
 class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin, HudMixin,
@@ -39,7 +40,7 @@ class Game(GameCore, PlayerRegistryMixin, ReplayMixin, FeedbackMixin, MenuMixin,
            MultiplayerMixin, LocalFourMixin, RecordsMixin, ShopMixin, StoryMixin,
            BlockMixin, TargetMixin, BotMixin, NetMixin, MirrorMixin,
            SoldierMixin, WorldEventMixin, BossKitMixin, A150Mixin, SkillSealMixin,
-           GadgetsMixin, StealthMixin, PetsMixin, SpawnMixin,
+           GadgetsMixin, StealthMixin, PetsMixin, SpawnMixin, TutorialMixin,
            ):
     """完整游戏类（聚合拆分后的全部功能 Mixin，逻辑与拆分前等价）
 

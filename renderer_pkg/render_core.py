@@ -163,6 +163,12 @@ class RenderCore:
             # v2.22.8：dev 模式下始终绘制，以便在每个视口右上角显示 DEV 入口芯片
             if getattr(self.game, 'dev_mode', False):
                 self._draw_dev_panel()
+            # v2.22.11 实操教程：步骤引导浮层（最上层，含跳过/退出/完成面板）
+            try:
+                if getattr(self.game, "tutorial_active", False):
+                    self.game.draw_tutorial_overlay(self.screen)
+            except Exception:
+                pass
         elif state == GameState.PAUSED:
             self._draw_playing()
             try:

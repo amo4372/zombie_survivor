@@ -219,12 +219,12 @@ class Enemy:
                 "is_titan": True, "stomp_damage": 200, "stomp_radius": 150,
             },
             EnemyType.BOSS_FALSEGOD: {
-                "hp": 46000, "speed": 0.55, "damage": 140, "size": 52,
+                "hp": 66666, "speed": 0.55, "damage": 140, "size": 52,
                 "color": (196, 198, 214), "exp": 6000, "score": 9999,
                 "is_boss": True, "name": "伪神", "is_falsegod": True,
             },
             EnemyType.APOSTLE_FALSEGOD: {
-                "hp": 7200, "speed": 2.9, "damage": 0, "size": 26,
+                "hp": 6666, "speed": 2.9, "damage": 0, "size": 26,
                 "color": (150, 96, 168), "exp": 1200, "score": 1800,
                 "is_boss": True, "name": "伪神使徒", "is_apostle": True,
             },
