@@ -898,6 +898,205 @@ class RecordsMixin:
                 f"成就解锁: {desc}", color=GOLD, lifetime=4.0))
             logger.info(f"成就解锁: {key} - {desc}")
 
+    def _player_has_five_debuffs(self):
+        """v2.22.13 恶搞成就「五毒俱全」：同一时刻同时持有
+        冰冻 / 燃烧 / 剧毒 / 恐惧 / 眩晕。
+
+        冰冻/燃烧/剧毒/眩晕优先读结构化 status 组件，缺失时回退到 BuffManager
+        （status.apply 会桥接同名 Buff）；恐惧只在 BuffManager（BuffType.FEAR）。
+        单人查 self.player，双人/分屏额外查 player2，任一人吃满即算。
+        """
+        try:
+            from buff import BuffType
+            _status_to_buff = {
+                "freeze": BuffType.FREEZE,
+                "burn": BuffType.BURN,
+                "poison": BuffType.POISON,
+                "stun": BuffType.STUN,
+            }
+
+            def _has_control(p, kind):
+                st = getattr(p, "status", None)
+                if st is not None:
+                    try:
+                        if st.has(kind):
+                            return True
+                    except Exception:
+                        pass
+                bm = getattr(p, "buff_manager", None)
+                if bm is not None:
+                    bt = _status_to_buff.get(kind)
+                    if bt is not None:
+                        try:
+                            if bm.has_buff(bt):
+                                return True
+                        except Exception:
+                            pass
+                return False
+
+            players = []
+            for attr in ("player", "player2"):
+                p = getattr(self, attr, None)
+                if p is not None:
+                    players.append(p)
+            if not players:
+                return False
+            for p in players:
+                try:
+                    if getattr(p, "downed", False) or not getattr(p, "alive", True):
+                        continue
+                except Exception:
+                    pass
+                if not all(_has_control(p, k) for k in ("freeze", "burn", "poison", "stun")):
+                    continue
+                bm = getattr(p, "buff_manager", None)
+                if bm is not None:
+                    try:
+                        if bm.has_buff(BuffType.FEAR):
+                            return True
+                    except Exception:
+                        pass
+            return False
+        except Exception:
+            return False
+
+    def _on_rescue_completed(self, rescued_player, soldier_near=False,
+                             medic_near=False, mate_near=False):
+        """v2.22.13 救援系列成就：按救援完成瞬间的在场救援者判定。
+
+        soldier_near：机动支援士兵（_su_near）；medic_near：战地医疗舱/机器人（_medic_near）；
+        mate_near：有人类/AI 队友贴身救援（near）。
+        仅当没有队友贴身、主要由士兵/医疗舱完成时才计对应成就，避免抢功误判。
+        """
+        try:
+            if medic_near and not mate_near:
+                self._unlock_achievement("rescue_medic_pod")
+            if soldier_near and not mate_near:
+                self._unlock_achievement("rescue_soldier")
+        except Exception:
+            pass
+
+    def _check_teammate_grapple_achievements(self):
+        """v2.22.13 钩爪系列：每帧只读扫描队友钩爪，识别
+        千钧一钩（救被 A-150 勾中的人）/ 与神抢人（伪神处决圈里钩出队友）/
+        友军之钩（无危险时误勾队友，恶搞）。
+
+        解锁本身幂等，重复调用无副作用；任何异常都不得影响主循环。
+        """
+        try:
+            players = self._all_players()
+        except Exception:
+            players = []
+        if not players:
+            return
+
+        # 当前正被 A-150 猎钩 hold/pull 控制的玩家（按对象 id 去重）
+        a150_held = set()
+        try:
+            _st = getattr(self, "a150_state", None) or {}
+            for _h in (_st.get("hooks") or []):
+                if _h.get("held") and _h.get("target") is not None:
+                    a150_held.add(id(_h["target"]))
+        except Exception:
+            a150_held = set()
+
+        # 使徒「原地处决」读条圈（未结算的才算救援窗口）
+        exec_zones = []
+        try:
+            _fg = getattr(self, "falsegod", None) or {}
+            exec_zones = list(_fg.get("zones") or [])
+        except Exception:
+            exec_zones = []
+
+        for owner in players:
+            try:
+                gear = getattr(owner, "riot_gear", None)
+                if gear is None:
+                    continue
+                target = getattr(gear, "grapple_target", None)
+                if target is None or target is owner:
+                    continue
+                if not any(target is p for p in players):
+                    continue  # 只统计钩到玩家队友
+                if not (getattr(gear, "grapple_active", False)
+                        or getattr(target, "grappled", False)):
+                    continue
+                tid = id(target)
+
+                # 1) 千钧一钩：队友正被 A-150 猎钩锁住
+                if tid in a150_held:
+                    self._unlock_achievement("rescue_a150_hook")
+                    continue
+
+                # 2) 与神抢人：队友在使徒处决读条圈内被钩出
+                in_exec = False
+                for z in exec_zones:
+                    try:
+                        if float(z.get("t", 0.0)) >= float(z.get("warn", 99.0)):
+                            continue
+                        _r = float(z.get("r", 235.0)) + 12.0
+                        if math.hypot(float(target.x) - float(z["x"]),
+                                      float(target.y) - float(z["y"])) <= _r:
+                            in_exec = True
+                            break
+                    except Exception:
+                        continue
+                if in_exec:
+                    self._unlock_achievement("rescue_falsegod")
+                    continue
+
+                # 3) 友军之钩：非倒地救援、无上述致命危险时钩中存活队友（恶搞）
+                if (not getattr(target, "downed", False)
+                        and not getattr(target, "permanently_dead", False)):
+                    self._unlock_achievement("friendly_grapple")
+            except Exception:
+                continue
+
+    def _pvp_zone_kill_qualifies(self, killer, victim, z):
+        """v2.22.13 极限成就「PvP 毒圈外击杀」：击杀者在圈外、死者在圈内。"""
+        try:
+            cx = float(z.get("cx", 0.0))
+            cy = float(z.get("cy", 0.0))
+            r = float(z.get("r", 0.0))
+            if r <= 0:
+                return False
+            k_out = math.hypot(float(killer.x) - cx, float(killer.y) - cy) > r
+            v_in = math.hypot(float(victim.x) - cx, float(victim.y) - cy) <= r
+            return bool(k_out and v_in)
+        except Exception:
+            return False
+
+    def _check_pvp_zone_kills(self):
+        """每帧扫描 PvP 倒地/阵亡玩家：最后一击来自圈外玩家、死者在圈内 → 解锁。"""
+        try:
+            if not getattr(getattr(self, "config", None), "pvp_enabled", False):
+                return
+            z = getattr(self, "pvp_zone", None)
+            if not isinstance(z, dict):
+                return
+            for v in self.registered_players():
+                try:
+                    if getattr(v, "_pvp_zone_ach_done", False):
+                        continue
+                    _dead = (getattr(v, "hp", 1) <= 0 or getattr(v, "downed", False)
+                             or not getattr(v, "alive", True)
+                             or getattr(v, "permanently_dead", False))
+                    if not _dead:
+                        continue
+                    # 每个倒地/阵亡事件只判定一次
+                    v._pvp_zone_ach_done = True
+                    if not getattr(v, "_last_hit_by_player", False):
+                        continue
+                    k = getattr(v, "last_pvp_attacker", None)
+                    if k is None or k is v or not hasattr(k, "x"):
+                        continue
+                    if self._pvp_zone_kill_qualifies(k, v, z):
+                        self._unlock_achievement("pvp_zone_winner")
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
     def _check_achievements_realtime(self):
         """游戏中实时结算成就（不等到游戏结束），达标即解锁+实时弹出"""
         if not hasattr(self, 'records') or self.records is None:
@@ -974,6 +1173,13 @@ class RecordsMixin:
             cond("elemental_master", d.get("has_flame_enchant", False) and d.get("has_frost_enchant", False) and d.get("has_poison_enchant", False))
             cond("fire_and_ice", d.get("has_flame_enchant", False) and d.get("has_frost_enchant", False))
             cond("debuff_collector", d.get("max_debuffs_at_once", 0) >= 5)
+            # v2.22.13 恶搞成就「五毒俱全」：冰冻+燃烧+剧毒+恐惧+眩晕同时存在
+            cond("five_debuffs", self._player_has_five_debuffs())
+            # v2.22.13 救援/恶搞系列：队友钩爪事件（千钧一钩/与神抢人/友军之钩）
+            try:
+                self._check_teammate_grapple_achievements()
+            except Exception:
+                pass
             cond("burning_survivor", d.get("burning_survive_time", 0) >= 60)
             cond("bleeding_warrior", d.get("bleeding_kills", 0) >= 20)
             # 地狱铁人

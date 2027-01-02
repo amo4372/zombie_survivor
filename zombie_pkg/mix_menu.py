@@ -269,6 +269,8 @@ class MenuMixin:
             Button(cx, 840, 200, 45, "回放列表", color=(80, 110, 150)),
             # v2.9.2：军械库补给（抽取武器）直接放主菜单，不用先进装备页
             Button(cx, 895, 200, 45, "军械库补给", color=(150, 120, 60)),
+            # v2.22.13：全球排行榜（单人争分夺秒）；实际坐标由 _draw_menu 三列网格重排
+            Button(cx, 950, 200, 45, "全球排行榜", color=(190, 145, 45)),
         ]
         # 模式选择按钮
         self.mode_select_buttons = [
@@ -427,6 +429,88 @@ class MenuMixin:
             self._start_auto_update_check()
         except Exception:
             pass
+
+    # ==================== v2.22.13 全球排行榜 ====================
+    def global_rank_open(self):
+        """进入全球榜。优先显示本地缓存，仅首次进入或手动刷新时联网下载。"""
+        try:
+            from config import GameState
+            self.state = GameState.GLOBAL_RANK
+        except Exception:
+            pass
+        self.gr_mode = getattr(self, "gr_mode", "TIMED") or "TIMED"
+        if self.gr_mode not in ("TIMED", "ENDLESS"):
+            self.gr_mode = "TIMED"
+        self.gr_diff = getattr(self, "gr_diff", "全部") or "全部"
+        self.gr_scroll = 0
+        self.gr_detail_scroll = 0
+        self.gr_selected = None
+        self.gr_error = None
+        self.gr_drag = None
+        if not isinstance(getattr(self, "gr_cache", None), dict):
+            self.gr_cache = {}
+        key = self._gr_cache_key()
+        if key in self.gr_cache:
+            # 已有该“模式|难度”的榜单：直接上屏，不发起网络请求（避免进榜卡顿）
+            self.gr_rows = self.gr_cache[key]
+            self.gr_loading = False
+            self.gr_loaded_diff = self.gr_diff
+        else:
+            self.gr_rows = None
+            self.gr_loading = False
+            self.gr_start_load(mode=self.gr_mode, diff=self.gr_diff, force=False)
+        # 打开榜单时顺带把上次没传成功的离线成绩补传（后台线程，不卡界面）
+        try:
+            import leaderboard
+            leaderboard.get_manager().flush_async()
+        except Exception:
+            pass
+
+    def _gr_cache_key(self, mode=None, diff=None):
+        return "%s|%s" % (mode or getattr(self, "gr_mode", "TIMED"),
+                          diff or getattr(self, "gr_diff", "全部"))
+
+    def gr_start_load(self, diff=None, mode=None, force=False):
+        import threading
+        import leaderboard
+        if mode:
+            self.gr_mode = mode if mode in ("TIMED", "ENDLESS") else "TIMED"
+        if diff:
+            self.gr_diff = diff
+        key = self._gr_cache_key()
+        if not force and key in getattr(self, "gr_cache", {}):
+            self.gr_rows = self.gr_cache[key]
+            self.gr_loading = False
+            self.gr_error = None
+            self.gr_loaded_diff = self.gr_diff
+            return
+        self.gr_loading = True
+        self.gr_error = None
+        self.gr_loaded_diff = self.gr_diff
+        self.gr_req_id = int(getattr(self, "gr_req_id", 0) or 0) + 1
+        req_id = self.gr_req_id
+        req_mode, req_diff = self.gr_mode, self.gr_diff
+
+        def _work():
+            try:
+                rows = leaderboard.get_manager().fetch_rankings(
+                    mode=req_mode, difficulty=req_diff, limit=50)
+            except Exception:
+                rows = None
+            # 快速切换模式/难度时，过期线程的结果不得覆盖当前界面
+            if req_id != int(getattr(self, "gr_req_id", 0) or 0):
+                return
+            if rows is None:
+                self.gr_error = "网络连接失败，可点右上角“刷新榜单”重试"
+                self.gr_loading = False
+                return
+            self.gr_cache[key] = rows
+            if self._gr_cache_key() == key:
+                self.gr_rows = rows
+                self.gr_error = None
+            self.gr_loading = False
+
+        threading.Thread(target=_work, name="gr-fetch", daemon=True).start()
 
     # ==================== v2.22.0 保存进度面板 ====================
     def open_save_dialog(self):

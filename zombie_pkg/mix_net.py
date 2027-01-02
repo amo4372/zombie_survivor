@@ -1249,6 +1249,18 @@ class NetMixin:
         try:
             _mi = []
             for m in list(getattr(self, "missiles", []) or [])[:12]:
+                _oid = None
+                for _k, _v in (self.net_player_map or {}).items():
+                    if _v is m.get("owner"):
+                        _oid = int(_k)
+                        break
+                _tid = -1
+                _tg = m.get("target")
+                if _tg is not None and m.get("target_kind") == "player":
+                    for _k, _v in (self.net_player_map or {}).items():
+                        if _v is _tg:
+                            _tid = int(_k)
+                            break
                 _mi.append({"x": round(float(m.get("x", 0.0)), 1),
                             "y": round(float(m.get("y", 0.0)), 1),
                             "tx": round(float(m.get("tx", 0.0)), 1),
@@ -1256,9 +1268,17 @@ class NetMixin:
                             "lock_x": round(float(m.get("lock_x", m.get("tx", 0.0))), 1),
                             "lock_y": round(float(m.get("lock_y", m.get("ty", 0.0))), 1),
                             "delay": round(float(m.get("delay", 0.0)), 2),
+                            "eta": round(float(m.get("eta", m.get("delay", 0.0))), 2),
                             "impact_r": round(float(m.get("impact_r", 200.0)), 1),
                             "acquire_r": round(float(m.get("acquire_r", 0.0)), 1),
                             "lock_player": bool(m.get("lock_player", False)),
+                            "target_kind": str(m.get("target_kind", "point")),
+                            "phase": str(m.get("phase", "dive")),
+                            "ang": round(float(m.get("ang", 0.0)), 3),
+                            "chase": round(float(m.get("chase_t", 0.0)), 2),
+                            "chase_r": (round(float(m.get("chase_r", 0.0) or 0.0), 1)
+                                        if m.get("chase_r") else None),
+                            "own_id": _oid, "tgt_id": _tid,
                             "is_nuke": bool(m.get("is_nuke", False))})
             if _mi:
                 _w["mis"] = _mi

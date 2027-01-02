@@ -177,6 +177,37 @@ class A150Mixin:
             pass
 
     # ==================== 每帧推进 ====================
+    def _release_a150_hook(self, h):
+        """v2.22.13：钩子消失时释放被勾玩家的全部控制状态。
+
+        只清理「本钩」实际挂上的目标（h["held"]），避免误放队友钩爪正在拉的人；
+        若队友钩爪仍在生效，它下一帧会重新把 grappled 置回 True。
+        修复：A-150 在勾人期间被打死，钩索被移除但玩家 grappled=True 残留，
+        导致玩家永久无法移动、也无法打断 QTE。
+        """
+        try:
+            if not h.get("held"):
+                return
+            t = h.get("target")
+            if t is None:
+                return
+            if getattr(t, "grappled", False):
+                t.grappled = False
+            for _f in ("qte_window", "qte_break_hint"):
+                if hasattr(t, _f):
+                    try:
+                        setattr(t, _f, 0.0)
+                    except Exception:
+                        pass
+            for _f in ("qte_rope_from", "qte_rope_to", "qte_break_tap"):
+                if hasattr(t, _f):
+                    try:
+                        setattr(t, _f, None)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     def _update_a150(self, dt):
         st = getattr(self, "a150_state", None)
         if not isinstance(st, dict):
@@ -187,6 +218,9 @@ class A150Mixin:
         for h in list(st["hooks"]):
             _own = h.get("owner")
             if _own is None or not getattr(_own, "alive", True):
+                # v2.22.13：主人死亡/失联时必须松钩，释放被勾玩家，
+                # 否则 grappled 永久残留（玩家被“空气钩”卡住）。
+                self._release_a150_hook(h)
                 st["hooks"].remove(h)
                 continue
             if h["state"] == "fly":
@@ -221,6 +255,7 @@ class A150Mixin:
                     h["state"] = "hold"
                     h["hold_t"] = 0.0
                     h["broken"] = False
+                    h["held"] = True  # v2.22.13：标记本钩已挂上玩家，消失时必须释放
                 elif h["life"] <= 0 or h["range"] > 1150:
                     st["hooks"].remove(h)
             elif h["state"] == "hold":
@@ -229,6 +264,7 @@ class A150Mixin:
                 h["hold_t"] = float(h.get("hold_t", 0.0)) + dt
                 h["x"], h["y"] = float(_tgt.x), float(_tgt.y)
                 if _tgt is None or not getattr(_tgt, "alive", True):
+                    self._release_a150_hook(h)
                     st["hooks"].remove(h)
                     continue
                 try:
@@ -283,6 +319,7 @@ class A150Mixin:
                 h["pull_t"] = float(h.get("pull_t", 0.0)) + dt
                 h["x"], h["y"] = float(_tgt.x), float(_tgt.y)
                 if _tgt is None or not getattr(_tgt, "alive", True):
+                    self._release_a150_hook(h)
                     st["hooks"].remove(h)
                     continue
                 try:

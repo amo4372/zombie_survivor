@@ -356,8 +356,10 @@ class StealthMixin:
                     _ct -= float(dt)
                     p.optical_cloak_timer = _ct if _ct > 0.0 else 0.0
                     if p.optical_cloak_timer <= 0.0:
-                        self.floating_texts.append(FloatingText(
-                            p.x, p.y - 46, "折光解除", color=(150, 220, 200), lifetime=1.0))
+                        _ft = FloatingText(
+                            p.x, p.y - 46, "折光解除", color=(150, 220, 200), lifetime=1.0)
+                        _ft.owner = p
+                        self.floating_texts.append(_ft)
             except Exception:
                 pass
             # v2.18.0 草丛缺氧
@@ -388,8 +390,10 @@ class StealthMixin:
                 if _now != _prev:
                     self._bush_state[_key] = _now
                     if _now:
-                        self.floating_texts.append(FloatingText(
-                            p.x, p.y - 46, "隐蔽", color=(150, 225, 150), lifetime=1.1))
+                        _ft = FloatingText(
+                            p.x, p.y - 46, "隐蔽", color=(150, 225, 150), lifetime=1.1)
+                        _ft.owner = p
+                        self.floating_texts.append(_ft)
             except Exception:
                 pass
         # 噪音视觉环

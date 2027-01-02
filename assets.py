@@ -162,6 +162,7 @@ ASSET_REGISTRY = {
         # 武器音效
         "shoot_pistol":      "assets/sounds/shoot_pistol.wav",
         "shoot_rifle":       "assets/sounds/shoot_rifle.wav",
+        "shoot_smg":         "assets/sounds/shoot_smg.wav",
         "shoot_shotgun":     "assets/sounds/shoot_shotgun.wav",
         "shoot_sniper":      "assets/sounds/shoot_sniper.wav",
         "shoot_mg":          "assets/sounds/shoot_mg.wav",
@@ -197,6 +198,7 @@ ASSET_REGISTRY = {
         "zombie_explode":    "assets/sounds/zombie_explode.wav",
         "boss_roar":         "assets/sounds/boss_roar.wav",
         "boss_death":        "assets/sounds/boss_death.wav",
+        "dog_bark":          "assets/sounds/dog_bark.wav",
         # 交互音效
         "hit_shield":        "assets/sounds/hit_shield.wav",
         "shield_break":      "assets/sounds/shield_break.wav",
@@ -221,6 +223,12 @@ ASSET_REGISTRY = {
         "footstep":          "assets/sounds/footstep.wav",
         # 环境音效
         "explosion":         "assets/sounds/explosion.wav",
+        "explosion_small":   "assets/sounds/explosion_small.wav",
+        # v3.0.0：导弹/核弹复用真实 CC0 录音（explosion_small 由 explosion.wav 变调加速派生，
+        # nuke_boom 由 skill_airstrike.wav + explosion.wav 降调低通混音派生，见 audio_credits.md）
+        "missile_launch":   "assets/sounds/shoot_rocket.wav",
+        "missile_boom":      "assets/sounds/skill_airstrike.wav",
+        "nuke_boom":         "assets/sounds/nuke_boom.wav",
         "fire_burn":         "assets/sounds/fire_burn.wav",
         "electric_spark":    "assets/sounds/electric_spark.wav",
         "glass_break":       "assets/sounds/glass_break.wav",
@@ -266,10 +274,20 @@ ASSET_REGISTRY = {
         "downtown":          "assets/music/downtown.ogg",
         "suburb":            "assets/music/suburb.ogg",
         "nuclear":           "assets/music/nuclear.ogg",
+        # v3.0.0 核弹事件专属配乐：默认用真实 CC0 工业氛围曲 nuclear.ogg；
+        # 想换更燃的曲子，把 ogg 命名为 assets/music/nuke_theme.ogg 放进目录即可自动覆盖
+        "nuke_theme":        "assets/music/nuclear.ogg",
         # 条件触发音乐
         "boss":              "assets/music/boss.ogg",
         "horde":             "assets/music/horde.ogg",
         "tension":           "assets/music/tension.ogg",
+        # v3.0.0 新增 CC0 成品曲（来源见 assets/audio_credits.md）
+        # battle_a：Battle Theme A（cynicmusic），通用 Boss 曲池轮换
+        "battle_a":          "assets/music/battle_theme_a.ogg",
+        # ambient_dark / ambient_dark2：Dark Cavern Ambient（Paul Wortmann），
+        # 地下/变异/模仿类 Boss 的压抑氛围池，两段循环可轮换
+        "ambient_dark":      "assets/music/ambient_dark.ogg",
+        "ambient_dark2":     "assets/music/ambient_dark2.ogg",
         # v2.5.7 争分夺秒（TIMED）模式专用配乐
         #   v2.9.45：换成 CC0 成品曲「Chase」（见 assets/audio_credits.md）
         #   MIDI 源文件 assets/music/race_urgency.mid 仍保留，可继续用 generate_music_race.py 生成变体
@@ -331,16 +349,130 @@ class AssetManager:
                 dict(self.images), dict(self.sounds), dict(self.music),
                 list(self._loaded_assets), list(self._missing_assets))
 
+        # v3.0.0：无论是否命中缓存都执行一次（内部幂等），做归一化与音效替换
+        self._last_play = {}
+        self._augment_audio()
+        # 已初始化的 mixer（game_core 先 init）也要把声道数提上来
+        if self._sound_enabled:
+            try:
+                pygame.mixer.set_num_channels(32)
+            except Exception:
+                pass
+
     def _init_mixer(self):
-        """初始化音频系统，失败时静默禁用"""
+        """初始化音频系统，失败时静默禁用。
+
+        v3.0.0：buffer 512→1024 降低手机端爆音/卡顿；声道 8→32，
+        密集枪声不再因为声道被抢而截断（配合 play_sound 的限流）。
+        """
         try:
-            pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
+            try:
+                pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=1024)
+            except Exception:
+                pass
+            pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=1024)
+            try:
+                pygame.mixer.set_num_channels(32)
+            except Exception:
+                pass
             self._sound_enabled = True
             self._music_enabled = True
         except Exception as e:
             self._sound_enabled = False
             self._music_enabled = False
             self._missing_assets.append(f"mixer_init: {e}")
+
+    # 同名音效的最小触发间隔（毫秒），防止高速枪械每帧 restart 同一采样造成失真
+    _SOUND_MIN_GAP = {
+        "shoot": 45, "shoot_pistol": 55, "shoot_rifle": 60, "shoot_smg": 40,
+        "shoot_minigun": 32, "shoot_shotgun": 120, "shoot_sniper": 180,
+        "explosion": 60, "explosion_small": 50, "missile_boom": 80, "nuke_boom": 300,
+        "pickup_exp": 45, "pickup_item": 60, "ui_click": 40,
+    }
+    # 同名音效最多同时发声数（超出则跳过本次，避免叠加削波）
+    _SOUND_MAX_VOICES = {
+        "shoot": 4, "shoot_pistol": 4, "shoot_rifle": 4, "shoot_smg": 5,
+        "shoot_minigun": 6, "shoot_shotgun": 3, "shoot_sniper": 2,
+        "explosion": 4, "explosion_small": 5, "missile_boom": 3, "nuke_boom": 1,
+        "pickup_exp": 5,
+    }
+    # 单音效增益（在主音量之上），枪声/爆炸适当压低避免多音叠加爆音
+    _SOUND_GAIN = {
+        "shoot": 0.62, "shoot_pistol": 0.66, "shoot_rifle": 0.66,
+        "shoot_smg": 0.58, "shoot_minigun": 0.5, "shoot_shotgun": 0.72,
+        "shoot_sniper": 0.78, "explosion": 0.8, "explosion_small": 0.7,
+        "missile_boom": 0.85, "nuke_boom": 0.95, "ui_click": 0.6,
+    }
+
+    # 代码里历史遗留的逻辑音效名 -> 已加载的真实 CC0 音效。
+    # 这些键原本没有对应文件、play_sound 静默跳过；v3.0.0 用最接近的真实素材补位，
+    # 让近战/手雷/受伤/拾取/格挡等动作不再“哑火”。别名解析后沿用目标音效的限流与增益。
+    _SOUND_ALIAS = {
+        "bash": "skill_bash",
+        "boss_appear": "boss_roar",
+        "cannon_fire": "skill_airstrike",
+        "chain": "skill_chain",
+        "coin": "pickup_item",
+        "crossbow": "shoot_sniper",
+        "curse_cast": "curse_whisper",
+        "drone_launch": "skill_turret",
+        "emp_pulse": "electric_spark",
+        "fire_explosion": "explosion",
+        "grapple": "skill_grapple",
+        "grenade_explode": "explosion",
+        "grenade_throw": "skill_grenade",
+        "hit_flesh": "zombie_attack",
+        "hit_metal": "hit_shield",
+        "hook_throw": "skill_grapple",
+        "hurt": "player_hurt",
+        "melee_hit": "skill_bash",
+        "melee_swing": "skill_dash",
+        "minigun": "shoot_minigun",
+        "pickup": "pickup_item",
+        "pickup_coin": "pickup_item",
+        "pickup_grenade": "pickup_weapon_box",
+        "poison_splash": "acid_splash",
+        "purify": "skill_medic",
+        "railgun": "shoot_railgun",
+        "rock_impact": "stomp_shock",
+        "scythe_sweep": "skill_phantom",
+        "shield_block": "hit_shield",
+        "shoot": "shoot_pistol",
+        "smoke_pop": "skill_dash",
+    }
+
+    def _augment_audio(self):
+        """v3.0.0：加载后做峰值归一化；程序化合成音仅在真实素材缺失时兜底。"""
+        if getattr(self, "_audio_augmented", False):
+            return
+        self._audio_augmented = True
+        if not self._sound_enabled:
+            return
+        # 1) 统一峰值到 ~0.82，避免个别素材音量过大、叠加时削波失真
+        try:
+            import audioop
+            for name, snd in list(self.sounds.items()):
+                try:
+                    raw = snd.get_raw()
+                    peak = audioop.max(raw, 2)
+                    if peak > 0:
+                        factor = min(1.0, 21000.0 / peak)  # 约 -3.8dBFS 上限
+                        if factor < 0.999:
+                            new_raw = audioop.mul(raw, 2, factor)
+                            self.sounds[name] = pygame.mixer.Sound(buffer=new_raw)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        # 2) 程序化音效只补缺失项，绝不覆盖已加载的真实 CC0 录音。
+        #    （历史教训：v3.0.0 早期曾用合成枪声整体覆盖 shoot_*，导致枪声发假失真，已撤回。）
+        try:
+            import audio_synth
+            for name, snd in audio_synth.build_sfx().items():
+                if name not in self.sounds:
+                    self.sounds[name] = snd
+        except Exception:
+            pass
 
     def _load_all(self):
         """加载所有资源"""
@@ -441,16 +573,47 @@ class AssetManager:
     # ==================== 音效播放 ====================
 
     def play_sound(self, name, volume_mult=1.0):
-        """播放音效，缺失或禁用时静默跳过"""
+        """播放音效，缺失或禁用时静默跳过。
+
+        v3.0.0：
+        - 同名音效最小间隔，避免高速射击每帧 restart 同一采样导致的“咔咔/失真”；
+        - 同名音效声部上限，超出跳过，避免几十发枪声叠加削波；
+        - 走独立 Channel 并按音效类型给增益，不再用 Sound.play() 自动抢声道。
+        """
         if not self._sound_enabled:
             return
-        if name in self.sounds:
-            try:
+        snd = self.sounds.get(name)
+        if snd is None:
+            # 历史逻辑名别名回退到已加载的真实素材（沿用目标键的限流/增益）
+            target = self._SOUND_ALIAS.get(name)
+            if target and target in self.sounds:
+                name = target
                 snd = self.sounds[name]
-                snd.set_volume(self._volume_sound * volume_mult)
-                snd.play()
+        if snd is None:
+            return
+        try:
+            now = pygame.time.get_ticks()
+            gap = self._SOUND_MIN_GAP.get(name, 0)
+            if gap and now - self._last_play.get(name, -10 ** 9) < gap:
+                return
+            max_voices = self._SOUND_MAX_VOICES.get(name, 8)
+            try:
+                if snd.get_num_channels() >= max_voices:
+                    return
             except Exception:
                 pass
+            self._last_play[name] = now
+            gain = self._SOUND_GAIN.get(name, 0.85)
+            vol = max(0.0, min(1.0, self._volume_sound * volume_mult * gain))
+            chan = pygame.mixer.find_channel(force=True)
+            if chan is None:
+                snd.set_volume(vol)
+                snd.play()
+            else:
+                chan.set_volume(vol)
+                chan.play(snd)
+        except Exception:
+            pass
 
     def play_sound_random(self, names, volume_mult=1.0):
         """从列表中随机播放一个音效"""
@@ -499,6 +662,9 @@ class AssetManager:
             classic = self.CLASSIC_NAME_MAP.get(name)
             if classic and classic in self.music:
                 chosen = classic
+            elif str(name).startswith("boss_") and "boss" in self.music:
+                # 每个 Boss 的专属曲目缺失时，统一回退到通用 Boss 战曲
+                chosen = "boss"
         self._music_choice_cache[name] = chosen
         return chosen
 
@@ -516,6 +682,120 @@ class AssetManager:
                     self._current_music = actual_name
             except Exception:
                 pass
+
+    # ==================== v3.0.0 自适应音乐导演 ====================
+
+    # Boss 名号关键字 -> 已内置 CC0 成品曲逻辑名（全部为真实录音/成品曲，见 assets/audio_credits.md）。
+    # 想给某个 Boss 专属曲：把 ogg 命名为 assets/music/boss_<boss_id>.ogg 即最高优先级、无需改代码；
+    # 也可编辑 assets/music/boss_themes.json 自定义关键字映射。
+    BOSS_THEME_KEYWORDS = [
+        ("a-150", "boss_classic"), ("a150", "boss_classic"), ("猎钩", "boss_classic"),
+        ("白垩", "tension"),
+        ("龙", "race"),
+        ("执政", "boss_classic"), ("铁砧", "boss_classic"),
+        ("模仿", "tension"),
+        ("伪神", "nuclear"), ("使徒", "nuclear"),
+        ("女王", "horde"), ("queen", "horde"),
+        ("泰坦", "horde_classic"), ("titan", "horde_classic"),
+        ("变异", "tension"), ("mutant", "tension"),
+        ("王", "boss_classic"), ("守门", "boss_classic"),
+        ("向", "tension"),
+    ]
+    _boss_overrides_loaded = False
+
+    def _ensure_boss_overrides(self):
+        """扫描 assets/music/boss_*.ogg 放入音乐表，并读取 boss_themes.json 关键字映射。"""
+        if getattr(self, "_boss_overrides_loaded", False):
+            return
+        self._boss_overrides_loaded = True
+        self._boss_keyword_map = list(self.BOSS_THEME_KEYWORDS)
+        self._boss_default = "boss"
+        self._boss_default_pool = None
+        try:
+            music_dir = os.path.join(self.base_path, "assets", "music")
+            if os.path.isdir(music_dir):
+                for fn in os.listdir(music_dir):
+                    low = fn.lower()
+                    if low.startswith("boss_") and low.endswith(".ogg"):
+                        key = os.path.splitext(fn)[0]
+                        if key not in self.music:
+                            self.music[key] = os.path.join("assets", "music", fn)
+                jp = os.path.join(music_dir, "boss_themes.json")
+                if os.path.exists(jp):
+                    import json
+                    with open(jp, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    kws = data.get("keywords") or []
+                    # JSON 规则在前（优先匹配），内置规则兜底；值可为字符串或曲目池列表
+                    self._boss_keyword_map = (
+                        [(str(k).lower(), v) for k, v in kws]
+                        + list(self.BOSS_THEME_KEYWORDS))
+                    if data.get("default"):
+                        self._boss_default = str(data["default"])
+                    pool = data.get("default_pool")
+                    if isinstance(pool, list) and pool:
+                        self._boss_default_pool = [str(x) for x in pool if x]
+        except Exception:
+            pass
+
+    @staticmethod
+    def _theme_seed(key_string):
+        """稳定哈希：同一 Boss 全程选同一首池内曲目，不同 Boss 轮换。"""
+        import zlib
+        return zlib.crc32(key_string.encode("utf-8", "ignore"))
+
+    @classmethod
+    def _pick_theme(cls, value, seed):
+        if isinstance(value, (list, tuple)) and value:
+            return str(value[seed % len(value)])
+        return str(value)
+
+    def boss_theme_name(self, boss):
+        """根据 Boss 对象的 id/name 选择专属曲；没有匹配则回退通用 Boss 战曲。
+
+        关键字值与 default_pool 都支持字符串或列表；列表按 Boss 身份稳定取一首，
+        避免每帧随机导致音乐反复切换。
+        """
+        self._ensure_boss_overrides()
+        if boss is None:
+            return self._boss_default
+        tokens = []
+        for attr in ("boss_key", "boss_id", "template_id", "id", "name"):
+            v = getattr(boss, attr, None)
+            if v:
+                tokens.append(str(v).lower())
+        key_string = " ".join(tokens)
+        seed = self._theme_seed(key_string)
+        # 1) 精确 drop-in 文件 boss_<token>.ogg（长 token 优先，避免片段误命中）
+        for tok in sorted(tokens, key=len, reverse=True):
+            cand = "boss_" + tok
+            if cand in self.music:
+                return cand
+        # 2) 关键字映射（boss_themes.json 优先，其次内置）
+        for kw, theme in self._boss_keyword_map:
+            if kw and kw in key_string:
+                return self._pick_theme(theme, seed)
+        if self._boss_default_pool:
+            return self._pick_theme(self._boss_default_pool, seed)
+        return self._boss_default
+
+    def direct_music(self, context="scene", map_name=None, boss=None, nuke=False):
+        """自适应音乐优先级：核弹小曲 > Boss 专属曲 > 尸潮曲 > 当前场景曲。
+
+        每帧调用即可，play_music 内部按“实际曲目”去重，不会反复重启。
+        专属曲目文件缺失时由 _resolve_music_name 自动回退到 boss_classic。
+        """
+        if not self._music_enabled:
+            return
+        if nuke:
+            target = "nuke_theme"
+        elif boss is not None:
+            target = self.boss_theme_name(boss)
+        elif context == "horde":
+            target = "horde"
+        else:
+            target = map_name or "gameplay"
+        self.play_music(target, fade_ms=700)
 
     def stop_music(self, fade_ms=500):
         if self._music_enabled:

@@ -599,7 +599,12 @@ def _on_falsegod_slain(game):
     from config import GameMode
     _mode = getattr(getattr(game, "config", None), "game_mode", None)
     try:
-        game.records.unlock_achievement("falsegod_slain")
+        # v2.22.13：旧代码误写为不存在的 "falsegod_slain"，导致即时解锁无效
+        # （结算 _check_achievements 仍会解锁正确的 falsegod_slayer）。
+        if hasattr(game, "_unlock_achievement"):
+            game._unlock_achievement("falsegod_slayer")
+        else:
+            game.records.unlock_achievement("falsegod_slayer")
     except Exception:
         pass
     _release_terminal(game)

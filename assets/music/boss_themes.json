@@ -1,0 +1,26 @@
+{
+  "_说明": "Boss 专属配乐映射（v3.0.0）。keywords 按顺序匹配 Boss 的 id/key/名称（不区分大小写，包含即命中），命中后播放 value 对应的内置曲目逻辑名；都不命中用 default_pool（若有）或 default。value 也可以是曲目列表，会按 Boss 身份稳定选一首（同一个 Boss 整场固定，不同 Boss 轮换，不会每帧乱跳）。内置可用曲目：boss(史诗Boss战)、battle_a(新CC0战斗曲)、boss_classic(经典Boss曲)、horde(尸潮来袭)、horde_classic(重尸潮进行曲)、tension(悬疑压迫)、ambient_dark/ambient_dark2(地下压抑氛围)、race(高速追逐)、nuclear(核工业氛围)。想为某个 Boss 用网上下载的真实音乐：把 ogg 文件命名为 boss_<BossId>.ogg 放进本目录，会自动优先于下面的关键字映射，无需改代码。",
+  "default": "boss",
+  "default_pool": ["boss", "boss", "battle_a"],
+  "keywords": [
+    ["a-150", "boss_classic"],
+    ["a150", "boss_classic"],
+    ["猎钩", "boss_classic"],
+    ["白垩", ["tension", "tension", "ambient_dark"]],
+    ["龙", "race"],
+    ["执政", "boss_classic"],
+    ["铁砧", "boss_classic"],
+    ["模仿", ["tension", "tension", "ambient_dark2"]],
+    ["伪神", "nuclear"],
+    ["使徒", "nuclear"],
+    ["女王", "horde"],
+    ["queen", "horde"],
+    ["泰坦", "horde_classic"],
+    ["titan", "horde_classic"],
+    ["变异", ["tension", "tension", "ambient_dark"]],
+    ["mutant", ["tension", "tension", "ambient_dark2"]],
+    ["王", "boss_classic"],
+    ["守门", "boss_classic"],
+    ["向", ["tension", "ambient_dark"]]
+  ]
+}

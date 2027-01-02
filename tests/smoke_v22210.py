@@ -174,8 +174,9 @@ _w200 = _h._spawn_damage_shockwave(0, 0, 200, 1000)
 chk("普通波 r=200 → max_r=254（旧公式）",
     _w200 is not None and abs(_w200["max_r"] - 254.0) < 1e-6, _w200 and _w200["max_r"])
 chk("普通波速=470", _w200 is not None and abs(_w200["speed"] - 470.0) < 1e-6)
-chk("普通波伤害=220（夹 16~700）",
-    _w200 is not None and abs(_w200["damage"] - 220.0) < 1e-6)
+chk("普通波伤害=1000（v2.22.11 起与爆炸基础伤害一致；旧版 0.22 且封 700 已废弃）",
+    _w200 is not None and abs(_w200["damage"] - 1000.0) < 1e-6,
+    _w200 and _w200["damage"])
 
 _h.play_time = 1.0
 _w1000 = _h._spawn_damage_shockwave(300, 0, 1000, 1000)

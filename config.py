@@ -200,6 +200,7 @@ class GameState(Enum):
     ENDING = auto()
     RECORDS = auto()  # 新增：记录查看
     ACHIEVEMENTS = auto() #新增:成就页面状态
+    GLOBAL_RANK = auto()  # v2.22.13 全球排行榜（单人争分夺秒）
     MODE_SELECT = auto()  # 新增：模式选择（故事/无尽）
     DIFFICULTY_SELECT = auto()  # 新增：难度选择页面
     STORY_ARCHIVE = auto()

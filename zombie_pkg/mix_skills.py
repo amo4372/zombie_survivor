@@ -396,6 +396,9 @@ class SkillsMixin:
             #           效果结束后由 _end_channel 写入，期间禁止重复释放。
             if skill_type in self.SUSTAINED_SKILLS:
                 self._begin_channel(self.player, skill_type, cd)
+            elif skill_type == SkillType.AIRSTRIKE and not self._net_is_client():
+                # v3.0.0：制导导弹冷却从“爆炸/被拦截”后才开始（_on_missile_terminated）
+                pass
             elif skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
                 self.player.active_skills[skill_type] = cd
             skill_name = skill.name if skill else "未知技能"
@@ -551,6 +554,9 @@ class SkillsMixin:
             #           效果结束后由 _end_channel 写入，期间禁止重复释放。
             if skill_type in self.SUSTAINED_SKILLS:
                 self._begin_channel(self.player, skill_type, cd)
+            elif skill_type == SkillType.AIRSTRIKE and not self._net_is_client():
+                # v3.0.0：制导导弹冷却从“爆炸/被拦截”后才开始（_on_missile_terminated）
+                pass
             elif skill_type not in (SkillType.RIOT_GEAR, SkillType.VEHICLE_SUMMON):
                 self.player.active_skills[skill_type] = cd
             skill_name = skill.name if skill else "未知技能"
@@ -695,6 +701,17 @@ class SkillsMixin:
         """
         if self.player is None:
             return False
+        # v3.0.0：冷却改到爆炸后结算，因此导弹在飞期间禁止再次释放（避免连发刷屏）
+        try:
+            if not self._net_is_client():
+                for _mm in getattr(self, "missiles", []) or []:
+                    if _mm.get("owner") is self.player and not _mm.get("done"):
+                        self.floating_texts.append(FloatingText(
+                            self.player.x, self.player.y - 48,
+                            "制导导弹飞行中…", color=(255, 180, 90), lifetime=0.9))
+                        return False
+        except Exception:
+            pass
         airstrike_skill = self.player.skill_tree.get_skill(SkillType.AIRSTRIKE)
         skill_level = max(1, int(airstrike_skill.current_level if airstrike_skill else 1))
 
@@ -720,7 +737,9 @@ class SkillsMixin:
         # 索敌（v2.9.43）：落点附近有一个**索敌范围圈**，圈内优先锁定「敌方玩家」
         # （PvP 里制导导弹应该追人，而不是被一堆僵尸抢走锁定）；圈内没有敌方
         # 玩家时再退回最近的怪物，最后才打空地。
-        _acquire_r = max(120.0, float(_impact_r) * 0.75)
+        # v3.0.0 平衡：锁定圈与爆炸半径解耦。爆炸 AoE 已收窄（避免“必中+大范围”），
+        # 但制导导弹的索敌/锁定范围必须保持稳定，否则近距离瞄准反而锁不到人。
+        _acquire_r = max(380.0, float(_impact_r) * 0.5)
         # v2.15.0 声呐引导：扫描窗口内的情报让导弹索敌圈扩大
         if getattr(self, "scan_player_marks", None) or getattr(self, "scan_targets", None):
             _acquire_r *= 1.5
@@ -753,8 +772,45 @@ class SkillsMixin:
                 pass
         tx, ty = (tgt.x, tgt.y) if tgt is not None else (aim_x, aim_y)
 
-        # v2.9.33：前摇拉长（普通 11.5s / 核弹 14s）；导弹从更高处、更慢下落
-        _delay = 14.0 if skill_level >= 5 else 11.5
+        # v3.0.0 目标优先级归一：敌方玩家 > Boss > 僵尸集群最优炸点 > 空地
+        _is_boss_tgt = bool(tgt is not None and (
+            getattr(tgt, "is_boss", False)
+            or getattr(tgt, "boss_key", None) or getattr(tgt, "boss_id", None)))
+        _cluster_score = 0
+        if _lock_is_player:
+            _target_kind = "player"
+        elif _is_boss_tgt:
+            _target_kind = "boss"
+        else:
+            # 普通僵尸不作为“追踪目标”，改为自动计算覆盖最多僵尸的爆炸点
+            try:
+                _cx, _cy, _cluster_score = self._optimize_cluster_point(
+                    aim_x, aim_y, _impact_r)
+            except Exception:
+                _cx, _cy, _cluster_score = aim_x, aim_y, 0
+            if _cluster_score > 0:
+                tx, ty = _cx, _cy
+                _target_kind = "cluster"
+            else:
+                tx, ty = aim_x, aim_y
+                _target_kind = "point"
+            tgt = None
+
+        # v3.0.0 时序：锁定/高空逼近阶段更长（给被锁定者反应与机动时间），
+        # 末段俯冲速度快但带有限转弯率，可被横向急转/冲刺甩掉。
+        _lock_dur = 16.5 if skill_level >= 5 else 14.0
+        _dive_speed = 1250 if skill_level >= 5 else 980
+        # 转弯率随等级小幅提升，但始终低于“贴脸横向机动”所需角速度，保留闪避窗口
+        _turn_rate = 2.48 if skill_level >= 5 else 2.0 + 0.12 * (skill_level - 1)
+        _chase_max = 2.8
+        # 追踪玩家/Boss 时的“直击半径”：比集群溅射半径更窄，急转拉开即可出圈；
+        # 核弹（Lv5）保留地图级半径，不做收窄。
+        _chase_r = None if skill_level >= 5 else 120.0 + 12.0 * skill_level
+        try:
+            _cd_after = float(get_skill_cooldown(
+                SkillType.AIRSTRIKE, getattr(self.player, "cooldown_mult", 1.0)) or 20.0)
+        except Exception:
+            _cd_after = 20.0
         self.missiles.append({
             "x": tx + 60, "y": ty - 3600,
             "tx": tx, "ty": ty, "target": tgt,
@@ -763,8 +819,14 @@ class SkillsMixin:
             "tgt_py": float(getattr(tgt, "y", ty) or ty),
             "tgt_pt": 0.0, "terminal_corrected": False,
             "lock_player": bool(_lock_is_player),
+            "target_kind": _target_kind,
             "acquire_r": _acquire_r,
-            "speed": 520, "delay": _delay, "t": 0.0,
+            # 锁定/逼近与末段俯冲两套速度；转弯率限制机动性（蛇形可躲）
+            "speed": _dive_speed, "cruise_speed": 320.0,
+            "turn_rate": _turn_rate, "chase_max": _chase_max, "chase_t": _chase_max,
+            "chase_r": _chase_r, "overshoot_t": 0.0,
+            "altitude": 1.0, "ang": math.atan2(-3600.0, 60.0),
+            "delay": _lock_dur, "eta": _lock_dur + 1.4, "t": 0.0,
             "effects": list(effects),
             "is_nuke": bool(skill_level >= 5),
             "impact_r": _impact_r,
@@ -772,12 +834,19 @@ class SkillsMixin:
             "trail_t": 0.0, "done": False,
             # v2.10.7：记住是谁打的这发导弹 —— 自伤/归属/机炮反导都要靠它
             "owner": self.player,
+            # v3.0.0：爆炸/被拦截后才写入的技能冷却
+            "cd_after": _cd_after,
         })
+        # v3.0.0：制导导弹/核弹发射呼啸（缺失时音频层自动跳过）
+        try:
+            self.assets.play_sound("missile_launch", 0.7)
+        except Exception:
+            pass
         self._bark("指挥部", "火力覆盖已批准，注意弹着。")
         self.missile_broadcast = {
-            "text": ("核弹来袭！立即远离红圈！" if skill_level >= 5
+            "text": ("核弹来袭！立即规避！" if skill_level >= 5
                      else "制导导弹来袭！"),
-            "timer": _delay, "nuke": bool(skill_level >= 5),
+            "timer": _lock_dur + 1.4, "nuke": bool(skill_level >= 5),
         }
         return True
 
@@ -3705,6 +3774,13 @@ class SkillsMixin:
                     from_front=False, attacker=None)
             except Exception:
                 pass
+            # v3.0.0：敌方炮击同样摧毁落点附近停放的载具（无主世界伤害）
+            try:
+                self._damage_parked_vehicles_near(
+                    x, y, radius, damage, owner=None,
+                    enemy_world=True, damage_type="explosion")
+            except Exception:
+                pass
             # 注意：不挂伤害冲击波——冲击波只伤施法者的敌人（僵尸），
             # 敌方炮击若挂波会反过来炸死僵尸，与"敌弹只打玩家"矛盾。
             return
@@ -3745,6 +3821,13 @@ class SkillsMixin:
                                       bypass_dodge=True, source="player")
                     except Exception:
                         pass
+        # v3.0.0：玩家炮击也会波及停放载具（己方同队车跳过，PvP 敌方车可摧毁）
+        try:
+            self._damage_parked_vehicles_near(
+                x, y, radius, damage, owner=owner,
+                enemy_world=False, damage_type="explosion")
+        except Exception:
+            pass
 
     # v2.7.0：冲击波技能已从技能池移除，由无畏冲锋取代
 
@@ -4555,14 +4638,17 @@ class SkillsMixin:
             pass
 
 def missile_impact_radius(skill_level):
-    """v2.9.35 制导导弹真实爆炸半径（也是预瞄圈半径）。
+    """v3.0.0 制导导弹真实爆炸半径（也是预瞄圈/集群覆盖半径）。
 
-    低等级导弹是「精确点杀」，Lv1 只有 620（约 5.2% 的 12000 地图），
-    随等级逐步放大；Lv5 核弹头 7000，形成明显的量级差。
+    v3.0.0 平衡：旧版 Lv1 就有 620、Lv4 达 1650（接近全屏），配合末段追踪
+    几乎必中、无法靠机动躲避。普通导弹改为“精确打击 + 小范围溅射”，
+    Lv1≈190 仍能覆盖一小群密集僵尸；Lv5 为核弹头，保留 7000 的地图级毁伤。
+    追踪玩家/Boss 时另用更窄的 chase_r（见 _missile_effective_radius），
+    让横向急转/冲刺可以真正甩开爆炸范围。
     """
     lv = max(1, int(skill_level or 1))
-    _R = {1: 620.0, 2: 900.0, 3: 1250.0, 4: 1650.0, 5: 7000.0}
-    return float(_R.get(lv, 1650.0 + (lv - 4) * 300.0))
+    _R = {1: 190.0, 2: 230.0, 3: 280.0, 4: 340.0, 5: 7000.0}
+    return float(_R.get(lv, 340.0 + (lv - 4) * 120.0))
 
 
 

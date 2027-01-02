@@ -41,7 +41,9 @@ check("player=_owner" in _dp and "_owner" in _dp,
       "预瞄实体取视口主人而非循环变量")
 
 print("[3] 导弹等级半径")
-check(abs(missile_impact_radius(1) - 620.0) < 1e-6, "Lv1 半径 620")
+# v3.0.0 平衡：普通导弹由 620/900/1250/1650 收窄为 190/230/280/340，
+# 避免全屏范围 + 追踪导致必中；Lv5 核弹保留 7000 地图级毁伤。
+check(abs(missile_impact_radius(1) - 190.0) < 1e-6, "Lv1 半径 190")
 check(abs(missile_impact_radius(5) - 7000.0) < 1e-6, "Lv5 核弹 7000")
 check(missile_impact_radius(1) < missile_impact_radius(5) * 0.10,
       "Lv1 < Lv5 核弹的 10%")

@@ -96,6 +96,7 @@ class Button:
         self.hovered = False
         self.pressed = False
         self.touch_pressed = False  # 触控按下状态（跨帧保持，独立于鼠标悬停）
+        self._touch_id = None       # 按下时的手指 id（区分多手指/合成鼠标，防止被别的抬手清掉）
         self.visible = True
         self.enabled = True
         self.was_pressed = False
@@ -139,14 +140,26 @@ class Button:
         clicked = False
         if touch_events:
             for event in touch_events:
-                if event["type"] == "down":
+                _etype = event.get("type")
+                _eid = event.get("id")
+                if _etype == "down":
                     if scaled_rect.collidepoint(event["pos"]):
-                        self.touch_pressed = True
-                elif event["type"] == "up":
+                        # 已被同一手势按下时不覆盖手指 id（FINGER 与合成 MOUSE 会重复下发）
+                        if not self.touch_pressed:
+                            self.touch_pressed = True
+                            self._touch_id = _eid
+                elif _etype == "up":
                     if self.touch_pressed:
-                        self.touch_pressed = False
-                        if scaled_rect.collidepoint(event["pos"]):
-                            clicked = True
+                        # 只响应本次按下对应手指的抬起；合成鼠标 id=-1/0 视为同一触控。
+                        # 其它手指/旧事件的 up 不能把按下态清掉，否则真正的抬手会被吞，
+                        # 表现为“要点好几遍才生效 / 像按钮失灵”。
+                        _same = (_eid is None or _eid == self._touch_id
+                                 or _eid in (-1, 0) or self._touch_id in (-1, 0))
+                        if _same:
+                            self.touch_pressed = False
+                            self._touch_id = None
+                            if scaled_rect.collidepoint(event["pos"]):
+                                clicked = True
         if self.hovered:
             if mouse_pressed[0]:
                 if not self.was_pressed:
@@ -182,7 +195,18 @@ class Button:
             color = self.hover_color if self.hovered else self.color
         if self.pressed or self.touch_pressed:
             color = tuple(max(0, c - 40) for c in color)
-        text_surf = font.render(self.text, True, self.text_color)
+        # 按钮文字按 (文本,字体,颜色) 缓存：多数按钮标签静态，避免每帧重复 font.render
+        _tcache = getattr(self, "_text_cache", None)
+        if _tcache is None:
+            _tcache = {}
+            self._text_cache = _tcache
+        _tkey = (self.text, id(font), tuple(self.text_color))
+        text_surf = _tcache.get(_tkey)
+        if text_surf is None:
+            text_surf = font.render(self.text, True, self.text_color)
+            if len(_tcache) > 96:
+                _tcache.clear()
+            _tcache[_tkey] = text_surf
         _a = int(getattr(self, "alpha", 255) or 255)
         if 0 <= _a < 250:
             # 局部小 Surface 应用整体透明度（不新建全屏 Surface）

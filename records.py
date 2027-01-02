@@ -294,6 +294,8 @@ class GameRecords:
                     "detail": '同时拥有火焰和冰霜附魔。冰火双修，温度差本身就是一种杀伤力。'},
                 "debuff_collector": {"unlocked": False, "desc": "debuff收藏家：同时受到5种不同负面效果", "date": None, "group":"隐藏", "hidden":True, "coef_threshold": 0,
                     "detail": '同时受到5种不同负面效果。被燃烧、冰冻、中毒、流血与减速同时缠身还活下来，你比它们都硬。'},
+                "five_debuffs": {"unlocked": False, "desc": "五毒俱全：同时被冰冻/燃烧/剧毒/恐惧/眩晕缠身", "date": None, "group":"隐藏", "hidden":True, "coef_threshold": 0,
+                    "detail": '同一时刻身上同时挂着冰冻、燃烧、剧毒、恐惧与眩晕五种状态。硬控与持续伤害齐活，还能站着就是传奇（恶搞成就）。'},
                 "burning_survivor": {"unlocked": False, "desc": "浴火重生：在燃烧状态下存活60秒", "date": None, "group":"隐藏", "hidden":True, "coef_threshold": 0,
                     "detail": '在燃烧状态下存活60秒。烈火焚身仍不退却，浴火重生。'},
                 "bleeding_warrior": {"unlocked": False, "desc": "浴血奋战：在流血状态下击杀20个敌人", "date": None, "group":"隐藏", "hidden":True, "coef_threshold": 0,
@@ -353,6 +355,17 @@ class GameRecords:
                                "detail": "在 PvP 或 PvPvE 模式中，让己方阵营成为最后一个存活/积分最高的阵营。注意敌方位置揭示的窗口期。"},
                 "mp_rescue_10": {"unlocked": False, "desc": "累计救援队友10次", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
                                  "detail": "在多人模式中累计将倒地队友救起10次。救援会被怪物打断，先清场再施救是铁律。"},
+                # === v2.22.13 救援系列成就 ===
+                "rescue_a150_hook": {"unlocked": False, "desc": "千钧一钩", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
+                                 "detail": "队友被 A-150 的猎钩锁住、即将被拖走时，及时用钩爪把他拉回。"},
+                "rescue_soldier": {"unlocked": False, "desc": "火线救兵", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
+                                 "detail": "机动支援士兵在你倒地后扑上来，把你从鬼门关拖了回来。"},
+                "rescue_medic_pod": {"unlocked": False, "desc": "战地仁心", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
+                                 "detail": "战地医疗舱（医疗机器人）赶到倒地队友身边，将其救起。"},
+                "rescue_falsegod": {"unlocked": False, "desc": "与神抢人", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
+                                 "detail": "队友被困在使徒的原地处决读条圈里，你在处决落下前用钩爪把他钩出死亡范围。"},
+                "friendly_grapple": {"unlocked": False, "desc": "友军之钩", "date": None, "group":"多人", "hidden":True, "coef_threshold": 0,
+                                 "detail": "没有任何危险的时候，莫名其妙被队友的钩爪勾中了。"},
                 "mp_10_games": {"unlocked": False, "desc": "累计游玩10局多人模式", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
                                 "detail": "累计参与10局多人模式（同屏多人）。每局都会计入统计。"},
                 "mp_vehicle": {"unlocked": False, "desc": "多人模式乘坐队友载具", "date": None, "group":"多人", "hidden":False, "coef_threshold": 0,
@@ -687,7 +700,7 @@ class GameRecords:
         logger.info("成就系数计算: %.2f (难度=%s, 存活=%ds, 击杀=%d)" % (
             game_coef, d.get("difficulty", "普通"), d.get("time_survived", 0), total_k))
 
-        def unlock(key):
+        def unlock(key, enforce_coef=True):
             item = ach.get(key)
             if not item:
                 return
@@ -699,7 +712,9 @@ class GameRecords:
                     coef_threshold = float(coef_threshold or 0)
                 except (TypeError, ValueError):
                     coef_threshold = 0.0
-                if coef_threshold > 0 and game_coef < coef_threshold:
+                # v2.22.13：极限挑战等成就的触发条件本身已限定「地狱难度/特定模式」，
+                # 系数里的存活/击杀因子可能因速通而偏低，此时不应再用系数阈值误拦。
+                if enforce_coef and coef_threshold > 0 and game_coef < coef_threshold:
                     logger.debug(f"成就 {key} 未解锁: 系数 {game_coef} < 阈值 {coef_threshold}")
                     return
                 item["unlocked"] = True
@@ -764,12 +779,40 @@ class GameRecords:
         if _hell_game:
             _d_kbt = d.get("kills_by_type", {}) or {}
             _boss_now = _d_kbt.get("boss_long", 0) + _d_kbt.get("boss_xiang", 0)
-            if d.get("ending") is not None or d.get("victory", False):
+            _cleared = (d.get("ending") is not None) or bool(d.get("victory", False))
+            if _cleared:
                 unlock("hell_clear")
             if _boss_now > 0:
                 unlock("hell_boss")
             if d.get("time_survived", 0) >= 180:
                 unlock("hell_survivor")
+
+            # === v2.22.13 补全「极限挑战」组（此前只有定义、全代码无解锁调用，永远无法获得）===
+            # 6 位剧情 Boss：龙某 / 向某 / 白垩-7 / 第一执政 / 铁砧壁垒 T-04 / 王某。
+            # 伪神、使徒、A-150 属于额外/机制 Boss，不计入这 6 位。
+            _SIX_STORY_BOSSES = (
+                "boss_long", "boss_xiang", "boss_mutant",
+                "boss_queen", "boss_titan", "boss_wang",
+            )
+            _boss_killed_this_run = [
+                k for k in _SIX_STORY_BOSSES if int(_d_kbt.get(k, 0) or 0) > 0
+            ]
+            # 地狱单局不受伤通关（受伤统计来自 session.add_damage_taken）
+            if _cleared and int(d.get("damage_taken", 0) or 0) == 0:
+                unlock("hell_no_damage", enforce_coef=False)
+            # 地狱单局击败全部 6 位 Boss
+            if len(_boss_killed_this_run) >= 6:
+                unlock("hell_boss_all", enforce_coef=False)
+            # 地狱 10 分钟内通关
+            if _cleared and int(d.get("time_survived", 0) or 0) <= 600:
+                unlock("hell_speed_clear", enforce_coef=False)
+            # 地狱单局击败 5 位不同 Boss
+            if len(_boss_killed_this_run) >= 5:
+                unlock("hell_1v5", enforce_coef=False)
+            # 地狱争分夺秒单局 10 万分（倒计时耗尽也算，故不要求 victory）
+            _run_mode = (d.get("game_mode") or d.get("mode") or "").upper()
+            if _run_mode == "TIMED" and int(d.get("score", 0) or 0) >= 100000:
+                unlock("race_hell_100k", enforce_coef=False)
         # 结局
         ending = d.get("ending")
         if ending == "perfect":

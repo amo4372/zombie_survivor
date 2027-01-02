@@ -555,6 +555,11 @@ class PlayingMixin:
             _p.hp = int(_p.max_hp * 0.5)
             _p.rescue_progress = 0.0
             _p.last_rescue_time = time.monotonic()
+            # v2.22.13 火线救兵：单人倒地时由机动支援士兵拖起
+            try:
+                self._unlock_achievement("rescue_soldier")
+            except Exception:
+                pass
             try:
                 self._apply_rescue_buff(_p)
             except Exception:
@@ -741,6 +746,16 @@ class PlayingMixin:
                     if not self._enter_bleedout(p):
                         continue
             if rescued:
+                # v2.22.13 救援系列成就：按在场救援者区分士兵/医疗舱
+                try:
+                    self._on_rescue_completed(
+                        p,
+                        locals().get("_su_near", False),
+                        locals().get("_medic_near", False),
+                        locals().get("near", False),
+                    )
+                except Exception:
+                    pass
                 p.downed = False
                 p.bleedout = False
                 p.bleedout_timer = 0.0
@@ -941,8 +956,18 @@ class PlayingMixin:
         hit_any = False
         for p in self._alive_players():
             if math.hypot(x - p.x, y - p.y) < radius:
-                p.take_damage(damage, damage_type=dtype, from_front=from_front,
+                # v3.0.0：记录受伤前是否在载具上——伤害会转移给载具，
+                # take_damage 返回载具实际扣血；据此补一个车身伤害飘字，
+                # 避免“炮击打在载具上却没有任何数字反馈”。
+                _in_veh = getattr(p, "vehicle", None) or getattr(p, "riding_vehicle", None)
+                _ret = p.take_damage(damage, damage_type=dtype, from_front=from_front,
                               attack_x=x, attack_y=y, attacker=attacker)
+                if _in_veh is not None and isinstance(_ret, (int, float)) and _ret > 0:
+                    try:
+                        self.damage_numbers.append(
+                            DamageNumber(p.x, p.y, float(_ret), damage_type=dtype))
+                    except Exception:
+                        pass
                 hit_any = True
         # v2.18.0：人形单位必须有碰撞箱 —— 僵尸的近战/践踏/AOE 同样能打到
         # 机动支援的士兵（旧版只有玩家吃这一圈伤害，援军像影子一样打不掉）。
@@ -2084,6 +2109,42 @@ class PlayingMixin:
             # 尸潮奖励：根据规模刷新对应奖励
             self._spawn_horde_rewards()
         self._was_horde = bool(self.horde_manager is not None and self.horde_manager.is_horde_active())
+
+        # v3.0.0 自适应音乐：核弹小曲 > Boss 专属曲 > 尸潮曲 > 场景曲。
+        # 仅在 PLAYING 状态运行，避免覆盖结算/胜利音乐；play_music 内部按曲目去重。
+        try:
+            if getattr(self.state, "name", "") == "PLAYING":
+                import time as _time
+                _nuke = _time.time() < float(getattr(self, "_nuke_music_until", 0) or 0)
+                _boss = None
+                if not _nuke:
+                    _bd = 1e18
+                    _px = float(getattr(self.player, "x", 0) or 0)
+                    _py = float(getattr(self.player, "y", 0) or 0)
+                    for _e in getattr(self, "enemies", []) or []:
+                        if getattr(_e, "is_boss", False) and float(getattr(_e, "hp", 1) or 0) > 0:
+                            _d = math.hypot(float(getattr(_e, "x", 0)) - _px,
+                                             float(getattr(_e, "y", 0)) - _py)
+                            if _d < _bd:
+                                _bd = _d
+                                _boss = _e
+                _horde = (self.horde_manager is not None
+                          and self.horde_manager.is_horde_active()
+                          and not getattr(self, "tutorial_active", False))
+                if _nuke:
+                    self.assets.direct_music("nuke", nuke=True)
+                    self._music_context = "nuke"
+                elif _boss is not None:
+                    self.assets.direct_music("boss", boss=_boss)
+                    self._music_context = "boss"
+                elif _horde:
+                    self.assets.direct_music("horde")
+                    self._music_context = "horde"
+                else:
+                    self.assets.direct_music("scene", map_name=self._resolve_map_music())
+                    self._music_context = "explore"
+        except Exception:
+            pass
 
         # v2.10.6：镜面护盾计时/反伤、涅槃残响 30 秒与崩解（所有玩家）
         try:
@@ -4323,6 +4384,11 @@ class PlayingMixin:
             del self.damage_numbers[:len(self.damage_numbers) - 120]
         if len(self.floating_texts) > 60:
             del self.floating_texts[:len(self.floating_texts) - 60]
+        # v2.22.13 加分飘字聚合 + HUD 分数脉冲衰减
+        try:
+            self._update_score_fx(dt)
+        except Exception:
+            pass
         # v2.9.12：近战连斩 / 剑气特效推进
         try:
             self.melee_fx.update(dt)
@@ -4388,6 +4454,11 @@ class PlayingMixin:
             _rescue_done = self._update_rescue(dt)
             _is_pvp = bool(getattr(getattr(self, 'config', None), 'pvp_enabled', False))
             if _is_pvp:
+                # v2.22.13 极限成就「PvP 毒圈外击杀」：圈外玩家击杀圈内敌人
+                try:
+                    self._check_pvp_zone_kills()
+                except Exception:
+                    pass
                 # v2.22.8 修复"只剩一个阵营却不结束"：PvP 必须每帧检查阵营胜负。
                 # 旧逻辑把 _check_round_end 嵌在 _update_rescue 返回 True（P1 阵营团灭）
                 # 的分支里，于是敌方先被全灭、P1 还活着时根本不结算。
@@ -4657,6 +4728,9 @@ class PlayingMixin:
             if self.session:
                 kills = sum(self.session.data.get("kills_by_type", {}).values())
             coins = self.records.record_race_result(score, time_left, kills, victory)
+            # v2.22.13 全球榜：仅单人 TIMED/ENDLESS。采集完整战绩并后台上报；
+            # 网络失败由 leaderboard 离线队列补传，任何异常都不得影响结算。
+            self._submit_leaderboard(victory)
             if coins > 0:
                 # 金币奖励到账提示（双人全体）
                 txt = f"争分夺秒达标奖励 +{coins} 金币!"
@@ -4666,6 +4740,118 @@ class PlayingMixin:
                     self.floating_texts.append(FloatingText(
                         self.player2.x, self.player2.y - 60, txt, color=GOLD, lifetime=2.5))
         except Exception:
+            pass
+
+    def _add_score_pop(self, gained, enemy=None):
+        """v2.22.13 击杀加分反馈。
+
+        普通击杀：累计到 ~0.12s 或累计分数较高时合并成一个“+N x连击”飘字，
+        避免尸潮时每杀一个就生成飘字造成手机端刷屏/掉帧；
+        精英/Boss/高分击杀：立即弹一次醒目飘字。同时触发 HUD 分数脉冲。
+        """
+        try:
+            gained = int(gained or 0)
+        except Exception:
+            gained = 0
+        if gained <= 0:
+            return
+        now = pygame.time.get_ticks() / 1000.0
+        self._score_pulse = 1.0
+        is_boss = bool(getattr(enemy, "is_boss", False))
+        is_elite = bool(getattr(enemy, "is_elite", False))
+        if gained >= 80 or is_boss or is_elite:
+            try:
+                from ui import FloatingText
+                ex = getattr(enemy, "x", None)
+                ey = getattr(enemy, "y", None)
+                if ex is None:
+                    ex = getattr(self.player, "x", 0)
+                if ey is None:
+                    ey = getattr(self.player, "y", 0) - 30
+                color = (255, 206, 92) if is_boss else (255, 158, 96)
+                self.floating_texts.append(FloatingText(
+                    ex, ey - 12, "+%d" % gained, color=color, lifetime=1.15))
+                if len(self.floating_texts) > 60:
+                    del self.floating_texts[:len(self.floating_texts) - 60]
+            except Exception:
+                pass
+            return
+        # 普通击杀聚合
+        self._score_pop_acc = int(getattr(self, "_score_pop_acc", 0) or 0) + gained
+        self._score_pop_combo = int(getattr(self, "_score_pop_combo", 0) or 0) + 1
+        if enemy is not None:
+            self._score_pop_x = getattr(enemy, "x", getattr(self.player, "x", 0))
+            self._score_pop_y = getattr(enemy, "y", getattr(self.player, "y", 0)) - 10
+        self._score_pop_last = now
+        # 连续击杀时不逐杀弹字；累计到上限先出一批，其余由 _update_score_fx 在停顿后打出
+        if self._score_pop_acc >= 120:
+            self._flush_score_pop()
+
+    def _flush_score_pop(self):
+        acc = int(getattr(self, "_score_pop_acc", 0) or 0)
+        if acc <= 0:
+            return
+        combo = int(getattr(self, "_score_pop_combo", 0) or 0)
+        try:
+            from ui import FloatingText
+            x = getattr(self, "_score_pop_x", None)
+            y = getattr(self, "_score_pop_y", None)
+            if x is None:
+                x = getattr(self.player, "x", 0)
+            if y is None:
+                y = getattr(self.player, "y", 0) - 30
+            txt = "+%d" % acc
+            if combo >= 3:
+                txt += "  x%d" % combo
+            self.floating_texts.append(FloatingText(
+                x, y, txt, color=(255, 238, 150), lifetime=0.8))
+            if len(self.floating_texts) > 60:
+                del self.floating_texts[:len(self.floating_texts) - 60]
+        except Exception:
+            pass
+        self._score_pop_acc = 0
+        self._score_pop_combo = 0
+
+    def _update_score_fx(self, dt):
+        # HUD 分数脉冲快速衰减
+        p = float(getattr(self, "_score_pulse", 0.0) or 0.0)
+        if p > 0:
+            self._score_pulse = max(0.0, p - dt * 3.4)
+        # 聚合飘字在停顿 0.18s 后兜底打出最后一批
+        acc = int(getattr(self, "_score_pop_acc", 0) or 0)
+        if acc > 0:
+            now = pygame.time.get_ticks() / 1000.0
+            if now - float(getattr(self, "_score_pop_last", 0.0) or 0.0) >= 0.18:
+                self._flush_score_pop()
+
+    def _submit_leaderboard(self, victory=False):
+        """v2.22.13 全球榜上报（幂等）。
+
+        单人 TIMED / ENDLESS 均上报；TIMED 在 _record_race_result 内调用，
+        ENDLESS 在死亡结算 _trigger_multiplayer_game_over 内调用，
+        用 _lb_submitted 防止同一局重复提交。
+        """
+        if getattr(self, "_lb_submitted", False):
+            return
+        try:
+            from config import GameMode
+            if self.config.game_mode not in (GameMode.TIMED, GameMode.ENDLESS):
+                return
+            if getattr(self, "player2", None) is not None:
+                return
+            try:
+                if callable(getattr(self, "is_multiplayer_active", None)) and self.is_multiplayer_active():
+                    return
+            except Exception:
+                pass
+            self._lb_submitted = True
+            from rank_score import build_race_snapshot
+            snap = build_race_snapshot(self, victory=bool(victory))
+            if snap:
+                import leaderboard
+                leaderboard.get_manager().submit(snap, background=True)
+        except Exception:
+            # 上报永远不能阻断游戏结算
             pass
 
     def _settle_race_auto(self):
@@ -4702,6 +4888,8 @@ class PlayingMixin:
         """
         if self.state != GameState.PLAYING:
             return
+        # v2.22.13：无尽模式死亡在此上报（争分夺秒已在 _record_race_result 上报，幂等去重）
+        self._submit_leaderboard(victory=bool(victory))
         self.result_title = title
         # v2.5.6：清理蓄力预瞄状态（避免结算页仍残留预瞄线）
         try:

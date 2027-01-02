@@ -28,6 +28,10 @@ class UiMixin:
         self.screen.fill(VOID_BLACK)
         scale = self.game.scale
         sw = self.game.scaled_width
+        # v2.22.13：非 16:9 屏幕（如手机 16:10）内容区上下有黑边，菜单整体居中，
+        # 避免所有按钮堆在顶部、下方大片空黑。content_oy 是目标像素偏移。
+        _oy = int(getattr(self.game, "content_oy", 0) or 0)
+        _ox = int(getattr(self.game, "content_ox", 0) or 0)
 
         # 绘制菜单背景图（如有）
         bg_img = self.game.assets.get_image("menu_bg", sw, self.game.scaled_height)
@@ -36,19 +40,19 @@ class UiMixin:
 
         # 标题带血红色效果
         title = self.game.font_title.render("丧尸幸存者", True, RED)
-        title_rect = title.get_rect(center=(sw // 2, int(150 * scale)))
+        title_rect = title.get_rect(center=(sw // 2, int(84 * scale) + _oy))
         # 标题阴影
         shadow = self.game.font_title.render("丧尸幸存者", True, DARK_RED)
         self.screen.blit(shadow, (title_rect.x + 3, title_rect.y + 3))
         self.screen.blit(title, title_rect)
 
         subtitle = self.game.font.render("Zombie Survivor", True, GRAY)
-        subtitle_rect = subtitle.get_rect(center=(sw // 2, int(200 * scale)))
+        subtitle_rect = subtitle.get_rect(center=(sw // 2, int(122 * scale) + _oy))
         self.screen.blit(subtitle, subtitle_rect)
 
         # 副标题下方添加氛围描述
         desc = self.game.font_small.render("在无尽的黑暗中，唯有生存才是真理", True, DARK_GRAY)
-        desc_rect = desc.get_rect(center=(sw // 2, int(230 * scale)))
+        desc_rect = desc.get_rect(center=(sw // 2, int(146 * scale) + _oy))
         self.screen.blit(desc, desc_rect)
 
         mouse_pos = pygame.mouse.get_pos()
@@ -56,14 +60,46 @@ class UiMixin:
 
         # 弹窗存在时：菜单按钮仅绘制不响应点击（避免穿透），弹窗最后绘制在最上层
         notice_blocking = bool(getattr(self.game, 'update_notice', None))
+        # v2.22.13：首次昵称弹窗同样屏蔽底层菜单
+        nick_blocking = bool(getattr(self.game, 'nickname_prompt', False))
+
+        # v2.22.13 菜单重排（逻辑分辨率 1280×720）：
+        #   第一行主操作：继续游戏 / 开始游戏 / 全球排行榜（大按钮）
+        #   中部 4 行 × 3 列功能网格（12 项），“退出”固定在最后一行最后一列，
+        #   与其它按钮同样式、同尺寸（红色仅作常规退出语义），不再做成特殊页脚。
+        _oy_d = _oy / max(scale, 0.01)
+        _ox_d = _ox / max(scale, 0.01)
+        _grid_order = [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 10]
+
+        def _menu_rect(i):
+            if i == 0:
+                return 243, 176, 250, 54
+            if i == 1:
+                return 515, 176, 250, 54
+            if i == 14:
+                return 787, 176, 250, 54
+            k = _grid_order.index(i)
+            _col, _row = k % 3, k // 3
+            _bw, _bh, _gx, _gy = 220, 52, 26, 26
+            _x0 = (1280 - (3 * _bw + 2 * _gx)) // 2
+            return (_x0 + _col * (_bw + _gx),
+                    262 + _row * (_bh + _gy), _bw, _bh)
+
         for i, btn in enumerate(self.game.menu_buttons):
-            # 两列布局：左右各6个，列中心对称于屏幕中心640（左380/右700），行距64
-            if i < 7:
-                btn.base_x = 380
-                btn.base_y = 250 + i * 64
-            else:
-                btn.base_x = 700
-                btn.base_y = 250 + (i - 7) * 64
+            _bx, _by, _bw, _bh = _menu_rect(i)
+            btn.base_x = _bx + _ox_d
+            btn.base_y = _by + _oy_d
+            btn.base_w = _bw
+            btn.base_h = _bh
+            # 排行榜主入口用金色；退出恢复普通红色按钮（与网格一致，仅在末格）
+            if i == 10:
+                btn.color = RED
+                btn.hover_color = (214, 74, 74)
+                btn.text_color = WHITE
+            elif i == 14:
+                btn.color = (196, 148, 46)
+                btn.hover_color = (226, 174, 62)
+                btn.text_color = WHITE
             # 继续游戏按钮：无存档时禁用
             if i == 0:
                 btn.enabled = self.game.has_saved_game()
@@ -71,7 +107,7 @@ class UiMixin:
                     btn.color = (80, 80, 80)
                 else:
                     btn.color = CYAN
-            if notice_blocking:
+            if notice_blocking or nick_blocking:
                 btn.draw(self.screen, self.game.font_large, scale)
                 continue
             if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
@@ -127,6 +163,12 @@ class UiMixin:
                     except Exception:
                         pass
                     self.game.state = GameState.GACHA
+                elif i == 14:
+                    # v2.22.13 全球排行榜（单人争分夺秒）
+                    try:
+                        self.game.global_rank_open()
+                    except Exception:
+                        self.game.state = GameState.GLOBAL_RANK
                 elif i == 10:
                     self.game.running = False
                 elif i == 11:
@@ -207,10 +249,10 @@ class UiMixin:
         # 开发者模式入口：版本号连点5次弹出密码框
         dev_rect = pygame.Rect(10, self.game.scaled_height - 34, 300, 30)
         dev_hit = False
-        for te in self.game.touch_events:
+        for te in (self.game.touch_events if not nick_blocking else []):
             if te["type"] == "down" and dev_rect.collidepoint(te["pos"]):
                 dev_hit = True
-        if dev_rect.collidepoint(mouse_pos) and mouse_pressed[0]:
+        if (not nick_blocking) and dev_rect.collidepoint(mouse_pos) and mouse_pressed[0]:
             dev_hit = True
         if dev_hit:
             self.game.dev_click_count += 1
@@ -240,6 +282,125 @@ class UiMixin:
         # 开发者密码输入框
         if self.game.dev_input_active:
             self._draw_dev_password()
+
+    def _draw_nickname_modal(self):
+        """v2.22.13 首次进入强制昵称弹窗（模态，菜单按钮已屏蔽点击）。"""
+        import pygame
+        g = self.game
+        scale = g.scale
+        sw, sh = g.scaled_width, g.scaled_height
+        _oy = int(getattr(g, "content_oy", 0) or 0)
+        _ox = int(getattr(g, "content_ox", 0) or 0)
+        _oy_d = _oy / max(scale, 0.01)
+        _ox_d = _ox / max(scale, 0.01)
+
+        # 首次绘制时唤起系统输入法（安卓弹出软键盘）
+        if getattr(g, "nickname_focus", True) and not getattr(g, "_nick_ime_started", False):
+            try:
+                pygame.key.start_text_input()
+                g._nick_ime_started = True
+            except Exception:
+                pass
+
+        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 170))
+        self.screen.blit(overlay, (0, 0))
+
+        pw, ph = 580, 350
+        px = (1280 - pw) // 2 + _ox_d
+        py = 170 + _oy_d
+        rx, ry, rw, rh = [int(v * scale) for v in (px, py, pw, ph)]
+        pygame.draw.rect(self.screen, (28, 28, 38), (rx, ry, rw, rh), border_radius=14)
+        pygame.draw.rect(self.screen, GOLD, (rx, ry, rw, rh), max(2, int(3 * scale)), border_radius=14)
+
+        def _center(text, y_d, font, color):
+            surf = font.render(text, True, color)
+            self.screen.blit(surf, surf.get_rect(center=(int(640 * scale) + _ox,
+                                                        int(y_d * scale) + _oy)))
+
+        _center("设置你的昵称", 222, g.font_title, GOLD)
+        _center("排行榜将显示这个名字（最多 12 个字）", 276, g.font_small, LIGHT_GRAY)
+
+        # 输入框（设计坐标）
+        fx, fy, fw, fh = 400, 304, 480, 56
+        fscaled = pygame.Rect(int((fx + _ox_d) * scale), int((fy + _oy_d) * scale),
+                              int(fw * scale), int(fh * scale))
+        focused = bool(getattr(g, "nickname_focus", True))
+        pygame.draw.rect(self.screen, (12, 12, 18), fscaled, border_radius=8)
+        pygame.draw.rect(self.screen, GOLD if focused else (90, 90, 105),
+                         fscaled, max(2, int(2 * scale)), border_radius=8)
+
+        draft = getattr(g, "nickname_draft", "") or ""
+        if draft:
+            text_surf = g.font_large.render(draft, True, WHITE)
+        else:
+            text_surf = g.font_large.render("点击输入昵称…", True, (120, 120, 138))
+        tx = fscaled.x + int(16 * scale)
+        ty = fscaled.centery - text_surf.get_height() // 2
+        # 超长时只显示末尾，保证光标可见（仅对真实输入文本裁剪）
+        max_w = fscaled.width - int(40 * scale)
+        if draft and text_surf.get_width() > max_w:
+            while draft and g.font_large.size(draft)[0] > max_w:
+                draft = draft[1:]
+            text_surf = g.font_large.render(draft, True, WHITE)
+        self.screen.blit(text_surf, (tx, ty))
+        if focused and int(pygame.time.get_ticks() / 480) % 2 == 0:
+            # 空文本时光标紧跟占位文字左侧
+            _cursor_x = tx + (text_surf.get_width() if draft else 0) + int(2 * scale)
+            pygame.draw.line(self.screen, GOLD,
+                             (_cursor_x, fscaled.y + int(12 * scale)),
+                             (_cursor_x, fscaled.bottom - int(12 * scale)),
+                             max(1, int(2 * scale)))
+
+        mouse_pos = pygame.mouse.get_pos()
+        mouse_pressed = pygame.mouse.get_pressed()
+        field_hit = self._clicked(fscaled, mouse_pos, mouse_pressed, g.touch_events, "nick_field")
+        if field_hit:
+            g.nickname_focus = True
+            try:
+                pygame.key.start_text_input()
+                g._nick_ime_started = True
+            except Exception:
+                pass
+
+        if getattr(g, "nickname_error", False):
+            _center("昵称不能为空，可点“随机昵称”快速生成", 388, g.font_small, (255, 120, 120))
+        else:
+            _center("昵称保存在本机，之后可在“设置”中修改", 388, g.font_small, (158, 158, 172))
+
+        # 按钮：随机 + 确认（跨帧持久，避免手机按下/抬手分帧导致点不动）
+        rb = self._gr_button(g, "nick_random", 400 + _ox_d, 418 + _oy_d, 210, 52,
+                             "随机昵称", (70, 104, 140), font_size=20)
+        okb = self._gr_button(g, "nick_ok", 630 + _ox_d, 418 + _oy_d, 250, 52,
+                              "确认并进入", (54, 158, 82), font_size=20)
+        rb_hit = rb.update(mouse_pos, mouse_pressed, g.touch_events, scale)
+        ok_hit = okb.update(mouse_pos, mouse_pressed, g.touch_events, scale)
+        if rb_hit:
+            g._randomize_nickname()
+            # 随机后继续保持聚焦，方便玩家在此基础上修改
+            g.nickname_focus = True
+            try:
+                pygame.key.start_text_input()
+                g._nick_ime_started = True
+            except Exception:
+                pass
+        if ok_hit:
+            g._confirm_nickname()
+        rb.draw(self.screen, g.font_large, scale)
+        okb.draw(self.screen, g.font_large, scale)
+
+        # 点击输入框与按钮以外的任意区域（含遮罩）→ 失焦并收起软键盘
+        if not field_hit and not rb_hit and not ok_hit:
+            outside_hit = self._clicked(
+                pygame.Rect(0, 0, sw, sh), mouse_pos, mouse_pressed,
+                g.touch_events, "nick_outside")
+            if outside_hit and getattr(g, "nickname_focus", False):
+                g.nickname_focus = False
+                try:
+                    pygame.key.stop_text_input()
+                    g._nick_ime_started = False
+                except Exception:
+                    pass
 
     def _draw_mode_select(self):
         """模式选择界面"""
@@ -2820,9 +2981,10 @@ class UiMixin:
         mouse_pressed = pygame.mouse.get_pressed()
 
         # ---- v2.20.1：音效/音乐改为拖动条（与 HUD 同一套 Slider 控件）----
+        _nick_block = bool(getattr(self.game, "nickname_prompt", False))
         for _idx, sl in enumerate(getattr(self.game, "settings_sliders", []) or []):
             sl.label = ("音效音量" if _idx == 0 else "音乐音量")
-            if sl.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
+            if (not _nick_block) and sl.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
                 pass   # on_change 回调里已经写配置 + 调音量
             sl.draw(self.screen, self.game.font, scale)
 
@@ -2847,6 +3009,9 @@ class UiMixin:
             elif i == 4:
                 btn.text = f"控制: {'触控' if self.game.config.control_mode == ControlMode.TOUCH else '键控'}"
 
+            if _nick_block:
+                btn.draw(self.screen, self.game.font_large, scale)
+                continue
             if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
                 self.game.logger.info(f"设置按钮 '{btn.text}' 被点击")
                 if i == 0:
@@ -2922,6 +3087,19 @@ class UiMixin:
                         self.game.state = GameState.MENU
 
             btn.draw(self.screen, self.game.font_large, scale)
+
+        # v2.22.13：修改昵称独立入口（不占用 settings_buttons 的 8 项布局与旧测试断言）
+        try:
+            _nick_btn = self._gr_button(self.game, "settings_nick",
+                                        820, 236, 220, 40, "修改昵称",
+                                        (120, 96, 40), font_size=18)
+            if not _nick_block:
+                if _nick_btn.update(mouse_pos, mouse_pressed,
+                                    self.game.touch_events, scale):
+                    self.game.open_nickname_prompt()
+            _nick_btn.draw(self.screen, self.game.font_large, scale)
+        except Exception:
+            pass
 
     def _draw_keymap(self):
         """v2.20.1 按键映射：点一行 → 按一个新键完成绑定（存 data/keybinds.json）
@@ -4773,55 +4951,62 @@ class UiMixin:
                 pass
 
         summary = self.game.records.get_summary()
-        # 【修复】统一基准y，逐行向下累加，不再写死固定坐标
-        base_y = int(280 * scale)
-        line_spacing = int(45 * scale)
-        y = base_y
+        # v2.22.13：结算统计改为「逻辑坐标自上而下流式排版」，按钮位置按实际行数
+        # 动态下移。旧版争分夺秒最多画 5 行排行榜，而按钮固定在 y≈502，排行榜文字
+        # 会压在「死亡详情 / 观看回放 / 返回菜单」上（截图中的重叠问题）。
+        _is_falsegod = bool(getattr(self.game, 'falsegod_executed', False))
+        _is_net = getattr(self.game, "net_role", None) in ("host", "client")
+        ly = 300 if _is_falsegod else (292 if _is_net else 272)  # 逻辑 y（1280x720）
+        _gap = 40
 
-        score_text = self.game.font_large.render(f"最终得分: {self.game.player.score}", True, WHITE)
-        score_rect = score_text.get_rect(center=(sw // 2, y))
-        self.screen.blit(score_text, score_rect)
-        y += line_spacing
+        def _center_line(text, font, color, ylog):
+            _s = font.render(text, True, color)
+            self.screen.blit(_s, _s.get_rect(center=(sw // 2, int(ylog * scale))))
 
-        record_text = self.game.font.render(f"历史最高: {summary['best_score']}  总击杀: {summary['total_kills']}", True, GOLD)
-        record_rect = record_text.get_rect(center=(sw // 2, y))
-        self.screen.blit(record_text, record_rect)
-        y += line_spacing
+        _center_line(f"最终得分: {self.game.player.score}", self.game.font_large, WHITE, ly)
+        ly += _gap
 
-        playtime_text = self.game.font.render(f"总游戏时长: {summary['play_time']}", True, GRAY)
-        playtime_rect = playtime_text.get_rect(center=(sw // 2, y))
-        self.screen.blit(playtime_text, playtime_rect)
-        y += line_spacing
+        _center_line(f"历史最高: {summary['best_score']}  总击杀: {summary['total_kills']}", self.game.font, GOLD, ly)
+        ly += _gap
 
-        wave_text = self.game.font_large.render(f"存活时间: {int(self.game.horde_manager.total_time)}s", True, WHITE)
-        wave_rect = wave_text.get_rect(center=(sw // 2, y))
-        self.screen.blit(wave_text, wave_rect)
-        y += line_spacing
+        _center_line(f"总游戏时长: {summary['play_time']}", self.game.font, GRAY, ly)
+        ly += _gap
+
+        _center_line(f"存活时间: {int(self.game.horde_manager.total_time)}s", self.game.font_large, WHITE, ly)
+        ly += _gap
 
         # v2.2.0 争分夺秒：排行榜展示（历次最高分+剩余倒计时+击杀）
         if self.game.config.game_mode.name == "TIMED":
             lb = self.game.records.get_race_leaderboard()
             race_best = self.game.records.data.get("race_best_score", 0)
-            race_text = self.game.font.render(f"争分夺秒最高分: {race_best}   参与次数: {self.game.records.data.get('race_total_runs', 0)}", True, GOLD)
-            race_rect = race_text.get_rect(center=(sw // 2, y))
-            self.screen.blit(race_text, race_rect)
-            y += line_spacing
-            # 前5名
-            top5 = lb[:5]
-            for i, e in enumerate(top5):
+            _center_line(f"争分夺秒最高分: {race_best}   参与次数: {self.game.records.data.get('race_total_runs', 0)}",
+                         self.game.font, GOLD, ly)
+            ly += _gap
+            # 只展示前 3 名并收紧行距，避免顶到按钮；完整记录可在本地排行榜查看
+            for i, e in enumerate(lb[:3]):
                 _t = e.get("time_left", 0)
                 _line = f"#{i+1} 得分{e.get('score',0)}  剩余{_t}s  击杀{e.get('kills',0)}"
-                _surf = self.game.font.render(_line, True, GRAY if not e.get("victory") else (120, 230, 120))
-                _rect = _surf.get_rect(center=(sw // 2, y))
-                self.screen.blit(_surf, _rect)
-                y += int(30 * scale)
+                _col = GRAY if not e.get("victory") else (120, 230, 120)
+                _center_line(_line, self.game.font_small, _col, ly)
+                ly += 26
+            if len(lb) > 3:
+                _center_line(f"…另有 {len(lb) - 3} 条记录（本地排行榜可查看）",
+                             self.game.font_small, (150, 150, 162), ly)
+                ly += 24
 
         # 成就统计
         unlocked = len(self.game.records.get_unlocked_achievements())
         total_ach = len(self.game.records.get_achievements())
-        ach_text = self.game.font.render(f"成就: {unlocked}/{total_ach}", True, CYAN)
-        ach_rect = ach_text.get_rect(center=(sw // 2, y))
-        self.screen.blit(ach_text, ach_rect)
+        _center_line(f"成就: {unlocked}/{total_ach}", self.game.font, CYAN, ly)
+        ly += 34
+
+        # 按钮：至少保持原版位置（死亡/回放 y=502、返回 y=570），内容更长时整体下移，
+        # 并保证返回按钮底边不超出 720 逻辑高度。
+        _btn1_y = max(500, ly + 12)
+        _btn2_y = _btn1_y + 64
+        if _btn2_y + 46 > 706:
+            _btn2_y = 706 - 46
+            _btn1_y = _btn2_y - 64
 
         # v2.8.0：死亡详情 / 观看回放 按钮
         mouse_pos = pygame.mouse.get_pos()
@@ -4830,6 +5015,9 @@ class UiMixin:
         _rb = self.game.gameover_replay_btn
         _db.visible = True
         _rb.visible = True
+        # v2.22.13：按钮跟随流式内容下移（触摸热区同步）
+        _db.base_y = int(_btn1_y)
+        _rb.base_y = int(_btn1_y)
         if _db.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
             # v2.8.2：进入独立页面（不再用反人类的结算页浮层）
             # v2.9.10 修复：这里原先有一条函数内的局部导入语句，会让
@@ -4853,6 +5041,7 @@ class UiMixin:
         # 返回按钮
         btn = self.game.gameover_back_btn
         btn.visible = True
+        btn.base_y = int(_btn2_y)
         if btn.update(mouse_pos, mouse_pressed, self.game.touch_events, scale):
             # v2.10.5：联机局的"返回"应该回房间，不是踢回主菜单（退房）
             if getattr(self.game, "net_role", None) in ("host", "client"):
@@ -5389,6 +5578,421 @@ class UiMixin:
             self.game.state = GameState.MENU
             self.game.ach_scroll_offset = 0
         btn.draw(self.screen, self.game.font_large, scale)
+
+    # ==================================================================
+    # v2.22.13 全球排行榜（单人争分夺秒）
+    # ==================================================================
+    def _gr_ensure(self):
+        g = self.game
+        defaults = {
+            "gr_diff": "全部", "gr_mode": "TIMED", "gr_scroll": 0, "gr_detail_scroll": 0,
+            "gr_selected": None, "gr_rows": None, "gr_loading": False,
+            "gr_error": None, "gr_loaded_diff": None, "gr_row_rects": [],
+            "gr_list_drag": None, "gr_detail_drag": None,
+            # v2.22.13：按“模式|难度”缓存榜单，打开页面直接用缓存，只有点刷新才联网；
+            # gr_req_id 用于丢弃快速切换时过期线程的结果，避免串数据。
+            "gr_cache": {}, "gr_req_id": 0, "gr_btns": {},
+        }
+        for k, v in defaults.items():
+            if not hasattr(g, k):
+                setattr(g, k, v)
+
+    def _gr_button(self, g, key, x, y, w, h, text, color, font_size=19):
+        """获取/创建跨帧持久的榜单按钮。
+
+        榜单按钮若每帧 new，Button 内部的 touch_pressed/was_pressed 状态无法跨帧保持，
+        手机上“按下→抬手”分属两帧，会导致点击（尤其返回）永远不触发。
+        这里按 key 复用实例，每帧只同步几何与配色。
+        """
+        from ui import Button
+        btns = getattr(g, "gr_btns", None)
+        if not isinstance(btns, dict):
+            btns = {}
+            g.gr_btns = btns
+        b = btns.get(key)
+        if b is None:
+            b = Button(x, y, w, h, text, color=color, font_size=font_size)
+            btns[key] = b
+        b.base_x, b.base_y, b.base_w, b.base_h = x, y, w, h
+        b.color = color
+        try:
+            b.hover_color = tuple(min(255, int(c) + 26) for c in color[:3])
+        except Exception:
+            pass
+        return b
+
+    def _gr_wrap(self, text, font, max_w):
+        lines, cur = [], ""
+        for ch in str(text):
+            if ch == "\n":
+                lines.append(cur); cur = ""; continue
+            if cur and font.size(cur + ch)[0] > max_w:
+                lines.append(cur); cur = ch
+            else:
+                cur += ch
+        if cur:
+            lines.append(cur)
+        return lines or [""]
+
+    def _gr_is_touch(self):
+        g = self.game
+        try:
+            from config import ControlMode
+            if getattr(g.config, "control_mode", None) == ControlMode.TOUCH:
+                return True
+        except Exception:
+            pass
+        # 安卓/Pydroid 即使 control_mode 仍是默认 KEYBOARD，也按触摸处理
+        if getattr(g, "is_android", False):
+            return True
+        return False
+
+    def _gr_gesture(self, g, clip, scroll, state_key, is_touch=None):
+        """统一处理鼠标(PC)/触摸(安卓)拖动滚动；返回 (新scroll, 轻点坐标或None)。
+
+        输入层已把 FINGER 与合成 MOUSE 统一归一化进 g.touch_events，因此优先用它；
+        仅在本帧没有任何事件（PC 按住鼠标但无新事件）时回退到 pygame.mouse 状态，
+        避免安卓默认 KEYBOARD 模式下列表滑不动、点不开。
+        """
+        st = getattr(g, state_key, None)
+        if not isinstance(st, dict):
+            st = {"down": False, "touch": False, "sy": 0, "ss": 0, "moved": False, "id": None}
+            setattr(g, state_key, st)
+        tap = None
+        evs = getattr(g, "touch_events", []) or []
+        used = False
+        for ev in evs:
+            t, p = ev.get("type"), ev.get("pos")
+            if p is None:
+                continue
+            if t == "down" and clip.collidepoint(p):
+                st.update(down=True, touch=True, sy=p[1], ss=scroll,
+                          moved=False, id=ev.get("id"))
+                used = True
+            elif t == "move" and st.get("down"):
+                dy = p[1] - st["sy"]
+                if abs(dy) > 8:
+                    st["moved"] = True
+                scroll = max(0, st["ss"] - dy)
+                used = True
+            elif t == "up" and st.get("down"):
+                if not st.get("moved") and clip.collidepoint(p):
+                    tap = p
+                st["down"] = False
+                used = True
+        if not used:
+            mp = pygame.mouse.get_pressed()
+            mpos = pygame.mouse.get_pos()
+            if mp[0] and not st.get("down") and clip.collidepoint(mpos):
+                st.update(down=True, touch=False, sy=mpos[1], ss=scroll,
+                          moved=False, id=-1)
+            elif mp[0] and st.get("down") and not st.get("touch"):
+                dy = mpos[1] - st["sy"]
+                if abs(dy) > 8:
+                    st["moved"] = True
+                scroll = max(0, st["ss"] - dy)
+            elif (not mp[0]) and st.get("down") and not st.get("touch"):
+                if not st.get("moved") and clip.collidepoint(mpos):
+                    tap = mpos
+                st["down"] = False
+        return scroll, tap
+
+    def _gr_row_view(self, row):
+        import rank_score as rs
+        det = row.get("detail") or {}
+        f = det.get("factors") or {}
+        map_name = det.get("map_name") or "未知地图"
+        char = det.get("character") or "幸存者"
+        ws = det.get("weapons") or []
+        wtext = "/".join(str(w.get("name", "")) for w in ws[:3]) or "—"
+        dur = rs.format_duration(det.get("duration") or row.get("duration") or 0)
+        victory = det.get("victory")
+        state_txt = "已完成" if victory else "挑战结束"
+        line1 = f"{row.get('player','幸存者')}"
+        line2 = (f"原始 {row.get('score',0)}　击杀 {row.get('kills',0)}　"
+                 f"{row.get('difficulty','普通')} · {map_name}")
+        line3 = f"{char}｜{wtext}｜{dur}｜{state_txt}"
+        return line1, line2, line3, f.get("rank_score", row.get("rank_score", 0))
+
+    def _gr_detail_lines(self, row):
+        import rank_score as rs
+        det = row.get("detail") or {}
+        f = det.get("factors") or {}
+        L = []
+        L.append(("n", f"原始得分 {row.get('score',0)}　总击杀 {row.get('kills',0)}　"
+                       f"时长 {rs.format_duration(det.get('duration') or row.get('duration') or 0)}"))
+        L.append(("n", f"难度 {f.get('difficulty', row.get('difficulty','普通'))}　"
+                       f"地图 {det.get('map_name','未知')}　角色 {det.get('character','-')}　"
+                       f"{'主动完成' if det.get('victory') else '倒计时结束'}"))
+        if f:
+            L.append(("g", "总分系数（总分=得分×难度×地图×时间×击杀效率×角色武器×完成）："))
+            L.append(("n", f"难度×{f.get('difficulty_mult')}　地图×{f.get('map_mult')}　"
+                           f"时间×{f.get('time_mult')}（{f.get('time_basis','')}）　"
+                           f"击杀效率×{f.get('kill_mult')}"))
+            L.append(("n", f"角色+{f.get('character_bonus')}　武器+{f.get('weapon_bonus')}"
+                           f"（稀有武器 {f.get('premium_weapons',0)} 把 / 武器总等级 "
+                           f"{f.get('weapon_level_sum',0)}）　完成×{f.get('victory_mult')}"))
+        kills = det.get("kills") or []
+        if kills:
+            L.append(("g", "击杀构成（Boss / 士兵 / 精英 / 普通僵尸）："))
+            groups = [("Boss", lambda k: k.get("category") == "boss"),
+                      ("公约士兵", lambda k: k.get("category") == "soldier"),
+                      ("精英", lambda k: k.get("category") == "elite"),
+                      ("普通僵尸", lambda k: k.get("category") == "zombie")]
+            for gname, pred in groups:
+                items = [k for k in kills if pred(k)]
+                if not items:
+                    continue
+                L.append(("h", f"【{gname}】"))
+                L.append(("n", "　".join(f"{k.get('name')}×{k.get('count')}" for k in items)))
+        ws = det.get("weapons") or []
+        if ws:
+            L.append(("g", "持有武器："))
+            L.append(("n", "　".join(f"{w.get('name')} Lv.{w.get('level')}" for w in ws)))
+        sk = det.get("skills") or []
+        if sk:
+            L.append(("g", "持有技能："))
+            L.append(("n", "　".join(f"{s.get('name')} Lv.{s.get('level')}" for s in sk)))
+        st = det.get("stats") or {}
+        if st:
+            L.append(("g", "战斗统计："))
+            L.append(("n", f"伤害输出 {st.get('damage_dealt',0)}　承受 {st.get('damage_taken',0)}　"
+                           f"射击 {st.get('shots_fired',0)}　暴击 {st.get('critical_hits',0)}"))
+            L.append(("n", f"闪避 {st.get('dodges',0)}　技能释放 {st.get('skills_used',0)}　"
+                           f"武器收集 {st.get('weapons_collected',0)}　宝箱 {st.get('chests_opened',0)}　"
+                           f"坚守尸潮 {st.get('hordes_survived',0)}"))
+        if not det:
+            L.append(("n", "该成绩来自旧版本上传，暂无详细战绩明细。"))
+        return L
+
+    def _gr_row_card(self, row, i, w, h, s):
+        """把一行榜单渲染成静态 Surface 并缓存，避免每帧重复 font.render（手机卡顿主因）。"""
+        g = self.game
+        rows_id = id(g.gr_rows)
+        cache = getattr(g, "_gr_card_cache", None)
+        if not isinstance(cache, dict) or getattr(g, "_gr_card_rows_id", None) != rows_id:
+            cache = {}
+            g._gr_card_cache = cache
+            g._gr_card_rows_id = rows_id
+        key = (id(row), i, int(w), int(h), round(s, 3))
+        surf = cache.get(key)
+        if surf is not None:
+            return surf
+        surf = pygame.Surface((max(1, int(w)), max(1, int(h))))
+        bg = (34, 38, 52) if i % 2 == 0 else (28, 31, 44)
+        pygame.draw.rect(surf, bg, surf.get_rect(), border_radius=8)
+        border_col = GOLD if i < 3 else (70, 76, 96)
+        pygame.draw.rect(surf, border_col, surf.get_rect(),
+                         max(1, int(2 * s)), border_radius=8)
+        rank_col = [GOLD, LIGHT_GRAY, ORANGE][i] if i < 3 else GRAY
+        surf.blit(g.font_large.render(f"#{i + 1}", True, rank_col),
+                  (int(14 * s), int(27 * s)))
+        l1, l2, l3, rscore = self._gr_row_view(row)
+        surf.blit(g.font.render(l1, True, WHITE), (int(80 * s), int(8 * s)))
+        surf.blit(g.font_small.render(l2, True, LIGHT_GRAY), (int(80 * s), int(37 * s)))
+        surf.blit(g.font_small.render(l3, True, (170, 180, 200)),
+                  (int(80 * s), int(59 * s)))
+        rs_surf = g.font_large.render(f"{rscore:,}", True, GOLD)
+        surf.blit(rs_surf, (surf.get_width() - rs_surf.get_width() - int(16 * s),
+                            int(27 * s)))
+        cache[key] = surf
+        return surf
+
+    def _draw_global_rank(self):
+        from ui import Button
+        import rank_score as rs
+        self._gr_ensure()
+        g = self.game
+        s = g.scale
+        sw, sh = g.scaled_width, g.scaled_height
+        self.screen.fill(VOID_BLACK)
+
+        is_endless = (getattr(g, "gr_mode", "TIMED") == "ENDLESS")
+        mode_title = "无尽模式（仅单人）" if is_endless else "争分夺秒（单人）"
+        title = g.font_title.render(f"全球排行榜 · {mode_title}", True, GOLD)
+        self.screen.blit(title, title.get_rect(center=(sw // 2, int(32 * s))))
+        sub = g.font_small.render(
+            "按综合总分排序：得分×难度×地图×时间×击杀效率×角色武器×完成；无尽榜仅统计单人模式；点击条目看完整战绩",
+            True, LIGHT_GRAY)
+        self.screen.blit(sub, sub.get_rect(center=(sw // 2, int(66 * s))))
+
+        mp = pygame.mouse.get_pos()
+        mb = pygame.mouse.get_pressed()
+
+        # 底部返回按钮（持久实例，详情页也复用；必须跨帧保留触摸状态）
+        back = self._gr_button(g, "gr_back", 540, 660, 200, 42,
+                               "返回菜单", DARK_RED, 21)
+
+        # 详情覆盖层：只处理“关闭/返回”，不响应背后的筛选，避免穿透
+        if g.gr_selected is not None:
+            if back.update(mp, mb, g.touch_events, s):
+                g.gr_selected = None
+                g.state = GameState.MENU
+            self._gr_draw_detail(g.gr_selected, s, sw, sh, back)
+            return
+
+        # 模式切换：争分夺秒 / 无尽模式（仅单人；各自独立缓存，切换不重复联网）
+        modes = [("TIMED", "争分夺秒"), ("ENDLESS", "无尽·单人")]
+        mx = 40
+        for mkey, mlabel in modes:
+            active = (getattr(g, "gr_mode", "TIMED") == mkey)
+            col = GOLD if active else (60, 90, 140)
+            b = self._gr_button(g, "gr_mode_" + mkey, mx, 78, 150, 30,
+                                mlabel, col, 19)
+            if b.update(mp, mb, g.touch_events, s):
+                if getattr(g, "gr_mode", "TIMED") != mkey:
+                    g.gr_mode = mkey
+                    g.gr_scroll = 0
+                    g.gr_detail_scroll = 0
+                    g.gr_selected = None
+                    g.gr_start_load(mode=mkey, force=False)
+            b.draw(self.screen, g.font, s)
+            mx += 160
+
+        # 难度筛选 + 刷新（刷新才强制重新下载；打开/切页优先用缓存）
+        diffs = ["全部", "普通", "困难", "地狱"]
+        tx = 40
+        for d in diffs:
+            col = GOLD if g.gr_diff == d else (60, 90, 140)
+            b = self._gr_button(g, "gr_diff_" + d, tx, 114, 88, 30,
+                                d, col, 19)
+            if b.update(mp, mb, g.touch_events, s):
+                if g.gr_diff != d:
+                    g.gr_diff = d
+                    g.gr_scroll = 0
+                    g.gr_start_load(diff=d, force=False)
+            b.draw(self.screen, g.font, s)
+            tx += 98
+        refresh = self._gr_button(g, "gr_refresh", sw // s - 190, 114, 150, 30,
+                                  "刷新榜单", GREEN, 19)
+        if refresh.update(mp, mb, g.touch_events, s):
+            g.gr_start_load(force=True)
+        refresh.draw(self.screen, g.font, s)
+
+        if back.update(mp, mb, g.touch_events, s):
+            g.gr_selected = None
+            g.state = GameState.MENU
+
+        # 列表视口（底部给返回按钮留位）
+        view = pygame.Rect(int(36 * s), int(152 * s), int((1280 - 72) * s), int(498 * s))
+        g.gr_row_rects = []
+        is_touch = self._gr_is_touch()
+        g.gr_scroll, tap = self._gr_gesture(g, view, g.gr_scroll, "gr_list_drag", is_touch)
+
+        if g.gr_loading:
+            msg = g.font_large.render("正在加载全球榜单…", True, LIGHT_GRAY)
+            self.screen.blit(msg, msg.get_rect(center=(sw // 2, int(380 * s))))
+        elif g.gr_error:
+            msg = g.font.render(g.gr_error, True, RED)
+            self.screen.blit(msg, msg.get_rect(center=(sw // 2, int(360 * s))))
+        elif not g.gr_rows:
+            _tip = "还没有成绩，去单人无尽模式打一局吧（分屏/多人不计入）！" if is_endless else "还没有成绩，去单人争分夺秒打一局吧！"
+            msg = g.font.render(_tip, True, LIGHT_GRAY)
+            self.screen.blit(msg, msg.get_rect(center=(sw // 2, int(360 * s))))
+        else:
+            rows = g.gr_rows
+            row_h, gap = int(80 * s), int(8 * s)
+            content_h = len(rows) * (row_h + gap)
+            max_scroll = max(0, content_h - view.height)
+            g.gr_scroll = min(g.gr_scroll, max_scroll)
+            old_clip = self.screen.get_clip()
+            self.screen.set_clip(view)
+            y = view.y - g.gr_scroll
+            for i, row in enumerate(rows):
+                rect = pygame.Rect(view.x, y, view.width, row_h)
+                if rect.bottom < view.y or rect.top > view.bottom:
+                    y += row_h + gap
+                    continue
+                # 静态卡片缓存：滚动时仅 blit，不再逐帧排版/渲染文字
+                card = self._gr_row_card(row, i, view.width, row_h, s)
+                self.screen.blit(card, (rect.x, rect.y))
+                g.gr_row_rects.append((rect, i))
+                y += row_h + gap
+            self.screen.set_clip(old_clip)
+            # 滚动条
+            if content_h > view.height:
+                bar_h = max(30, int(view.height * view.height / content_h))
+                ratio = g.gr_scroll / max(1, max_scroll)
+                bar_y = view.y + ratio * (view.height - bar_h)
+                pygame.draw.rect(self.screen, GRAY,
+                                 (view.right - int(8 * s), bar_y, int(5 * s), bar_h),
+                                 border_radius=3)
+            # 轻点行 → 详情
+            if tap is not None:
+                for rect, idx in g.gr_row_rects:
+                    if rect.collidepoint(tap):
+                        g.gr_selected = g.gr_rows[idx]
+                        g.gr_detail_scroll = 0
+                        break
+
+        back.draw(self.screen, g.font, s)
+
+    def _gr_draw_detail(self, row, s, sw, sh, back_btn):
+        from ui import Button
+        g = self.game
+        panel = pygame.Rect(int(40 * s), int(92 * s), int(1200 * s), int(556 * s))
+        # 半透明遮罩按分辨率缓存，避免每帧新建全屏 Surface
+        overlay = getattr(g, "_gr_overlay", None)
+        if overlay is None or overlay.get_size() != (sw, sh):
+            overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 222))
+            g._gr_overlay = overlay
+        self.screen.blit(overlay, (0, 0))
+        pygame.draw.rect(self.screen, (26, 29, 42), panel, border_radius=12)
+        pygame.draw.rect(self.screen, GOLD, panel, max(2, int(2 * s)), border_radius=12)
+
+        title = g.font_large.render(
+            f"战绩详情 · {row.get('player','幸存者')}　总分 {row.get('rank_score', row.get('score',0)):,}",
+            True, GOLD)
+        self.screen.blit(title, (panel.x + int(20 * s), panel.y + int(14 * s)))
+        close = self._gr_button(g, "gr_close", 1140, 104, 72, 34,
+                                 "关闭", DARK_RED, 19)
+        if close.update(pygame.mouse.get_pos(), pygame.mouse.get_pressed(), g.touch_events, s):
+            g.gr_selected = None
+        close.draw(self.screen, g.font, s)
+
+        content = pygame.Rect(panel.x + int(20 * s), panel.y + int(60 * s),
+                              panel.width - int(40 * s), panel.height - int(78 * s))
+        is_touch = self._gr_is_touch()
+        g.gr_detail_scroll, _ = self._gr_gesture(
+            g, content, g.gr_detail_scroll, "gr_detail_drag", is_touch)
+
+        # 排版并渲染成静态 Surface 列表，按“记录+宽度+缩放”缓存，
+        # 滚动时只 blit 可见区域，避免每帧对几十行逐字 font.size + font.render。
+        ckey = (id(row), int(content.width), round(s, 3))
+        cache = getattr(g, "_gr_detail_cache", None)
+        if not isinstance(cache, dict) or cache.get("key") != ckey:
+            laid = []
+            y_cursor = 0
+            for kind, text in self._gr_detail_lines(row):
+                font = g.font if kind in ("h", "g") else g.font_small
+                color = {"h": GOLD, "g": AMBER, "n": LIGHT_GRAY}[kind]
+                lh = font.get_height() + (6 if kind in ("h", "g") else 3)
+                for ln in self._gr_wrap(text, font, content.width - int(8 * s)):
+                    laid.append((font.render(ln, True, color), y_cursor))
+                    y_cursor += lh
+            cache = {"key": ckey, "items": laid, "h": y_cursor}
+            g._gr_detail_cache = cache
+        items = cache["items"]
+        content_h = cache["h"]
+        max_scroll = max(0, content_h - content.height)
+        g.gr_detail_scroll = min(g.gr_detail_scroll, max_scroll)
+
+        old_clip = self.screen.get_clip()
+        self.screen.set_clip(content)
+        for surf, yy in items:
+            self.screen.blit(surf, (content.x + int(4 * s),
+                                    content.y + yy - g.gr_detail_scroll))
+        self.screen.set_clip(old_clip)
+        if content_h > content.height:
+            bar_h = max(30, int(content.height * content.height / content_h))
+            ratio = g.gr_detail_scroll / max(1, max_scroll)
+            bar_y = content.y + ratio * (content.height - bar_h)
+            pygame.draw.rect(self.screen, GRAY,
+                             (content.right - int(8 * s), bar_y, int(5 * s), bar_h),
+                             border_radius=3)
+        # 底部返回菜单（覆盖在遮罩之上，保证可见可点）
+        back_btn.draw(self.screen, g.font, s)
 
     def _draw_skill_tree(self):
         """绘制技能树界面"""

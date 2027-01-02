@@ -215,6 +215,84 @@ class TargetMixin:
                 pass
         return hits
 
+    def _damage_parked_vehicles_near(self, x, y, radius, damage, owner=None,
+                                     enemy_world=False, damage_type="explosion"):
+        """爆炸物波及「停放中的中立载具」（v3.0.0）。
+
+        背景：v2.22.10 司机下车后载具留在 parked_vehicles，但此前没有任何伤害
+        入口遍历它——敌方炮击 / 导弹落在车上完全不掉耐久，_update_parked_vehicles
+        里的“损毁移除”成为死代码。
+
+        归属规则（避免玩家用自己的爆炸误炸刚停下的车）：
+        - enemy_world=True：敌方世界事件炮击（无主），可摧毁任意停放车；
+        - 玩家 / PvP owner：只伤「敌对阵营玩家」停放的车；自己 / 同队的车跳过；
+          缺少 parked_by 归属信息的旧车保守跳过。
+        返回命中的载具数。
+        """
+        try:
+            lst = getattr(self, "parked_vehicles", None)
+            if not isinstance(lst, list) or not lst:
+                return 0
+            radius = float(radius or 0.0)
+            damage = float(damage or 0.0)
+            if radius <= 0 or damage <= 0:
+                return 0
+            _my_team = None
+            if owner is not None and hasattr(owner, "team_id"):
+                _my_team = int(getattr(owner, "team_id", 0) or 0)
+            try:
+                from ui_pkg.fx import DamageNumber
+            except Exception:
+                DamageNumber = None
+            hits = 0
+            for veh in list(lst):
+                try:
+                    if veh is None or not getattr(veh, "alive", False):
+                        continue
+                    vx = float(getattr(veh, "x", x))
+                    vy = float(getattr(veh, "y", y))
+                    d = math.hypot(vx - float(x), vy - float(y))
+                    vr = float(getattr(veh, "collision_radius",
+                                       getattr(veh, "size", 24)) or 24)
+                    if d > radius + vr:
+                        continue
+                    if not enemy_world:
+                        parked_by = getattr(veh, "parked_by", None)
+                        if owner is None or parked_by is None:
+                            # 无法确认是敌方载具：保守不炸，避免误伤自己的停车
+                            continue
+                        if _my_team is not None and int(
+                                getattr(parked_by, "team_id", 0) or 0) == _my_team:
+                            continue  # 自己 / 同队停放的车，不被己方爆炸波及
+                    fall = max(0.35, 1.0 - d / max(1.0, radius))
+                    applied = veh.take_damage(damage * fall, damage_type=damage_type)
+                    hits += 1
+                    if DamageNumber is not None:
+                        try:
+                            self.damage_numbers.append(
+                                DamageNumber(vx, vy, int(applied or damage * fall),
+                                             damage_type=damage_type))
+                        except Exception:
+                            pass
+                    if not getattr(veh, "alive", False):
+                        try:
+                            self.particles.spawn_explosion(vx, vy, (255, 120, 40), 42)
+                            self.camera.shake(10, 0.4)
+                        except Exception:
+                            pass
+                        try:
+                            from ui import FloatingText
+                            self.floating_texts.append(FloatingText(
+                                vx, vy - 50, "载具被摧毁!", color=(255, 90, 70),
+                                lifetime=1.8))
+                        except Exception:
+                            pass
+                except Exception:
+                    continue
+            return hits
+        except Exception:
+            return 0
+
     def _support_area_hit(self, x, y, radius, base, owner=None, angle=None,
                           half_arc=None, scale_by_dist=False, status_kind=None,
                           status_duration=None, freeze=0.0, stun=0.0,

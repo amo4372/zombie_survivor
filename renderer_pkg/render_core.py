@@ -203,6 +203,12 @@ class RenderCore:
             self._draw_records()
         elif state == GameState.ACHIEVEMENTS:
             self._draw_achievements()
+        elif state == GameState.GLOBAL_RANK:
+            try:
+                self._draw_global_rank()
+            except Exception:
+                # 榜单页任何绘制异常都安全退回主菜单，避免卡死渲染循环
+                self.game.state = GameState.MENU
         elif state == GameState.MODE_SELECT:
             self._draw_mode_select()
         elif state == GameState.DIFFICULTY_SELECT:
@@ -250,6 +256,14 @@ class RenderCore:
         elif state == GameState.RUNE_VIEW:
             self._draw_playing()
             self._draw_rune_view()
+
+        # v2.22.13：首次昵称弹窗全局最上层（菜单/设置均可弹出）
+        if getattr(self.game, "nickname_prompt", False):
+            try:
+                self._draw_nickname_modal()
+            except Exception:
+                import traceback
+                traceback.print_exc()
 
         # v2.8.5：数据编辑模式角标（提醒当前不会自动更新数据库）
         self._draw_edit_mode_badge()

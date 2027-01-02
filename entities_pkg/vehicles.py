@@ -226,17 +226,20 @@ class Vehicle:
         return not self.dead
 
     def take_damage(self, dmg, damage_type="melee"):
-        """载具专属血条。武直无视近战；减伤装甲生效；不应用回血"""
+        """载具专属血条。武直无视近战；减伤装甲生效；不应用回血。
+        返回本次实际扣除的耐久（车毁时按剩余血量封顶），供伤害数字/统计使用。"""
         if self.dead:
-            return
+            return 0.0
         if self.immune_melee and damage_type in ("melee", "bite"):
-            return
-        dmg = max(0, dmg * (1.0 - self.armor_reduction))
+            return 0.0
+        dmg = max(0.0, dmg * (1.0 - self.armor_reduction))
+        _before = float(self.hp)
         self.hp -= dmg
         self.shake_timer = 0.2
         if self.hp <= 0:
             self.hp = 0
             self.dead = True
+        return max(0.0, _before - float(self.hp))
 
     def update(self, dt):
         if self.dead:

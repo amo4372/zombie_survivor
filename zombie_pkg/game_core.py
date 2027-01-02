@@ -333,8 +333,17 @@ class GameCore:
     def __init__(self):
         self.logger = logger
         try:
+            # v3.0.0：在 pygame.init 前设置音频参数，buffer 加大到 1024 减少手机爆音
+            try:
+                pygame.mixer.pre_init(44100, -16, 2, 1024)
+            except Exception:
+                pass
             pygame.init()
-            pygame.mixer.init()
+            pygame.mixer.init(44100, -16, 2, 1024)
+            try:
+                pygame.mixer.set_num_channels(32)
+            except Exception:
+                pass
             logger.info("Pygame初始化成功")
         except Exception as e:
             logger.log_exception(e)
@@ -770,6 +779,21 @@ class GameCore:
 
         # 全局记录系统
         self.records = GameRecords(base_path)
+        # v2.22.13：首次进入强制设置昵称（全球排行榜署名，避免全是“幸存者”）
+        try:
+            import rank_score as _rs
+            self.nickname_prompt = not _rs.has_player_name(self)
+        except Exception:
+            self.nickname_prompt = False
+        self.nickname_draft = ""
+        self.nickname_focus = True
+        self._nick_ime_started = False
+        self._nick_error = False
+        # v2.22.13：Boss 出场横幅去重 + 红暗角缓存
+        self._boss_intro_seen = set()
+        self._boss_intro_name = None
+        self._boss_intro_until = 0
+        self._pressure_vig_cache = {}
         # 首张故事地图默认解锁（供局外直接选图）
         try:
             if not self.records.is_map_unlocked(MapType.SCHOOL.name):
@@ -2883,6 +2907,12 @@ class GameCore:
                             if _p.hp <= 0:
                                 _p.hp = 0
                                 _p.alive = False
+                            # v2.22.13：毒圈持续伤害直接扣血（不走 take_damage），
+                            # 清掉此前的 PvP 玩家击杀归因，避免圈外毒伤被算成玩家击杀。
+                            try:
+                                _p._last_hit_by_player = False
+                            except Exception:
+                                pass
                             try:
                                 self.floating_texts.append(FloatingText(
                                     _p.x + random.uniform(-12, 12), _p.y - 24,
@@ -3362,6 +3392,13 @@ class GameCore:
             except Exception as _e:
                 logger.warning(f"退出保存失败: {_e}")
         pygame.quit()
+        # Pydroid3/安卓上 sys.exit 有时只结束 Python 线程、SDL 活动仍挂着，
+        # 表现为点了“退出”画面停在菜单、触摸无响应。安卓收尾后强制结束进程。
+        if getattr(self, "is_android", False):
+            try:
+                os._exit(0)
+            except Exception:
+                pass
         try:
             sys.exit(0)
         except:

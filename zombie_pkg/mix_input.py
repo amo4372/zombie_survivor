@@ -273,6 +273,13 @@ class InputMixin:
         mouse_pos = pygame.mouse.get_pos()
         mouse_pressed = pygame.mouse.get_pressed()
 
+        # v2.22.13：首次昵称弹窗打开时，吞掉所有原始键盘/文本事件，
+        # 只交给昵称输入框，避免回车/ESC/快捷键穿透到主菜单。
+        if getattr(self, "nickname_prompt", False):
+            self._handle_nickname_events(all_events)
+            all_events.clear()
+            return
+
         # 开发者模式：密码输入 / 局内面板开关
         self._handle_dev_keys(all_events)
 
@@ -617,7 +624,7 @@ class InputMixin:
         # 菜单/设置/教程/剧情资料库/难度选择的滚轮和触摸滚动
                 # v2.9.2：新页面（回放列表 / 分阶段开局三个页面）此前**没进这个分支**，
         # 导致这些页面里的按钮全部点不动——鼠标点击事件根本走不到 handler。
-        if self.state in (GameState.MENU, GameState.SETTINGS, GameState.TUTORIAL, GameState.RECORDS, GameState.STORY_ARCHIVE, GameState.CODEX, GameState.MODE_SELECT, GameState.DIFFICULTY_SELECT, GameState.MOD_MANAGER, GameState.KEYMAP, GameState.ACHIEVEMENTS, GameState.UPDATE, GameState.UPDATE_NOTES, GameState.EQUIP_SELECT, GameState.GACHA, GameState.SLOT_MACHINE,
+        if self.state in (GameState.MENU, GameState.SETTINGS, GameState.TUTORIAL, GameState.RECORDS, GameState.STORY_ARCHIVE, GameState.CODEX, GameState.MODE_SELECT, GameState.DIFFICULTY_SELECT, GameState.MOD_MANAGER, GameState.KEYMAP, GameState.ACHIEVEMENTS, GameState.GLOBAL_RANK, GameState.UPDATE, GameState.UPDATE_NOTES, GameState.EQUIP_SELECT, GameState.GACHA, GameState.SLOT_MACHINE,
                   getattr(GameState, 'REPLAY_LIST', None),
                   getattr(GameState, 'MAP_SELECT', None),
                   getattr(GameState, 'WEAPON_SELECT_P1', None),
@@ -683,6 +690,11 @@ class InputMixin:
                         self.mod_manager_scroll = max(0, self.mod_manager_scroll - event.y * 40)
                     elif self.state == GameState.ACHIEVEMENTS:
                         self.ach_scroll_offset = max(0, self.ach_scroll_offset - event.y * 40)
+                    elif self.state == GameState.GLOBAL_RANK:
+                        if getattr(self, "gr_selected", None) is not None:
+                            self.gr_detail_scroll = max(0, getattr(self, "gr_detail_scroll", 0) - event.y * 40)
+                        else:
+                            self.gr_scroll = max(0, getattr(self, "gr_scroll", 0) - event.y * 40)
                     elif self.state == GameState.UPDATE_NOTES:
                         if hasattr(self, '_update_notes_panel') and self._update_notes_panel:
                             self._update_notes_panel.handle_wheel(event.y)
@@ -875,6 +887,79 @@ class InputMixin:
 
     # ================= 开发者测试模式 =================
     # v2.9.23：地图编辑器已独立为 tools/map_editor_standalone.py，游戏内无入口
+    def _handle_nickname_events(self, events):
+        """首次昵称弹窗的文本输入（TEXTINPUT 走系统输入法，含中文候选）。"""
+        for ev in events:
+            if ev.type == pygame.QUIT:
+                self.running = False
+                continue
+            if ev.type == pygame.TEXTINPUT:
+                if getattr(self, "nickname_focus", True):
+                    if len(getattr(self, "nickname_draft", "") or "") < 12:
+                        self.nickname_draft = (self.nickname_draft or "") + ev.text
+            elif ev.type == pygame.KEYDOWN:
+                if ev.key == pygame.K_BACKSPACE:
+                    # 失焦（已收起软键盘）时不再改草稿
+                    if getattr(self, "nickname_focus", True):
+                        self.nickname_draft = (self.nickname_draft or "")[:-1]
+                elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    self._confirm_nickname()
+                elif ev.key == pygame.K_ESCAPE:
+                    # 昵称必填，ESC 只收起输入法，不允许跳过
+                    self.nickname_focus = False
+                    try:
+                        pygame.key.stop_text_input()
+                    except Exception:
+                        pass
+
+    def _confirm_nickname(self):
+        import rank_score as rs
+        name = (getattr(self, "nickname_draft", "") or "").strip()
+        if not name:
+            self.nickname_error = True
+            return False
+        if rs.set_player_name(self, name):
+            self.nickname_prompt = False
+            self.nickname_error = False
+            self.nickname_focus = False
+            self._nick_ime_started = False
+            try:
+                pygame.key.stop_text_input()
+            except Exception:
+                pass
+            try:
+                self.logger.info(f"玩家设置排行榜昵称: {name}")
+            except Exception:
+                pass
+            return True
+        self.nickname_error = True
+        return False
+
+    def _randomize_nickname(self):
+        import rank_score as rs
+        self.nickname_draft = rs.random_player_name()
+        self.nickname_error = False
+        self.nickname_focus = True
+        try:
+            pygame.key.start_text_input()
+            self._nick_ime_started = True
+        except Exception:
+            pass
+
+    def open_nickname_prompt(self):
+        """设置页“修改昵称”入口：回填当前昵称并弹出模态。"""
+        import rank_score as rs
+        self.nickname_draft = rs._raw_player_name(self) or ""
+        self.nickname_prompt = True
+        self.nickname_error = False
+        self.nickname_focus = True
+        self._nick_ime_started = False
+        try:
+            pygame.key.start_text_input()
+            self._nick_ime_started = True
+        except Exception:
+            pass
+
     def _handle_dev_keys(self, events):
         """处理开发者密码输入与局内调试面板开关（键盘）"""
         # v2.22.0：保存面板（命名输入）优先级最高 —— 开着它时不吃别的按键

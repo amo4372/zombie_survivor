@@ -244,6 +244,9 @@ class FloatingText:
         self.max_lifetime = lifetime
         self.vy = -1.5
         self._surf_cache = None
+        # v2.22.13：归属玩家（如草丛“隐蔽”提示）。渲染层按视口阵营过滤，
+        # 避免隐身者的飘字在敌方分屏视口泄露位置；None 表示全局可见。
+        self.owner = None
 
     def update(self, dt):
         self.y += self.vy * dt * 60

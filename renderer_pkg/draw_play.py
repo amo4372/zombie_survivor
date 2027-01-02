@@ -155,6 +155,11 @@ class PlayMixin:
         # v2.8.0 打击反馈：命中标记 + 受伤红晕
         self._draw_hit_markers()
         self._draw_damage_feedback()
+        # v2.22.13：倒计时/Boss 压迫感（全屏视口）
+        try:
+            self._draw_pressure_fx(self.screen.get_rect(), self.game.scale, self.game.player)
+        except Exception:
+            pass
 
     def _draw_slot_upgrade_selector(self, tag, sel):
         """把某槽位的升级选卡器画进它自己的视口矩形（v2.22.6）。
@@ -216,6 +221,164 @@ class PlayMixin:
         # 坐标」，于是 P2 的预瞄线被画到了左半屏 —— 也就是 P1 能看见 P2 的预瞄线。
         # 该绘制属于重复且漏出视口，直接移除即可（P2 预瞄仍由视口内那次绘制负责）。
 
+
+    def _floating_text_visible(self, ft, viewer):
+        """v2.22.13：带 owner 的飘字（隐蔽/折光解除）按视口阵营过滤。"""
+        owner = getattr(ft, "owner", None)
+        if owner is None:
+            return True
+        try:
+            return bool(self.game._player_visible_to(owner, viewer))
+        except Exception:
+            return True
+
+    def _pressure_vignette(self, w, h):
+        """缓存的红色边缘暗角（外圈最强、向内衰减），用 set_alpha 调脉冲强度。"""
+        g = self.game
+        cache = getattr(g, "_pressure_vig_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            g._pressure_vig_cache = cache
+        ck = (max(2, int(w)), max(2, int(h)))
+        surf = cache.get(ck)
+        if surf is not None:
+            return surf
+        w, h = ck
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        steps = 20
+        bw = max(2, int(min(w, h) * 0.014))
+        for i in range(steps):
+            t = i / max(1, steps - 1)
+            a = int(150 * ((1.0 - t) ** 1.7))
+            d = i * bw
+            if d * 2 >= min(w, h):
+                break
+            pygame.draw.rect(surf, (196, 16, 16, a), (d, d, w - 2 * d, bw))
+            pygame.draw.rect(surf, (196, 16, 16, a), (d, h - d - bw, w - 2 * d, bw))
+            pygame.draw.rect(surf, (196, 16, 16, a), (d, d, bw, h - 2 * d))
+            pygame.draw.rect(surf, (196, 16, 16, a), (w - d - bw, d, bw, h - 2 * d))
+        cache[ck] = surf
+        if len(cache) > 12:
+            for k in list(cache.keys())[:-12]:
+                cache.pop(k, None)
+        return surf
+
+    def _draw_pressure_fx(self, rect, scale, owner):
+        """v2.22.13：争分夺秒倒计时压迫感 + Boss 出场/在场压迫感。
+
+        单机全屏与分屏每个视口各调用一次；所有几何相对 rect（视口）。
+        """
+        try:
+            import pressure_fx as pf
+            from config import GameMode
+            g = self.game
+            if not g or not getattr(g, "world", None):
+                return
+            w, h = max(2, rect.width), max(2, rect.height)
+            now_ms = pygame.time.get_ticks()
+            now_s = now_ms / 1000.0
+
+            # ---- 1) 倒计时紧迫度 ----
+            level, base_alpha = 0, 0.0
+            hm = getattr(g, "horde_manager", None)
+            if getattr(g.config, "game_mode", None) == GameMode.TIMED and hm is not None:
+                left = getattr(hm, "race_time_left", None)
+                if left is None:
+                    try:
+                        _tt, _ = hm.get_time_display()
+                        _m, _s = str(_tt).split(":")
+                        left = int(_m) * 60 + int(_s)
+                    except Exception:
+                        left = None
+                level, base_alpha = pf.timer_urgency(left)
+
+            # ---- 2) 最近的存活 Boss ----
+            boss = None
+            bdist = 1e18
+            bhp = 1.0
+            for e in getattr(g, "enemies", []) or []:
+                if not getattr(e, "is_boss", False):
+                    continue
+                if float(getattr(e, "hp", 1) or 0) <= 0:
+                    continue
+                if owner is not None:
+                    d = math.hypot(float(getattr(e, "x", 0)) - float(owner.x),
+                                   float(getattr(e, "y", 0)) - float(owner.y))
+                else:
+                    d = 0.0
+                if d < bdist:
+                    bdist = d
+                    boss = e
+                    try:
+                        bhp = max(0.0, min(1.0, float(e.hp) / max(1.0, float(e.max_hp))))
+                    except Exception:
+                        bhp = 1.0
+            # v3.0.0：Boss 不再叠加红色暗角/出场横幅，只保留一条居中血条
+            intensity = base_alpha
+            if intensity > 0.01:
+                if level >= 2:
+                    pulse = pf.pulse_factor(now_s, 2)
+                elif level == 1:
+                    pulse = pf.pulse_factor(now_s, 1)
+                else:
+                    pulse = 0.72 + 0.28 * math.sin(now_s * 3.0)
+                vig = self._pressure_vignette(w, h)
+                vig.set_alpha(int(255 * min(1.0, intensity * (0.5 + 0.5 * pulse))))
+                self.screen.blit(vig, rect.topleft)
+
+            # ---- 3) Boss 唯一 UI：居中血条（v3.0.0 删除出场横幅/顶部名号条）----
+            if boss is not None:
+                bw = int(min(560 * scale, w * 0.66))
+                bh = max(12, int(17 * scale))
+                bx = rect.centerx - bw // 2
+                by = rect.y + int(104 * scale)
+                bname = str(getattr(boss, "name", "") or "BOSS")
+                # 名号在血条上方居中，带深色描边阴影
+                nsurf = g.font_small.render(bname, True, (255, 214, 160))
+                nshadow = g.font_small.render(bname, True, (24, 4, 4))
+                ny = by - int(15 * scale)
+                self.screen.blit(nshadow, nshadow.get_rect(center=(rect.centerx + 1, ny + 1)))
+                self.screen.blit(nsurf, nsurf.get_rect(center=(rect.centerx, ny)))
+                # 外框 + 底槽
+                pygame.draw.rect(self.screen, (12, 4, 4),
+                                 (bx - 3, by - 3, bw + 6, bh + 6), border_radius=6)
+                pygame.draw.rect(self.screen, (58, 16, 16), (bx, by, bw, bh), border_radius=4)
+                fill_w = int(bw * bhp)
+                if fill_w > 1:
+                    if bhp > 0.35:
+                        _fc = (214, 48, 44)
+                    else:
+                        # 低血量急促脉冲
+                        _p = pf.pulse_factor(now_s, 2)
+                        _fc = (int(214 + 41 * _p), int(48 + 42 * _p), 44)
+                    pygame.draw.rect(self.screen, _fc, (bx, by, fill_w, bh), border_radius=4)
+                    if fill_w > 8:
+                        pygame.draw.rect(self.screen, (255, 178, 150),
+                                         (bx + 3, by + 3, max(1, fill_w - 6),
+                                          max(2, bh // 3)), border_radius=2)
+                pygame.draw.rect(self.screen, (255, 120, 90), (bx, by, bw, bh),
+                                 max(1, int(2 * scale)), border_radius=4)
+
+            # ---- 5) 最后 10 秒中央警告（数字脉冲由 HUD 计时器同步放大）----
+            if level >= 2:
+                pulse = pf.pulse_factor(now_s, 2)
+                txt = g.font_title.render("最后 10 秒！", True, (255, 96, 96))
+                k = 1.0 + 0.12 * pulse
+                txt = pygame.transform.smoothscale(
+                    txt, (max(1, int(txt.get_width() * k)), max(1, int(txt.get_height() * k))))
+                txt.set_alpha(int(205 + 50 * pulse))
+                cy = rect.y + int(h * 0.48)
+                pad_x, pad_y = int(26 * scale), int(12 * scale)
+                bg = pygame.Surface((txt.get_width() + pad_x * 2, txt.get_height() + pad_y * 2),
+                                    pygame.SRCALPHA)
+                bg.fill((40, 4, 4, int(150 + 70 * pulse)))
+                self.screen.blit(bg, (rect.centerx - bg.get_width() // 2,
+                                      cy - bg.get_height() // 2))
+                self.screen.blit(txt, txt.get_rect(center=(rect.centerx, cy)))
+        except Exception:
+            # 压迫感特效任何异常都不能影响游戏渲染
+            import traceback
+            traceback.print_exc()
 
     def _draw_world_event_banner(self, scale):
         """左上角事件横幅：图标条 + 名称 + 剩余秒数（同屏双人只画一次）"""
@@ -296,8 +459,16 @@ class PlayMixin:
             else:
                 try:
                     t_text, is_cd = hm.get_time_display() if hm else ("00:00", True)
-                    t_color = RED if (is_cd and int(t_text.split(":")[0]) * 60 + int(t_text.split(":")[1]) < 30) else WHITE
+                    _t_left = int(t_text.split(":")[0]) * 60 + int(t_text.split(":")[1])
+                    t_color = RED if (is_cd and _t_left < 30) else WHITE
                     t_txt = g.font.render(t_text, True, t_color)
+                    if is_cd and _t_left < 30:
+                        _spd = 7.5 if _t_left <= 10 else 3.6
+                        _amp = 0.14 if _t_left <= 10 else 0.07
+                        _k = 1.0 + _amp * (0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 1000.0 * _spd))
+                        t_txt = pygame.transform.smoothscale(
+                            t_txt, (max(1, int(t_txt.get_width() * _k)),
+                                    max(1, int(t_txt.get_height() * _k))))
                     self.screen.blit(t_txt, t_txt.get_rect(midtop=(rect.x + half_w // 2, rect.y + int(4 * scale))))
                     # v2.2.3 争分夺秒加时反馈：计时器下方显示 "+N 秒"（随时间淡出）
                     try:
@@ -556,6 +727,11 @@ class PlayMixin:
             pygame.draw.rect(self.screen, (70, 40, 40), (bx, _ty2, bar_w, int(6 * scale)))
             pygame.draw.rect(self.screen, _col, (bx, _ty2, int(bar_w * _pct2 / 100), int(6 * scale)))
             pygame.draw.rect(self.screen, (255, 255, 255), (bx, _ty2, bar_w, int(6 * scale)), 1)
+        # v2.22.13：分屏每个视口独立的倒计时/Boss 压迫感
+        try:
+            self._draw_pressure_fx(rect, scale, player)
+        except Exception:
+            pass
         # ===== 触控控件（仅触控模式） =====
         if g.config.control_mode == ControlMode.TOUCH:
             try:
@@ -1846,7 +2022,7 @@ class PlayMixin:
 
         # 绘制空袭飞机
         self._draw_airstrike_planes(cam_x, cam_y, scale)
-        self._draw_guided_missiles(cam_x, cam_y, scale)
+        self._draw_guided_missiles(cam_x, cam_y, scale, viewer=player)
         self._draw_ads_tracers(cam_x, cam_y, scale)
 
         # 绘制自动炮塔
@@ -1935,6 +2111,10 @@ class PlayMixin:
         for ft in self.game.floating_texts:
             if ft is None or not hasattr(ft, "draw"):
                 _bad2 = True
+                continue
+            # v2.22.13：草丛“隐蔽”/折光“解除”等带 owner 的提示，
+            # 敌方分屏视口整块跳过，避免飘字泄露隐身者位置。
+            if not self._floating_text_visible(ft, getattr(self, "_view_owner", None)):
                 continue
             try:
                 if _dn_vw > 0:
@@ -2704,8 +2884,17 @@ class PlayMixin:
                     remain_secs = int(parts[0]) * 60 + int(parts[1])
                     time_color = RED if remain_secs < 30 else WHITE
                 else:
+                    remain_secs = 999
                     time_color = GOLD
                 time_surf = self.game.font_large.render(time_text, True, time_color)
+                # v2.22.13：最后 30 秒数字随心跳放大脉冲，10 秒内更快更强
+                if is_countdown and remain_secs < 30:
+                    _spd = 7.5 if remain_secs <= 10 else 3.6
+                    _amp = 0.13 if remain_secs <= 10 else 0.06
+                    _k = 1.0 + _amp * (0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 1000.0 * _spd))
+                    time_surf = pygame.transform.smoothscale(
+                        time_surf, (max(1, int(time_surf.get_width() * _k)),
+                                    max(1, int(time_surf.get_height() * _k))))
                 time_rect = time_surf.get_rect(center=(_cx, int(30 * scale)))
 
         # 时间背景
@@ -2863,8 +3052,27 @@ class PlayMixin:
         # 等级和分数（状态栏左侧，不与右侧文字冲突）
         level_text = self.game.font.render(f"Lv.{player.level}", True, GOLD)
         self.screen.blit(level_text, (bar_x - level_text.get_width() - int(15*scale), hp_y + 3))
-        score_text = self.game.font_small.render(f"分:{player.score}", True, (*GOLD[:3], 180))
-        self.screen.blit(score_text, (bar_x - score_text.get_width() - int(15*scale), hp_y + int(26*scale)))
+        # v2.22.13 分数全模式显示；加分瞬间脉冲放大+提亮，强化击杀爽感（无脉冲时零缩放开销）
+        _pulse = float(getattr(self.game, "_score_pulse", 0.0) or 0.0)
+        _pulse = max(0.0, min(1.0, _pulse))
+        _score_col = (
+            int(GOLD[0] + (255 - GOLD[0]) * _pulse),
+            int(GOLD[1] + (255 - GOLD[1]) * _pulse),
+            int(GOLD[2] + (235 - GOLD[2]) * _pulse),
+        )
+        _score_surf = self.game.font.render(
+            f"分:{int(player.score)}", True, _score_col).convert_alpha()
+        _score_surf.set_alpha(int(210 + 45 * _pulse))
+        _score_right = bar_x - int(15 * scale)
+        _score_top = hp_y + int(25 * scale)
+        if _pulse > 0.02:
+            _k = 1.0 + 0.30 * _pulse
+            _score_surf = pygame.transform.smoothscale(
+                _score_surf,
+                (max(1, int(_score_surf.get_width() * _k)),
+                 max(1, int(_score_surf.get_height() * _k))))
+        self.screen.blit(_score_surf, _score_surf.get_rect(
+            topright=(_score_right, _score_top)))
 
         # ========== 左上角信息区（武器/技能/投掷物） ==========
         weapon = player.get_current_weapon()
@@ -4072,31 +4280,61 @@ class PlayMixin:
             except Exception:
                 continue
 
-    def _draw_guided_missiles(self, cam_x, cam_y, scale):
-        """绘制制导导弹（v2.9.43 规则）
+    def _missile_viewer_is_locked_target(self, m, viewer):
+        """该视角玩家是否就是这发导弹当前锁定的敌方玩家（用于隐藏爆炸范围）。"""
+        if viewer is None:
+            return False
+        owner = m.get("owner")
+        if owner is viewer:
+            return False
+        if m.get("target_kind") == "player" or m.get("lock_player"):
+            tgt = m.get("target")
+            if tgt is viewer:
+                return True
+            # 联机房客端没有目标对象，用网络 id 判定（net_you=本机 pid）
+            try:
+                _g = getattr(self, "game", self)
+                gid = (getattr(_g, "net_you", None)
+                       or getattr(_g, "net_local_id", None)
+                       or getattr(_g, "my_net_id", None)
+                       or getattr(_g, "local_net_id", None))
+                if gid is not None and m.get("tgt_id") == gid and m.get("own_id") != gid:
+                    return True
+            except Exception:
+                pass
+        return False
 
-        1) **来袭阶段（delay > 0）不画爆炸范围圈** —— 旧版一发射就把红圈铺满
-           屏幕十来秒，等于提前把答案给玩家，还挡视野。
-        2) 只有导弹真正开始下落（delay <= 0）的那段时间，才画"能轰炸的范围圈"，
-           并且对**所有玩家可见**（分屏两边都会画；落点在视口外时贴边给方向提示）。
-        3) 索敌阶段画一个虚线"索敌圈"（acquire_r）：它在圈内优先咬敌方玩家。
+    def _draw_guided_missiles(self, cam_x, cam_y, scale, viewer=None):
+        """绘制制导导弹（v3.0.0 规则）
+
+        1) 来袭/锁定阶段（delay>0）不画爆炸范围圈；末段俯冲才画。
+        2) 爆炸范围圈只对**施放者与友方**显示；被锁定的敌方玩家看不到爆炸半径
+           和预警圈，只能看到导弹自身的锁定圈、跟随自己的红色锁定环与“被跟踪”警告。
+        3) 导弹本体始终带一个旋转锁定圈（导弹自身的锁定圈）。
         """
         if not hasattr(self.game, "missiles") or not self.game.missiles:
             return
         _sw, _sh = self.screen.get_size()
         _diag = math.hypot(_sw, _sh)
         _tick = pygame.time.get_ticks()
+        _tracked_here = False
         for m in self.game.missiles:
             tx = int((m["tx"] - cam_x) * scale)
             ty = int((m["ty"] - cam_y) * scale)
             lx = int(((m.get("lock_x", m["tx"])) - cam_x) * scale)
             ly = int(((m.get("lock_y", m["ty"])) - cam_y) * scale)
-            _ir = float(m.get("impact_r", 200) or 200)
+            try:
+                _ir = float(self.game._missile_effective_radius(m))
+            except Exception:
+                _ir = float(m.get("impact_r", 200) or 200)
             _rr = int(min(_ir * scale, _diag * 1.2))
             _falling = float(m.get("delay", 0) or 0) <= 0
+            _hidden = self._missile_viewer_is_locked_target(m, viewer)
+            if _hidden:
+                _tracked_here = True
 
-            if not _falling:
-                # ---- 索敌圈（还没下落）：虚线 + 目标标记，圈内优先锁人
+            if not _falling and not _hidden:
+                # ---- 索敌圈（还没下落）：虚线 + 目标标记，圈内优先锁人 ----
                 _ar = int(float(m.get("acquire_r", 0) or 0) * scale)
                 if _ar > 6:
                     _dash_ring(self.screen, (255, 170, 90), lx, ly, _ar, 10, 6, 2)
@@ -4110,10 +4348,9 @@ class PlayMixin:
                 # 原落点提示：软锁下导弹只会打这里，锁定圈只代表目标当前位置
                 pygame.draw.circle(self.screen, (255, 210, 120), (tx, ty),
                                   max(2, int(4 * scale)))
-                continue
 
-            # ---- 下落阶段：爆炸范围圈（全体可见）
-            if _rr > 2:
+            if _falling and not _hidden and _rr > 2:
+                # ---- 下落阶段：爆炸范围圈（仅施放者/友方可见）----
                 _pulse = 0.5 + 0.5 * math.sin(_tick / 180.0)
                 try:
                     from ui_pkg.skills_ui import _ring_fill, _ring_outline
@@ -4127,38 +4364,62 @@ class PlayMixin:
                                        (255, (90 if m.get("is_nuke") else 60), 60),
                                        (tx, ty), _rr,
                                        max(2, int((3 if m.get("is_nuke") else 2) * scale)))
-            # 锁定圈（跟随目标）与真实落点分离显示
-            if (lx, ly) != (tx, ty):
-                _dash_ring(self.screen, (255, 90, 90), lx, ly,
-                           max(8, int(26 * scale)), 8, 5, 2)
-            pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
-                              max(2, int(4 * scale)))
+                # 锁定圈（跟随目标）与真实落点分离显示
+                if (lx, ly) != (tx, ty):
+                    _dash_ring(self.screen, (255, 90, 90), lx, ly,
+                               max(8, int(26 * scale)), 8, 5, 2)
+                pygame.draw.circle(self.screen, (255, 170, 80), (tx, ty),
+                                  max(2, int(4 * scale)))
 
-            # 落点在视口外 → 贴边给方向提示（"全体可见"的关键：
-            # 分屏另一侧 / 视野外也必须能看见自己在被炸）
-            _margin = 26
-            _off = not (-_margin <= tx <= _sw + _margin and -_margin <= ty <= _sh + _margin)
-            if _off:
-                _cxv, _cyv = _sw / 2.0, _sh / 2.0
-                _dxv, _dyv = tx - _cxv, ty - _cyv
-                _ln = math.hypot(_dxv, _dyv) or 1.0
-                _ux, _uy = _dxv / _ln, _dyv / _ln
-                _txw = ((_sw / 2.0 - _margin) / abs(_ux)) if abs(_ux) > 1e-6 else 1e9
-                _tyw = ((_sh / 2.0 - _margin) / abs(_uy)) if abs(_uy) > 1e-6 else 1e9
-                _tt = min(_txw, _tyw)
-                _ex = int(_cxv + _ux * _tt)
-                _ey = int(_cyv + _uy * _tt)
-                _pul = 0.5 + 0.5 * abs(math.sin(_tick / 220.0))
-                pygame.draw.circle(self.screen, (255, 80, 80), (_ex, _ey),
-                                  max(8, int((14 + 6 * _pul) * scale)), 0)
-                pygame.draw.circle(self.screen, (255, 230, 210), (_ex, _ey),
-                                  max(10, int((16 + 6 * _pul) * scale)),
-                                  max(1, int(2 * scale)))
+                # 落点在视口外 → 贴边给方向提示（仅友方/施放者）
+                _margin = 26
+                _off = not (-_margin <= tx <= _sw + _margin and -_margin <= ty <= _sh + _margin)
+                if _off:
+                    _cxv, _cyv = _sw / 2.0, _sh / 2.0
+                    _dxv, _dyv = tx - _cxv, ty - _cyv
+                    _ln = math.hypot(_dxv, _dyv) or 1.0
+                    _ux, _uy = _dxv / _ln, _dyv / _ln
+                    _txw = ((_sw / 2.0 - _margin) / abs(_ux)) if abs(_ux) > 1e-6 else 1e9
+                    _tyw = ((_sh / 2.0 - _margin) / abs(_uy)) if abs(_uy) > 1e-6 else 1e9
+                    _tt = min(_txw, _tyw)
+                    _ex = int(_cxv + _ux * _tt)
+                    _ey = int(_cyv + _uy * _tt)
+                    _pul = 0.5 + 0.5 * abs(math.sin(_tick / 220.0))
+                    pygame.draw.circle(self.screen, (255, 80, 80), (_ex, _ey),
+                                      max(8, int((14 + 6 * _pul) * scale)), 0)
+                    pygame.draw.circle(self.screen, (255, 230, 210), (_ex, _ey),
+                                      max(10, int((16 + 6 * _pul) * scale)),
+                                      max(1, int(2 * scale)))
 
-            # ---- 弹体 / 尾焰 / 制导射线
+            # ---- 被锁定的敌方玩家：只显示跟随自己的红色锁定环 + 视口外方向 ----
+            if _hidden:
+                _pul = 0.5 + 0.5 * math.sin(_tick / 130.0)
+                _rr_lock = max(16, int((30 + 6 * _pul) * scale))
+                _dash_ring(self.screen, (255, 70, 70), lx, ly, _rr_lock, 10, 6,
+                           max(2, int(2 * scale)))
+                pygame.draw.circle(self.screen, (255, 120, 120), (lx, ly),
+                                  max(2, int(4 * scale)))
+                _margin = 30
+                if not (-_margin <= lx <= _sw + _margin and -_margin <= ly <= _sh + _margin):
+                    _cxv, _cyv = _sw / 2.0, _sh / 2.0
+                    _dxv, _dyv = lx - _cxv, ly - _cyv
+                    _ln = math.hypot(_dxv, _dyv) or 1.0
+                    _ux, _uy = _dxv / _ln, _dyv / _ln
+                    _txw = ((_sw / 2.0 - _margin) / abs(_ux)) if abs(_ux) > 1e-6 else 1e9
+                    _tyw = ((_sh / 2.0 - _margin) / abs(_uy)) if abs(_uy) > 1e-6 else 1e9
+                    _tt = min(_txw, _tyw)
+                    _ex = int(_cxv + _ux * _tt)
+                    _ey = int(_cyv + _uy * _tt)
+                    pygame.draw.polygon(self.screen, (255, 70, 70), [
+                        (_ex, _ey - 12 * scale),
+                        (_ex - 10 * scale, _ey + 8 * scale),
+                        (_ex + 10 * scale, _ey + 8 * scale)])
+
+            # ---- 弹体 / 尾焰 / 制导射线（所有视角都可见）----
             px = int((m["x"] - cam_x) * scale)
             py = int((m["y"] - cam_y) * scale)
-            ang = math.atan2(m["ty"] - m["y"], m["tx"] - m["x"])
+            _ang = float(m.get("ang") or math.atan2(ty - m["y"], tx - m["x"]))
+            ang = _ang
             L = int(20 * scale)
             p1 = (px + math.cos(ang) * L, py + math.sin(ang) * L)
             p2 = (px + math.cos(ang + 2.2) * L * 0.45, py + math.sin(ang + 2.2) * L * 0.45)
@@ -4170,8 +4431,38 @@ class PlayMixin:
             fy = py - math.sin(ang) * L * 0.9
             pygame.draw.circle(self.screen, (255, 170, 60),
                               (int(fx), int(fy)), max(2, int(5 * scale)))
-            pygame.draw.line(self.screen, (255, 90, 90), (px, py), (tx, ty),
-                             max(1, int(scale)))
+            # 导弹自身的锁定圈（旋转刻度）
+            _mr = max(12, int(17 * scale))
+            pygame.draw.circle(self.screen, (120, 220, 255), (px, py), _mr,
+                               max(1, int(2 * scale)))
+            for _k in range(4):
+                _a = _tick / 260.0 + _k * math.pi / 2.0
+                _x1 = px + math.cos(_a) * (_mr + 2)
+                _y1 = py + math.sin(_a) * (_mr + 2)
+                _x2 = px + math.cos(_a) * (_mr + 7)
+                _y2 = py + math.sin(_a) * (_mr + 7)
+                pygame.draw.line(self.screen, (150, 230, 255),
+                                 (_x1, _y1), (_x2, _y2), max(1, int(2 * scale)))
+            if not _hidden:
+                pygame.draw.line(self.screen, (255, 90, 90), (px, py), (tx, ty),
+                                 max(1, int(scale)))
+
+        # 被导弹跟踪的视角：屏幕顶部警示（不显示爆炸范围）
+        if _tracked_here:
+            try:
+                _f = getattr(self.game, "font_medium", None) or self.game.font_large
+                _txt = "⚠ 已被导弹跟踪 · 横向机动规避"
+                _surf = _f.render(_txt, True, (255, 90, 90))
+                _rect = _surf.get_rect(center=(int(_sw / 2), int(78 * max(scale, 0.8))))
+                _bg = pygame.Surface((_rect.w + 28, _rect.h + 14), pygame.SRCALPHA)
+                _bg.fill((40, 8, 8, 170))
+                self.screen.blit(_bg, (_rect.x - 14, _rect.y - 7))
+                for _ox, _oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    self.screen.blit(_f.render(_txt, True, (40, 0, 0)),
+                                    (_rect.x + _ox, _rect.y + _oy))
+                self.screen.blit(_surf, _rect)
+            except Exception:
+                pass
 
     def _draw_turrets(self, cam_x, cam_y, scale):
         """绘制超重型机炮（v2.9.46）

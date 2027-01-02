@@ -395,6 +395,8 @@ class EffectsMixin:
             _m = _ic.get("m")
             try:
                 if _m is not None and _m in getattr(self, "missiles", []):
+                    # v3.0.0：被防空拦截也算导弹终结，结算爆炸后冷却，避免技能卡死
+                    self._on_missile_terminated(_m)
                     self.missiles.remove(_m)
             except Exception:
                 pass
@@ -979,7 +981,8 @@ class EffectsMixin:
                 _left = 0.0
                 for _m in _ms:
                     try:
-                        _left = max(_left, float(_m.get("delay", 0.0) or 0.0))
+                        # v3.0.0：锁定阶段用 delay，末段追踪用 eta（含高速飞行时间）
+                        _left = max(_left, float(_m.get("eta", _m.get("delay", 0.0)) or 0.0))
                     except Exception:
                         pass
                 if _ms:
@@ -1026,94 +1029,337 @@ class EffectsMixin:
         except Exception:
             return None
 
+    # ================= v3.0.0 制导导弹：优先级索敌 / 集群炸点 / 有限转弯追踪 =================
+    def _missile_owner_team(self, m):
+        _owner = m.get("owner") or getattr(self, "player", None)
+        return _owner, int(getattr(_owner, "team_id", 0) or 0)
+
+    def _missile_enemy_players(self, m, ax, ay, radius):
+        """半径内的敌方存活玩家（PvP 优先目标），按距离排序。"""
+        _owner, _my_team = self._missile_owner_team(m)
+        out = []
+        try:
+            for p in self.registered_players():
+                if p is None or p is _owner or not getattr(p, "alive", True):
+                    continue
+                if getattr(p, "downed", False):
+                    continue
+                if int(getattr(p, "team_id", 0) or 0) == _my_team:
+                    continue
+                d = math.hypot(p.x - ax, p.y - ay)
+                if d <= radius:
+                    out.append((d, p))
+        except Exception:
+            pass
+        out.sort(key=lambda t: t[0])
+        return out
+
+    def _missile_bosses(self, ax, ay, radius):
+        """半径内的 Boss（第二优先），按距离排序。"""
+        out = []
+        try:
+            for e in (getattr(self, "enemies", []) or []):
+                if not getattr(e, "alive", False):
+                    continue
+                if not (getattr(e, "is_boss", False)
+                        or getattr(e, "boss_key", None)
+                        or getattr(e, "boss_id", None)):
+                    continue
+                d = math.hypot(e.x - ax, e.y - ay)
+                if d <= radius:
+                    out.append((d, e))
+        except Exception:
+            pass
+        out.sort(key=lambda t: t[0])
+        return out
+
+    def _optimize_cluster_point(self, ax, ay, blast_r, scan_r=None):
+        """集群炸点算法：在“瞄准点 + 最近若干僵尸位置”候选中，选覆盖僵尸最多的点。
+
+        普通僵尸权重 1，精英 2，Boss 4；并对偏离原瞄准点加极小惩罚，
+        避免为多打一只怪把炸点偏到天边。返回 (x, y, 加权命中数)。
+        """
+        scan_r = float(scan_r or max(blast_r * 1.8, 900.0))
+        enemies = [e for e in (getattr(self, "enemies", []) or [])
+                   if getattr(e, "alive", False)]
+        near = []
+        for e in enemies:
+            d = math.hypot(e.x - ax, e.y - ay)
+            if d <= scan_r:
+                near.append((d, e))
+        if not near:
+            return float(ax), float(ay), 0
+        near.sort(key=lambda t: t[0])
+        candidates = [(float(ax), float(ay))]
+        for _, e in near[:24]:
+            candidates.append((float(e.x), float(e.y)))
+        cover_r = max(blast_r * 0.92, 60.0)
+        best = None  # (排序分=命中权重-偏离惩罚, 原始命中权重, cx, cy)
+        for cx, cy in candidates:
+            raw = 0.0
+            for e in enemies:
+                if math.hypot(e.x - cx, e.y - cy) <= cover_r:
+                    if getattr(e, "is_boss", False):
+                        raw += 4.0
+                    elif getattr(e, "is_elite", False) or getattr(e, "elite", False):
+                        raw += 2.0
+                    else:
+                        raw += 1.0
+            penalty = math.hypot(cx - ax, cy - ay) / max(scan_r, 1.0) * 0.5
+            rank = raw - penalty
+            if best is None or rank > best[0]:
+                best = (rank, raw, cx, cy)
+        return best[2], best[3], int(best[1])
+
+    def _missile_pick(self, m, ax, ay, radius):
+        """目标优先级：敌方玩家 > Boss > 僵尸集群最优炸点 > 原瞄准点。
+
+        返回 (kind, obj, x, y)；kind ∈ player/boss/cluster/point。
+        """
+        ps = self._missile_enemy_players(m, ax, ay, radius)
+        if ps:
+            _, p = ps[0]
+            return "player", p, float(p.x), float(p.y)
+        bs = self._missile_bosses(ax, ay, radius)
+        if bs:
+            _, e = bs[0]
+            return "boss", e, float(e.x), float(e.y)
+        br = float(m.get("impact_r", 200) or 200)
+        cx, cy, score = self._optimize_cluster_point(ax, ay, br)
+        if score > 0:
+            return "cluster", None, cx, cy
+        return "point", None, float(ax), float(ay)
+
+    def _missile_lead_point(self, obj, m):
+        """对移动目标做提前量预测（仅用于末段追踪）。
+
+        v3.0.0 平衡：只做“半速、最多 0.42s”的有限预测，而不是满速 0.85s，
+        让目标突然横向变向 / 冲刺时导弹会预测过头，留出闪避窗口。
+        同时把目标瞬时速度写回 m["_tvx/_tvy"]，供近距硬机动脱锁判定。
+        """
+        try:
+            now = time.time()
+            # 注意不能用 `or obj.x`：上一帧坐标合法值可能就是 0.0，会被误判为缺失
+            _px = m.get("tgt_px", None)
+            _py = m.get("tgt_py", None)
+            px = float(obj.x) if _px is None else float(_px)
+            py = float(obj.y) if _py is None else float(_py)
+            pt = float(m.get("tgt_pt", 0.0) or 0.0)
+            vx = vy = 0.0
+            if pt > 0.0:
+                dtv = max(0.05, now - pt)
+                vx = (float(obj.x) - px) / dtv
+                vy = (float(obj.y) - py) / dtv
+            m["_tvx"], m["_tvy"] = vx, vy
+            m["tgt_px"], m["tgt_py"], m["tgt_pt"] = float(obj.x), float(obj.y), now
+            dist = math.hypot(float(m.get("tx", 0)) - float(m["x"]),
+                              float(m.get("ty", 0)) - float(m["y"]))
+            lead = min(0.42, dist / max(300.0, float(m.get("speed", 980.0)))) * 0.55
+            return float(obj.x) + vx * lead, float(obj.y) + vy * lead
+        except Exception:
+            m["_tvx"], m["_tvy"] = 0.0, 0.0
+            return float(getattr(obj, "x", 0.0)), float(getattr(obj, "y", 0.0))
+
+    def _missile_effective_radius(self, m):
+        """这发导弹实际爆炸半径：追踪玩家/Boss 用更窄的直击半径，集群/空地用溅射半径。"""
+        base = float(m.get("impact_r", 200) or 200)
+        if m.get("is_nuke"):
+            return base
+        if m.get("target_kind") in ("player", "boss") and m.get("chase_r"):
+            return min(base, float(m["chase_r"]))
+        return base
+
+    def _on_missile_terminated(self, m):
+        """导弹终结（爆炸 / 被防空拦截 / 燃料耗尽）时才结算技能冷却。
+
+        v3.0.0：冷却从爆炸后开始，而不是发射瞬间；被拦截也必须结算，
+        否则这发导弹的技能会永远卡在“飞行中”。
+        """
+        try:
+            if self._net_is_client():
+                return
+            owner = m.get("owner")
+            cd = m.get("cd_after")
+            if owner is not None and cd:
+                from config import SkillType as _ST
+                owner.active_skills[_ST.AIRSTRIKE] = float(cd)
+        except Exception:
+            pass
+
+    def _missile_trail(self, m, dt):
+        m["trail_t"] = float(m.get("trail_t", 0.0)) + dt
+        if m["trail_t"] >= 0.045:
+            m["trail_t"] = 0.0
+            self.particles.spawn(m["x"], m["y"], FIRE_ORANGE, 2,
+                                size_range=(2, 4), velocity_range=(-30, 30),
+                                lifetime_range=(0.15, 0.35))
+            self.particles.spawn(m["x"], m["y"] - 12, (120, 120, 130), 1,
+                                 size_range=(4, 7), velocity_range=(-15, 15),
+                                 lifetime_range=(0.4, 0.8))
+
     def _update_missiles(self, dt):
         if self._net_is_client():
-            return   # v2.15.4：房客端只渲染主机下发的实体，不本地推进
-
-        """制导导弹更新（v2.9.30）：延迟点火 → 索敌修正 → 命中爆炸"""
+            return   # 房客端只渲染主机下发的实体，不本地推进
         if not hasattr(self, "missiles") or not self.missiles:
             return
         for m in self.missiles[:]:
-            # v2.15.0 软锁：锁定圈跟随目标，但导弹本体只朝"发射时落点"飞；
-            # 只在末段做一次预测修正。这样敌人横向拉扯就能甩掉导弹。
-            _tgt = m.get("target")
-            if _tgt is not None and getattr(_tgt, "alive", True):
-                m["lock_x"], m["lock_y"] = float(_tgt.x), float(_tgt.y)
-            elif "lock_x" not in m:
-                m["lock_x"], m["lock_y"] = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
-
-            if m.get("delay", 0) > 0:
-                m["delay"] -= dt
-                # 来袭阶段只更新锁定圈；不修改导弹落点
-                if _tgt is not None and not getattr(_tgt, "alive", True):
-                    m["target"] = None
-                    m["reacquire_t"] = float(m.get("reacquire_t", 0.0)) + dt
-                    if m["reacquire_t"] >= 0.5:
-                        m["reacquire_t"] = 0.0
-                        _t1 = self._missile_acquire(m)
-                        if _t1 is not None:
-                            m["target"] = _t1
-                            m["lock_player"] = bool(getattr(_t1, "skill_tree", None) is not None)
-                continue
-
-            # 末段一次预测修正：读取目标最近速度，向预测点偏移，最多 220
-            if (not m.get("terminal_corrected", False)
-                    and _tgt is not None and getattr(_tgt, "alive", False)):
-                _now = float(getattr(self, "game_time", 0.0) or 0.0)
+            try:
+                self._update_one_missile(m, dt)
+            except Exception:
+                traceback.print_exc()
+                self._on_missile_terminated(m)
                 try:
-                    _now = time.time()
+                    self.missiles.remove(m)
                 except Exception:
                     pass
-                _px = float(m.get("tgt_px", _tgt.x) or _tgt.x)
-                _py = float(m.get("tgt_py", _tgt.y) or _tgt.y)
-                _pt = float(m.get("tgt_pt", 0.0) or 0.0)
-                _vx = _vy = 0.0
-                if _pt > 0.0:
-                    _dtv = max(0.05, _now - _pt)
-                    _vx = (_tgt.x - _px) / _dtv
-                    _vy = (_tgt.y - _py) / _dtv
-                m["tgt_px"], m["tgt_py"], m["tgt_pt"] = float(_tgt.x), float(_tgt.y), _now
-                _dist = math.hypot(float(m["tx"]) - float(m["x"]), float(m["ty"]) - float(m["y"]))
-                if _dist <= 1100.0:
-                    _lead = min(0.85, _dist / max(260.0, float(m.get("speed", 520.0))))
-                    _pred_x = float(_tgt.x) + _vx * _lead
-                    _pred_y = float(_tgt.y) + _vy * _lead
-                    _cx = _pred_x - float(m["tx"])
-                    _cy = _pred_y - float(m["ty"])
-                    _cl = math.hypot(_cx, _cy)
-                    if _cl > 220.0:
-                        _cx, _cy = _cx / _cl * 220.0, _cy / _cl * 220.0
-                    m["tx"] = float(m["tx"]) + _cx
-                    m["ty"] = float(m["ty"]) + _cy
-                    m["terminal_corrected"] = True
 
-            dx, dy = m["tx"] - m["x"], m["ty"] - m["y"]
-            dist = math.hypot(dx, dy) or 1.0
-            if dist <= 24 or m["y"] >= m["ty"]:
-                self._explode_airstrike(m["tx"], m["ty"],
-                                        m.get("effects", ["basic"]),
-                                        m.get("is_nuke", False),
-                                        owner=m.get("owner"))
+    def _update_one_missile(self, m, dt):
+        """单发制导导弹推进。
+
+        阶段：
+          lock  高空锁定/逼近（较长预警，锁定圈跟随目标，不显示爆炸范围）；
+          dive  高速末段追踪：有限转弯率，可被横向急转（蛇形/三九机动）甩掉，
+                有内部追击时间/高度预算，超时在当前位置自毁。
+        目标优先级：敌方玩家 > Boss > 僵尸集群最优炸点。
+        """
+        if "phase" not in m:
+            m["phase"] = "dive" if float(m.get("delay", 0) or 0) <= 0 else "lock"
+        tgt = m.get("target")
+        if tgt is not None and getattr(tgt, "alive", True):
+            m["lock_x"], m["lock_y"] = float(tgt.x), float(tgt.y)
+
+        # 周期索敌 / 集群炸点刷新
+        m["reacquire_t"] = float(m.get("reacquire_t", 0.0)) + dt
+        _refresh = 0.35 if m.get("phase") == "dive" else 0.5
+        kind = m.get("target_kind", "point")
+        sticky = (tgt is not None and getattr(tgt, "alive", False)
+                  and kind in ("player", "boss"))
+        if m["reacquire_t"] >= _refresh and not sticky:
+            m["reacquire_t"] = 0.0
+            ax, ay = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
+            radius = max(float(m.get("acquire_r", 200.0) or 200.0),
+                         float(m.get("impact_r", 200.0) or 200.0) * 0.9)
+            k, o, x, y = self._missile_pick(m, ax, ay, radius)
+            m["target_kind"] = k
+            if k in ("player", "boss"):
+                m["target"] = o
+                m["lock_player"] = (k == "player")
+                m["tx"], m["ty"] = x, y
+            else:
+                m["target"] = None
+                m["lock_player"] = False
+                if k == "cluster":
+                    m["tx"], m["ty"] = x, y
+
+        # ---------------- 高空锁定 / 逼近阶段 ----------------
+        if m.get("phase") == "lock":
+            m["delay"] = float(m.get("delay", 0.0) or 0.0) - dt
+            # 追踪玩家/Boss 时，高空悬停点缓慢跟随目标（巡航速度 320 略快于步行），
+            # 不会停在发射时的旧坐标；集群/空地弹仍打固定炸点。
+            if tgt is not None and getattr(tgt, "alive", False) \
+                    and kind in ("player", "boss"):
+                m["tx"], m["ty"] = float(tgt.x), float(tgt.y)
+            ax, ay = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
+            hx, hy = ax, ay - 1100.0
+            dx, dy = hx - float(m["x"]), hy - float(m["y"])
+            d = math.hypot(dx, dy) or 1.0
+            cs = float(m.get("cruise_speed", 320.0) or 320.0)
+            step = min(d, cs * dt)
+            m["x"] += dx / d * step
+            m["y"] += dy / d * step
+            m["ang"] = math.atan2(dy, dx)
+            m["eta"] = max(0.0, float(m.get("delay", 0.0) or 0.0)) + 1.4
+            if float(m["delay"]) <= 0.0:
+                m["phase"] = "dive"
+                m["chase_t"] = float(m.get("chase_max", 3.6) or 3.6)
+                m["altitude"] = 1.0
+                m["ang"] = math.atan2(ay - float(m["y"]), ax - float(m["x"]))
+            self._missile_trail(m, dt)
+            return
+
+        # ---------------- 高速末段追踪阶段 ----------------
+        m["chase_t"] = float(m.get("chase_t", 2.8) or 2.8) - dt
+        _cmax = max(0.001, float(m.get("chase_max", 2.8) or 2.8))
+        m["altitude"] = max(0.0, float(m["chase_t"]) / _cmax)
+
+        tgt = m.get("target")
+        aim_x, aim_y = float(m.get("tx", 0.0)), float(m.get("ty", 0.0))
+        _tvx = _tvy = 0.0
+        if tgt is not None and getattr(tgt, "alive", False) \
+                and m.get("target_kind") in ("player", "boss"):
+            aim_x, aim_y = self._missile_lead_point(tgt, m)
+            _tvx = float(m.get("_tvx", 0.0) or 0.0)
+            _tvy = float(m.get("_tvy", 0.0) or 0.0)
+            m["tx"], m["ty"] = aim_x, aim_y
+
+        # 近距硬机动脱锁（“三九机动”）：导弹贴脸（<280）且目标横向速度很高
+        # （横向急转/冲刺，垂直于弹体航向分量 >200px/s）时，导弹短暂无法压弯，
+        # 沿当前航向直线飞越，给玩家确定的闪避窗口。
+        _overshoot = float(m.get("overshoot_t", 0.0) or 0.0)
+        if tgt is not None and getattr(tgt, "alive", False) \
+                and m.get("target_kind") in ("player", "boss"):
+            _ddx = float(tgt.x) - float(m["x"])
+            _ddy = float(tgt.y) - float(m["y"])
+            _dd = math.hypot(_ddx, _ddy)
+            _ux0, _uy0 = math.cos(float(m.get("ang", 0.0) or 0.0)), \
+                math.sin(float(m.get("ang", 0.0) or 0.0))
+            _perp = abs(_tvx * _uy0 - _tvy * _ux0)
+            if _dd < 280.0 and _perp > 200.0:
+                _overshoot = 0.5
+        if _overshoot > 0.0:
+            _overshoot = max(0.0, _overshoot - dt)
+            m["overshoot_t"] = _overshoot
+            # 沿当前航向直飞：目标点取正前方远处，使 desired≈当前航向、不转弯
+            _ha = float(m.get("ang", 0.0) or 0.0)
+            aim_x = float(m["x"]) + math.cos(_ha) * 1000.0
+            aim_y = float(m["y"]) + math.sin(_ha) * 1000.0
+        else:
+            m["overshoot_t"] = 0.0
+
+        # 有限转弯率：导弹速度快但不能瞬间掉头，横向急转可甩掉
+        desired = math.atan2(aim_y - float(m["y"]), aim_x - float(m["x"]))
+        _ang0 = m.get("ang")
+        cur = float(desired if _ang0 is None else _ang0)
+        da = (desired - cur + math.pi) % (2.0 * math.pi) - math.pi
+        _turn_rate = float(m.get("turn_rate", 2.0) or 2.0)
+        if _overshoot > 0.0:
+            _turn_rate *= 0.12  # 脱锁飞越期间几乎不压弯
+        turn = _turn_rate * dt
+        cur += max(-turn, min(turn, da))
+        m["ang"] = cur
+        sp = float(m.get("speed", 980.0) or 980.0)
+        m["x"] += math.cos(cur) * sp * dt
+        m["y"] += math.sin(cur) * sp * dt
+        m["eta"] = max(0.0, math.hypot(aim_x - float(m["x"]),
+                                       aim_y - float(m["y"])) / sp)
+
+        dist = math.hypot(aim_x - float(m["x"]), aim_y - float(m["y"]))
+        ground = float(m["y"]) >= aim_y
+        # 脱锁飞越时不做近距/地面引爆（否则会在玩家身旁提前炸），只等追击预算耗尽
+        _hit_ground = (not _overshoot) and (dist <= 38.0 or ground)
+        if _hit_ground or float(m["chase_t"]) <= 0.0:
+            ix, iy = float(m["x"]), float(m["y"])
+            _eff_r = self._missile_effective_radius(m)
+            _blast_kw = {}
+            if not m.get("is_nuke"):
+                # 普通导弹：用 v3.0.0 收窄后的实际半径（与渲染圈/集群选点一致）。
+                # 核弹不传 impact_r，沿用 _explode_airstrike 的地图比例上限逻辑。
+                _blast_kw["impact_r"] = _eff_r
+            self._explode_airstrike(ix, iy,
+                                    m.get("effects", ["basic"]),
+                                    m.get("is_nuke", False),
+                                    owner=m.get("owner"), **_blast_kw)
+            self._on_missile_terminated(m)
+            try:
                 self.missiles.remove(m)
-                continue
+            except Exception:
+                pass
+            return
 
-            step = m["speed"] * dt
-            m["x"] += dx / dist * step
-            # 纵向始终保留 55% 的下落速度，横向追踪不会变成"平飞"
-            m["y"] += max(dy / dist * step, step * 0.55)
-
-            m["trail_t"] = m.get("trail_t", 0.0) + dt
-            if m["trail_t"] >= 0.045:
-                m["trail_t"] = 0.0
-                self.particles.spawn(m["x"], m["y"], FIRE_ORANGE, 2,
-                                    size_range=(2, 4), velocity_range=(-30, 30),
-                                    lifetime_range=(0.15, 0.35))
-                self.particles.spawn(m["x"], m["y"] - 12, (120, 120, 130), 1,
-                                    size_range=(4, 7), velocity_range=(-15, 15),
-                                    lifetime_range=(0.4, 0.8))
+        self._missile_trail(m, dt)
 
     def _explode_airstrike(self, x, y, effects=None, is_nuke=False, impact_r=None,
-                           owner=None):
+                           owner=None, damage_mult=1.0, sfx="auto"):
         """导弹/爆炸伤害结算 - 支持累加附魔效果（原空袭爆炸，v2.9.30 复用于制导导弹）
         effects: ["basic", "fire", "emp", "nuke"]
         is_nuke: 是否为超级核爆（范围/伤害大幅提升）
@@ -1160,6 +1406,10 @@ class EffectsMixin:
             base_damage = 66666
         else:
             base_damage = int(as_damage * 1.0)
+        # v3.0.0：集束炸弹的 6 枚小炸弹复用本函数，按系数压缩单发伤害，
+        # 避免一次集束 = 6 发满额空袭（叠加后远超预期）。
+        if damage_mult and damage_mult != 1.0:
+            base_damage = max(1, int(base_damage * float(damage_mult)))
         shake_intensity = 90 if has_nuke else 30
         shake_duration = 2.4 if has_nuke else 1.0
 
@@ -1190,7 +1440,23 @@ class EffectsMixin:
         except Exception:
             pass
 
-        self.assets.play_sound("explosion")
+        # v3.0.0：核弹/制导导弹使用专属音效（音频系统缺失时自动回退通用爆炸）
+        try:
+            if sfx == "auto":
+                if has_nuke:
+                    self.assets.play_sound("nuke_boom", 1.0)
+                    # 核弹小曲持续约 12 秒（自适应音乐导演读取）
+                    import time as _time
+                    self._nuke_music_until = _time.time() + 12.0
+                elif "nuke" in (effects or []):
+                    self.assets.play_sound("nuke_boom", 0.9)
+                else:
+                    self.assets.play_sound("missile_boom", 0.85)
+            elif sfx:
+                self.assets.play_sound(sfx, 0.8)
+        except Exception:
+            if sfx == "auto":
+                self.assets.play_sound("explosion")
         # v2.9.35：手机上核爆粒子砍半，把开销让给可读的画面与帧率
         _pf = 0.45 if getattr(self, "is_android", False) else 1.0
         _n = lambda v: max(6, int(v * _pf))
@@ -1325,6 +1591,15 @@ class EffectsMixin:
                 # v2.10.8：自己的技能不伤自己 —— 技能爆炸只结算敌方目标。
                 # （v2.10.7 曾让施法者吃满额自伤，实战里等于"放技能自杀"，已回退）
                 include_owner=False)
+        except Exception:
+            pass
+
+        # v3.0.0：爆炸同时波及停放中的载具（玩家自己的车按同队规则跳过，
+        # PvP 敌方玩家的导弹/空袭可摧毁我方停放车）。
+        try:
+            self._damage_parked_vehicles_near(
+                x, y, explosion_radius, base_damage, owner=owner,
+                enemy_world=False, damage_type="explosion")
         except Exception:
             pass
 
@@ -1736,12 +2011,14 @@ class EffectsMixin:
             self.camera.shake(20, 1.0)
             self.particles.spawn_explosion(x, y, ORANGE, 100)
             self.particles.spawn_explosion(x, y, RED, 80)
-            # 分裂6枚小炸弹
+            # 分裂6枚小炸弹（v3.0.0：单发伤害×0.5、半径收窄，避免6发满额空袭叠加）
             for i in range(6):
                 angle = (i / 6) * math.pi * 2
                 bx = x + math.cos(angle) * 80
                 by = y + math.sin(angle) * 80
-                self._explode_airstrike(bx, by, owner=_owner)
+                self._explode_airstrike(bx, by, owner=_owner,
+                                        impact_r=170, damage_mult=0.5,
+                                        sfx="explosion_small")
             self.floating_texts.append(FloatingText(x, y - 30, "集束爆炸!", color=ORANGE, lifetime=2.0))
 
         elif gtype == "mine":
@@ -2670,6 +2947,11 @@ class EffectsMixin:
         _kp.score = getattr(_kp, 'score', 0) + gained_score
         if self.session:
             self.session.add_score(gained_score)
+        # v2.22.13 加分爽感：普通击杀聚合飘字（防尸潮刷屏掉帧），精英/Boss 立即大字
+        try:
+            self._add_score_pop(gained_score, enemy)
+        except Exception:
+            pass
 
         # 吸血光环
         vampire_skill = self.player.skill_tree.get_skill(SkillType.VAMPIRE_AURA)

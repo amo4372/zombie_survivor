@@ -748,8 +748,10 @@ class Player:
         # v2.5.1 阵营载具乘客：受到的伤害记在载具血条上（乘客本体不扣血）
         _rv = getattr(self, 'riding_vehicle', None)
         if _rv is not None and getattr(_rv, 'alive', False):
-            _rv.take_damage(max(1, int(damage)), damage_type=damage_type)
-            return 0
+            _rv_applied = _rv.take_damage(max(1, int(damage)), damage_type=damage_type)
+            # v3.0.0：返回载具实际扣血，爆炸 AOE 才能在车身上飘出伤害数字，
+            # 旧版固定 return 0 会让 apply_area_damage 把飘字覆盖成 0。
+            return float(_rv_applied if _rv_applied is not None else 0.0)
         # v2.1.3：同屏双人升级选卡期间该玩家免伤（临时脱锁，选卡完成后恢复）
         # v2.5.6：改为「限时免伤」——只保护选卡刚开始的 grace 秒数，
         # 防止玩家故意停在升级界面无限吃无敌（且怪物不再锁定他）
@@ -759,6 +761,17 @@ class Player:
         # 怪物目标选择已排除倒地者，此处兜底所有遗漏路径（锁定技能/AOE/DOT/盾冲/钩爪/残留投射物）
         if getattr(self, 'downed', False):
             return 0
+        # v2.22.13 PvP 毒圈击杀成就：记录最后一次实际命中是否来自玩家及其攻击者。
+        # 走到这里说明伤害已通过无敌/载具/免伤等早退，是真实结算的一击。
+        try:
+            if (source == "player" and attacker is not None and attacker is not self
+                    and hasattr(attacker, "weapons") and hasattr(attacker, "riot_gear")):
+                self.last_pvp_attacker = attacker
+                self._last_hit_by_player = True
+            else:
+                self._last_hit_by_player = False
+        except Exception:
+            pass
         # ---- v2.9.12：统一伤害计算（基础伤害 × 倍率 → 状态易伤 → 抗性） ----
         from combat_pkg import coerce_packet, resolve_damage
         _pkt = coerce_packet(damage, damage_type=damage_type,
@@ -813,8 +826,9 @@ class Player:
         # v2.2.0 载具期间：玩家无敌，伤害转移给载具专属血条（不应用回血）
         _veh = getattr(self, 'vehicle', None)
         if _veh is not None and getattr(_veh, 'alive', False):
-            _veh.take_damage(damage, damage_type)
-            return 0
+            _veh_applied = _veh.take_damage(damage, damage_type)
+            # v3.0.0：返回载具实际扣血（同上，保证爆炸/炮击飘字与统计正确）
+            return float(_veh_applied if _veh_applied is not None else 0.0)
 
         # 闪避检测（PvP 弹道/爆炸/激光命中时 bypass_dodge=True，命中必然扣血，修复"数字有但没扣血"）
         if not bypass_dodge and random.random() < self.dodge_chance:
