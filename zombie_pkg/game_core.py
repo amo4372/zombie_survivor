@@ -1599,6 +1599,16 @@ class GameCore:
             pass
         # v2.16.0：本局计时（战斗 AI 的"开局多少秒"判断统一用它，而不是不存在的 game_time）
         self.play_time = 0.0
+        # v3.0.1：每局重置"整场一次"的结算标志。Game 实例跨局复用（再来一局走 start_game），
+        # 若不重置，第二局起全球榜不再上报、争分夺秒达标奖励也不再发。
+        self._lb_submitted = False
+        self._race_recorded = False
+        # v3.0.1：开局顺带补传上次因断网/切后台被杀而滞留的成绩（后台线程，不卡开局）。
+        try:
+            import leaderboard as _lb
+            _lb.get_manager().flush_async()
+        except Exception:
+            pass
         # v2.22.8：每场对局重置「整场一次」的濒死机会（跨复活保留，开新局清空）
         try:
             self._dying_used_tag_set = set()

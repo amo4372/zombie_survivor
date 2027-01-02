@@ -4844,12 +4844,14 @@ class PlayingMixin:
                     return
             except Exception:
                 pass
-            self._lb_submitted = True
             from rank_score import build_race_snapshot
             snap = build_race_snapshot(self, victory=bool(victory))
             if snap:
                 import leaderboard
-                leaderboard.get_manager().submit(snap, background=True)
+                # 仅在成功入队后锁定本局限报；快照为空或入队失败时不锁，
+                # 允许后续结算入口（如 ENDLESS 死亡结算）重试，避免永久漏报。
+                if leaderboard.get_manager().submit(snap, background=True):
+                    self._lb_submitted = True
         except Exception:
             # 上报永远不能阻断游戏结算
             pass

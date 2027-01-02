@@ -32,10 +32,18 @@ from typing import Any, Callable, Dict, List, Optional
 DEFAULT_URL = "https://imzzanmtdtuthjfmhinh.supabase.co"
 DEFAULT_ANON_KEY = "sb_publishable_-qOvinqBbDtryMWMXwd_jA_IXXchMNw"
 TABLE = "scores"
-API_TIMEOUT = 8.0
+API_TIMEOUT = 12.0          # GET 榜单超时（移动网络到海外节点偏慢，8s 容易误判）
+POST_TIMEOUT = 15.0         # POST 成绩超时（要等服务端写库）
 QUEUE_MAX = 50
+DEAD_MAX = 100              # 永久失败（如字段被服务端拒绝）的隔离队列上限
+NET_RETRY = 2               # 网络错误 / 5xx / 429 的额外重试次数
+RETRY_BACKOFF = (0.7, 1.4)  # 每次重试前等待秒数（后台线程，不卡界面）
 CODE_PREFIX = "ZS1"
 _CODE_SALT = "zombie_survivor_share_v1"
+DEAD_QUEUE_FILE = "leaderboard_dead.json"
+STATUS_FILE = "leaderboard_status.json"
+LOG_FILE = "leaderboard.log"
+LOG_MAX_LINES = 300
 
 # 允许上报的字段与上限（与数据库 CHECK 对齐，避免脏数据/刷分）
 MAX_SCORE = 100_000_000
@@ -50,6 +58,16 @@ def _data_dir() -> str:
     env = os.environ.get("ZOMBIE_DATA_DIR")
     if env:
         return env
+    # 安卓：优先用启动器分配的可写目录 filesDir/project/data（与存档同根）。
+    # 旧实现只看 __file__/data，若代码在 APK 只读资产目录，队列会静默写失败，
+    # 进程被杀后离线成绩丢失。
+    try:
+        import platform_utils  # 游戏内模块；独立测试时可能不存在
+        dr = platform_utils.data_root()
+        if dr and os.path.isdir(dr):
+            return os.path.join(dr, "data")
+    except Exception:
+        pass
     here = os.path.dirname(os.path.abspath(__file__))
     for cand in (os.path.join(here, "data"), os.path.join(os.getcwd(), "data")):
         try:
@@ -199,11 +217,109 @@ def decode_score_code(code: str) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # HTTP 传输（可注入，便于测试；默认走 urllib）
 # ---------------------------------------------------------------------------
+_ca_ctx_cache = None
+
+
+def _ca_candidate_paths():
+    """随包 CA 库的所有可能位置（安卓解压目录 / 资源目录 / 平台 data 目录）。"""
+    cands = []
+    try:
+        import netcert
+        p = netcert.ca_bundle_path()
+        if p:
+            cands.append(p)
+    except Exception:
+        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands.append(os.path.join(here, "assets", "certs", "cacert.pem"))
+    try:
+        import platform_utils
+        root = platform_utils.code_root()
+        if root:
+            cands.append(os.path.join(root, "assets", "certs", "cacert.pem"))
+        dr = platform_utils.data_root()
+        if dr:
+            cands.append(os.path.join(dr, "assets", "certs", "cacert.pem"))
+        af = platform_utils.android_files_dir()
+        if af:
+            cands.append(os.path.join(af, "project", "assets", "certs", "cacert.pem"))
+            cands.append(os.path.join(af, "python", "certs", "cacert.pem"))
+    except Exception:
+        pass
+    cands.append(os.path.join(os.getcwd(), "assets", "certs", "cacert.pem"))
+    out = []
+    for p in cands:
+        try:
+            if p and os.path.isfile(p) and p not in out:
+                out.append(p)
+        except Exception:
+            continue
+    return out
+
+
+def _ssl_context():
+    """优先用随包 CA 构建校验上下文；找不到则用系统 CA；再不行用不校验上下文。
+
+    排行榜只上报公开匿名成绩（anon key）。部分安卓设备系统时间错误或根证书过旧
+    会导致证书校验失败、成绩永远发不出去，这里在最后兜底不校验证书以保证可上榜。
+    """
+    global _ca_ctx_cache
+    if _ca_ctx_cache is not None:
+        return _ca_ctx_cache
+    try:
+        import netcert
+        netcert.install_ca_bundle()  # 同时设置 SSL_CERT_FILE 等环境变量，惠及全局 opener
+    except Exception:
+        pass
+    import ssl
+    ctx = None
+    for p in _ca_candidate_paths():
+        try:
+            ctx = ssl.create_default_context(cafile=p)
+            break
+        except Exception:
+            ctx = None
+    if ctx is None:
+        try:
+            ctx = ssl.create_default_context()
+        except Exception:
+            ctx = ssl._create_unverified_context()
+    _ca_ctx_cache = ctx
+    return ctx
+
+
+def _is_cert_error(exc):
+    import ssl
+    if isinstance(exc, ssl.SSLError):
+        return True
+    return isinstance(getattr(exc, "reason", None), ssl.SSLError)
+
+
 def _http_request(method: str, url: str, headers: Dict[str, str],
                   body: Optional[bytes] = None, timeout: float = API_TIMEOUT):
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status, resp.read()
+    import ssl
+
+    def _open(context):
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
+            return resp.status, resp.read()
+
+    try:
+        return _open(_ssl_context())
+    except urllib.error.URLError as e:
+        # 证书链/主机名校验失败：最后兜底不校验证书再试一次（仅公开匿名上报）
+        if _is_cert_error(e):
+            return _open(ssl._create_unverified_context())
+        raise
+
+
+def _safe_text(raw: Any, limit: int = 500) -> str:
+    try:
+        if isinstance(raw, bytes):
+            return raw.decode("utf-8", "replace")[:limit]
+        return str(raw or "")[:limit]
+    except Exception:
+        return ""
 
 
 class LeaderboardManager:
@@ -217,8 +333,16 @@ class LeaderboardManager:
         self._transport = transport or _http_request
         self._lock = threading.RLock()
         self._queue_path = os.path.join(self.data_dir, "leaderboard_queue.json")
-        self._queue: List[Dict[str, Any]] = self._load_queue()
+        self._dead_path = os.path.join(self.data_dir, DEAD_QUEUE_FILE)
+        self._status_path = os.path.join(self.data_dir, STATUS_FILE)
+        self._log_path = os.path.join(self.data_dir, LOG_FILE)
+        self._queue = self._load_queue()
+        self._dead = self._load_dead()
         self._flushing = False
+        self._status: Dict[str, Any] = {"pending": len(self._queue),
+                                        "dead": len(self._dead),
+                                        "flushing": False}
+        self._write_status()
 
     # ---- 离线队列持久化 ----
     def _load_queue(self) -> List[Dict[str, Any]]:
@@ -241,6 +365,67 @@ class LeaderboardManager:
         except Exception:
             pass
 
+    def _load_dead(self) -> List[Dict[str, Any]]:
+        try:
+            with open(self._dead_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)][-DEAD_MAX:]
+        except Exception:
+            pass
+        return []
+
+    def _save_dead(self) -> None:
+        try:
+            os.makedirs(self.data_dir, exist_ok=True)
+            tmp = self._dead_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._dead, f, ensure_ascii=False)
+            os.replace(tmp, self._dead_path)
+        except Exception:
+            pass
+
+    def _append_log(self, event: str, **kv: Any) -> None:
+        try:
+            os.makedirs(self.data_dir, exist_ok=True)
+            rec = {"t": time.time(), "event": event}
+            rec.update(kv)
+            with open(self._log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            try:
+                with open(self._log_path, "r", encoding="utf-8") as f:
+                    lines = f.readlines()
+                if len(lines) > LOG_MAX_LINES:
+                    with open(self._log_path, "w", encoding="utf-8") as f:
+                        f.writelines(lines[-LOG_MAX_LINES:])
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _write_status(self, **extra: Any) -> None:
+        try:
+            with self._lock:
+                self._status.update({
+                    "updated_at": time.time(),
+                    "pending": len(self._queue),
+                    "dead": len(self._dead),
+                    "flushing": self._flushing,
+                })
+                self._status.update(extra)
+                snap = dict(self._status)
+            os.makedirs(self.data_dir, exist_ok=True)
+            tmp = self._status_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(snap, f, ensure_ascii=False)
+            os.replace(tmp, self._status_path)
+        except Exception:
+            pass
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._status)
+
     def pending_count(self) -> int:
         with self._lock:
             return len(self._queue)
@@ -257,6 +442,7 @@ class LeaderboardManager:
             if len(self._queue) > QUEUE_MAX:
                 self._queue = self._queue[-QUEUE_MAX:]
             self._save_queue()
+        self._write_status(last_action="queued")
         if background:
             self.flush_async()
         else:
@@ -270,13 +456,19 @@ class LeaderboardManager:
         t.start()
 
     def flush(self) -> bool:
-        """顺序补传队列；遇到第一个失败就停止（网络可能已断）。返回是否全部成功。"""
+        """顺序补传队列。
+
+        - 网络错误 / 5xx / 429 / 408：可重试，保留队首并结束本轮（等下次触发）。
+        - 4xx 且字段降级后仍被拒：永久失败，移入死信队列，避免一条坏成绩堵住后面所有成绩。
+        返回是否全部成功（死信视为已处理，不阻塞后续；留痕在 status/dead/log）。
+        """
         if not is_configured():
             return False
         with self._lock:
             if self._flushing:
                 return False
             self._flushing = True
+            self._write_status(last_action="flushing")
         ok_all = True
         try:
             while True:
@@ -284,18 +476,52 @@ class LeaderboardManager:
                     if not self._queue:
                         break
                     payload = self._queue[0]
-                status, _ = self._post_score(payload)
-                if status not in (200, 201, 204):
-                    ok_all = False
-                    break
-                with self._lock:
-                    if self._queue and self._queue[0] is payload:
-                        self._queue.pop(0)
-                    self._save_queue()
+                status, raw, permanent = self._post_score(payload)
+                if status in (200, 201, 204):
+                    with self._lock:
+                        if self._queue and self._queue[0] is payload:
+                            self._queue.pop(0)
+                        self._save_queue()
+                    self._append_log("submit_ok", http=status)
+                    self._write_status(last_action="ok", last_ok_at=time.time(),
+                                       last_http=status, last_error="")
+                    continue
+                if permanent:
+                    self._move_to_dead(payload, status, raw)
+                    with self._lock:
+                        if self._queue and self._queue[0] is payload:
+                            self._queue.pop(0)
+                        self._save_queue()
+                    self._append_log("submit_dead", http=status, error=_safe_text(raw))
+                    self._write_status(last_action="dead", last_http=status,
+                                       last_error=_safe_text(raw, 300))
+                    continue
+                # 可重试失败：保留队首，等下一轮（网络恢复 / 打开榜单 / 新一局开局补传）
+                ok_all = False
+                self._append_log("submit_retry", http=status, error=_safe_text(raw))
+                self._write_status(last_action="retry", last_http=status,
+                                   last_error=_safe_text(raw, 300),
+                                   last_fail_at=time.time())
+                break
         finally:
             with self._lock:
                 self._flushing = False
+                self._write_status()
         return ok_all
+
+    def _move_to_dead(self, payload: Dict[str, Any], status: int, raw: Any) -> None:
+        try:
+            rec = dict(payload)
+            rec["_dead_at"] = time.time()
+            rec["_http"] = status
+            rec["_error"] = _safe_text(raw)
+            with self._lock:
+                self._dead.append(rec)
+                if len(self._dead) > DEAD_MAX:
+                    self._dead = self._dead[-DEAD_MAX:]
+                self._save_dead()
+        except Exception:
+            pass
 
     def _headers(self) -> Dict[str, str]:
         key = self.config.get("anon_key", "")
@@ -311,12 +537,17 @@ class LeaderboardManager:
         return self.config["url"].rstrip("/") + "/rest/v1/" + path
 
     def _post_score(self, payload: Dict[str, Any]):
+        """上报单条成绩，返回 (http_status, raw_bytes, permanent)。
+
+        permanent=True 表示重试也不会成功（如字段被服务端拒绝且降级后仍 4xx），
+        调用方应移入死信队列，避免队头阻塞后续成绩。
+        """
         url = self._rest_url(TABLE)
 
         def _do(p: Dict[str, Any]):
             body = json.dumps(p, ensure_ascii=False).encode("utf-8")
             try:
-                return self._transport("POST", url, self._headers(), body)
+                return self._transport("POST", url, self._headers(), body, POST_TIMEOUT)
             except urllib.error.HTTPError as e:
                 try:
                     return e.code, e.read()
@@ -325,15 +556,45 @@ class LeaderboardManager:
             except Exception:
                 return 0, b""
 
-        status, raw = _do(payload)
-        # 后端尚未加 rank_score/detail 列时（400/422），降级为基础字段，保证分数仍能上传
-        if status in (400, 422) and ("rank_score" in payload or "detail" in payload):
-            minimal = {k: v for k, v in payload.items()
-                       if k not in ("rank_score", "detail")}
+        def _retryable(status: int) -> bool:
+            return status == 0 or status in (408, 429) or status >= 500
+
+        # 1) 完整 payload：对网络错误 / 5xx / 429 / 408 做有限次退避重试
+        status, raw = 0, b""
+        for attempt in range(NET_RETRY + 1):
+            status, raw = _do(payload)
+            if status in (200, 201, 204):
+                return status, raw, False
+            if status in (400, 422):
+                break  # 字段/约束问题，交给下面的字段降级
+            if _retryable(status) and attempt < NET_RETRY:
+                time.sleep(RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)])
+                continue
+            if 400 <= status < 500:
+                return status, raw, True   # 其他 4xx（401/403/404…）永久失败
+            return status, raw, False     # 重试耗尽的网络/5xx：可重试，保留队列
+
+        # 2) 400/422：逐档剥离新版本列（rank_score/detail → sig），兼容旧表结构
+        fallbacks = [
+            {k: v for k, v in payload.items() if k not in ("rank_score", "detail")},
+            {k: v for k, v in payload.items()
+             if k not in ("rank_score", "detail", "sig")},
+        ]
+        last_status, last_raw = status, raw
+        for minimal in fallbacks:
+            if minimal == payload:
+                continue
             m_status, m_raw = _do(minimal)
+            last_status, last_raw = m_status, m_raw
             if m_status in (200, 201, 204):
-                return m_status, m_raw
-        return status, raw
+                return m_status, m_raw, False
+            if m_status in (400, 422):
+                continue
+            if 400 <= m_status < 500:
+                return m_status, m_raw, True
+            return m_status, m_raw, False  # 降级请求遇到网络/5xx：可重试
+        # 所有字段方案都被 400/422 拒绝：永久失败，进死信
+        return last_status, last_raw, True
 
     # ---- 查询 ----
     def fetch_top(self, mode: Optional[str] = None, difficulty: Optional[str] = None,
